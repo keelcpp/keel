@@ -281,6 +281,8 @@ struct FileWatcher::Impl {
         String dir;
         bool recursive = false;
         bool pending = false;
+        usize unread_off = 0;
+        usize unread_bytes = 0;
         alignas(4) u8 buf[16384]{};
     };
 
@@ -408,6 +410,68 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
     if (!m_impl || !callback) return Error{ErrorCode::InvalidArgument, 0};
     if (m_impl->entries.empty()) return Error::ok();
 
+    auto drain_entry_buf = [&](usize& idx, bool& keep_going) {
+        auto* entry = m_impl->entries[idx];
+        while (entry->unread_off < entry->unread_bytes && keep_going) {
+            const auto* info = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(entry->buf + entry->unread_off);
+            const usize next_off = (info->NextEntryOffset == 0)
+                                       ? entry->unread_bytes
+                                       : (entry->unread_off + as<usize>(info->NextEntryOffset));
+            entry->unread_off = next_off;
+
+            ArenaTemp scratch = get_scratch(m_alloc);
+            String rel(scratch.allocator());
+            detail::win32_wide_to_utf8_path(info->FileName, as<usize>(info->FileNameLength) / sizeof(wchar_t), rel);
+            const String full = path_join(entry->dir.as_ref(), rel.as_ref(), scratch.allocator());
+
+            WatchEventKind kind = WatchEventKind::Modified;
+            switch (info->Action) {
+            case FILE_ACTION_ADDED:
+                kind = WatchEventKind::Added;
+                break;
+            case FILE_ACTION_REMOVED:
+                kind = WatchEventKind::Removed;
+                break;
+            case FILE_ACTION_RENAMED_OLD_NAME:
+            case FILE_ACTION_RENAMED_NEW_NAME:
+                kind = WatchEventKind::Renamed;
+                break;
+            default:
+                kind = WatchEventKind::Modified;
+                break;
+            }
+            const WatchEvent we{kind, full.as_ref()};
+            if (!callback(we)) {
+                keep_going = false;
+            }
+        }
+        if (entry->unread_off >= entry->unread_bytes) {
+            entry->unread_off = 0;
+            entry->unread_bytes = 0;
+            if (!m_impl->arm(entry)) {
+                m_impl->destroy_entry(entry);
+                m_impl->entries.erase(idx);
+                return;
+            }
+        }
+        ++idx;
+    };
+
+    // First, drain any buffered records left over from an earlier early-stopped poll() call.
+    bool had_buffered = false;
+    bool keep_going = true;
+    for (usize i = 0; i < m_impl->entries.size() && keep_going;) {
+        if (m_impl->entries[i]->unread_off < m_impl->entries[i]->unread_bytes) {
+            had_buffered = true;
+            drain_entry_buf(i, keep_going);
+        } else {
+            ++i;
+        }
+    }
+    if (had_buffered || m_impl->entries.empty()) {
+        return Error::ok();
+    }
+
     HANDLE handles[MAXIMUM_WAIT_OBJECTS]{};
     const DWORD count = as<DWORD>(m_impl->entries.size());
     for (DWORD i = 0; i < count; ++i) {
@@ -418,7 +482,6 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
     if (wr == WAIT_TIMEOUT) return Error::ok();
     if (wr == WAIT_FAILED) return detail::win32_error_to_keel(GetLastError());
 
-    bool keep_going = true;
     usize i = 0;
     while (i < m_impl->entries.size() && keep_going) {
         auto* entry = m_impl->entries[i];
@@ -432,45 +495,13 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
         entry->pending = false;
         ResetEvent(entry->ov_event);
         if (ok && bytes > 0) {
-            usize off = 0;
-            while (off < as<usize>(bytes) && keep_going) {
-                const auto* info = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(entry->buf + off);
-                ArenaTemp scratch = get_scratch(m_alloc);
-                String rel(scratch.allocator());
-                detail::win32_wide_to_utf8_path(info->FileName, as<usize>(info->FileNameLength) / sizeof(wchar_t), rel);
-                const String full = path_join(entry->dir.as_ref(), rel.as_ref(), scratch.allocator());
-
-                WatchEventKind kind = WatchEventKind::Modified;
-                switch (info->Action) {
-                case FILE_ACTION_ADDED:
-                    kind = WatchEventKind::Added;
-                    break;
-                case FILE_ACTION_REMOVED:
-                    kind = WatchEventKind::Removed;
-                    break;
-                case FILE_ACTION_RENAMED_OLD_NAME:
-                case FILE_ACTION_RENAMED_NEW_NAME:
-                    kind = WatchEventKind::Renamed;
-                    break;
-                default:
-                    kind = WatchEventKind::Modified;
-                    break;
-                }
-                const WatchEvent we{kind, full.as_ref()};
-                if (!callback(we)) {
-                    keep_going = false;
-                }
-                if (info->NextEntryOffset == 0) break;
-                off += as<usize>(info->NextEntryOffset);
-            }
+            entry->unread_off = 0;
+            entry->unread_bytes = as<usize>(bytes);
+        } else {
+            entry->unread_off = 0;
+            entry->unread_bytes = 0;
         }
-        // If re-arming fails (e.g., watched directory was deleted), remove the dead entry to prevent 100% CPU spin.
-        if (!m_impl->arm(entry)) {
-            m_impl->destroy_entry(entry);
-            m_impl->entries.erase(i);
-            continue;
-        }
-        ++i;
+        drain_entry_buf(i, keep_going);
     }
     return Error::ok();
 }

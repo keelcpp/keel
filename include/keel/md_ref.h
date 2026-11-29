@@ -184,6 +184,15 @@ template <typename T, usize Rank> class MutStridedMdRef;
 template <typename T, usize Rank> using ColMdRef = MdRef<T, Rank, LayoutLeft>;
 template <typename T, usize Rank> using MutColMdRef = MutMdRef<T, Rank, LayoutLeft>;
 
+template <typename T> using MatRef = ColMdRef<T, 2>;
+template <typename T> using MutMatRef = MutColMdRef<T, 2>;
+template <typename T> using RowMatRef = MdRef<T, 2, LayoutRight>;
+template <typename T> using MutRowMatRef = MutMdRef<T, 2, LayoutRight>;
+template <typename T> using StridedVecRef = StridedMdRef<T, 1>;
+template <typename T> using MutStridedVecRef = MutStridedMdRef<T, 1>;
+template <typename T> using StridedMatRef = StridedMdRef<T, 2>;
+template <typename T> using MutStridedMatRef = MutStridedMdRef<T, 2>;
+
 // Non-owning contiguous N-dimensional view (LayoutRight = row-major default; LayoutLeft = column-major).
 template <typename T, usize Rank, IsMdLayout Layout> class MdRef {
     static_assert(Rank >= 1, "MdRef requires Rank >= 1");
@@ -229,6 +238,18 @@ public:
     [[nodiscard]] constexpr usize extent(usize axis) const noexcept {
         KEEL_BOUNDS_ASSERT(axis < Rank);
         return m_extents[axis];
+    }
+
+    [[nodiscard]] constexpr usize rows() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[0];
+    }
+
+    [[nodiscard]] constexpr usize cols() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[1];
     }
 
     [[nodiscard]] constexpr usize size() const noexcept {
@@ -423,6 +444,18 @@ public:
         return m_extents[axis];
     }
 
+    [[nodiscard]] constexpr usize rows() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[0];
+    }
+
+    [[nodiscard]] constexpr usize cols() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[1];
+    }
+
     [[nodiscard]] constexpr usize size() const noexcept {
         if (empty()) return 0;
         usize total = 1;
@@ -575,6 +608,10 @@ public:
         }
     }
 
+    constexpr StridedMdRef(ArrayRef<T> buf, usize count, usize step = 1) noexcept
+        requires(Rank == 1)
+        : StridedMdRef(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}}) {}
+
     [[nodiscard]] static constexpr usize rank() noexcept { return Rank; }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_data == nullptr || m_extents[0] == 0; }
     [[nodiscard]] constexpr explicit operator bool() const noexcept { return !empty(); }
@@ -586,6 +623,18 @@ public:
     [[nodiscard]] constexpr usize extent(usize axis) const noexcept {
         KEEL_BOUNDS_ASSERT(axis < Rank);
         return m_extents[axis];
+    }
+
+    [[nodiscard]] constexpr usize rows() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[0];
+    }
+
+    [[nodiscard]] constexpr usize cols() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[1];
     }
 
     [[nodiscard]] constexpr usize stride(usize axis) const noexcept {
@@ -771,6 +820,10 @@ public:
         }
     }
 
+    constexpr MutStridedMdRef(MutArrayRef<T> buf, usize count, usize step = 1) noexcept
+        requires(Rank == 1)
+        : MutStridedMdRef(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}}) {}
+
     [[nodiscard]] constexpr operator StridedMdRef<T, Rank>() const noexcept {
         return StridedMdRef<T, Rank>::from_trusted(m_data, m_extents, m_strides);
     }
@@ -790,6 +843,18 @@ public:
     [[nodiscard]] constexpr usize extent(usize axis) const noexcept {
         KEEL_BOUNDS_ASSERT(axis < Rank);
         return m_extents[axis];
+    }
+
+    [[nodiscard]] constexpr usize rows() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[0];
+    }
+
+    [[nodiscard]] constexpr usize cols() const noexcept
+        requires(Rank == 2)
+    {
+        return m_extents[1];
     }
 
     [[nodiscard]] constexpr usize stride(usize axis) const noexcept {

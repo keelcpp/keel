@@ -48,9 +48,9 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
 // On invalid byte sequence, advances `byte_offset` by 1 and returns `kReplacementChar` (0xFFFD).
 [[nodiscard]] u32 utf8_decode_next(StringRef str, usize& byte_offset) noexcept;
 
-// Encodes `codepoint` into `out` (at least 4 bytes) and returns the number of bytes written (1..4).
+// Encodes `codepoint` into `out` and returns the number of bytes written (1..4), or 0 if `out.size()` is too small.
 // Invalid codepoints (> 0x10FFFF or surrogates 0xD800..0xDFFF) are encoded as `kReplacementChar` (3 bytes).
-usize utf8_encode(u32 codepoint, char out[4]) noexcept;
+[[nodiscard]] usize utf8_encode(u32 codepoint, MutStringRef out) noexcept;
 
 // Returns the number of Unicode codepoints in `str`.
 [[nodiscard]] usize utf8_codepoint_count(StringRef str) noexcept;

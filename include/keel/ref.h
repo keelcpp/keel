@@ -445,5 +445,7 @@ private:
 };
 
 using MutStringRef = MutArrayRef<char>;
+using ByteRef = ArrayRef<u8>;
+using MutByteRef = MutArrayRef<u8>;
 
 } // namespace keel

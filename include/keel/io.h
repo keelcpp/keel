@@ -113,8 +113,7 @@ public:
 class MemoryReader final : public ByteReader {
 public:
     constexpr MemoryReader() noexcept = default;
-    constexpr explicit MemoryReader(ArrayRef<u8> bytes) noexcept : m_bytes(bytes) {}
-    constexpr MemoryReader(const u8* data, usize size) noexcept : m_bytes(data, size) {}
+    constexpr explicit MemoryReader(ByteRef bytes) noexcept : m_bytes(bytes) {}
 
     [[nodiscard]] u64 size() const noexcept override { return as<u64>(m_bytes.size()); }
 

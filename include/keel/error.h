@@ -18,6 +18,10 @@ enum class ErrorCode : u16 {
     WouldBlock,
     TimedOut,
     NotSupported,
+    Singular,
+    NotConverged,
+    VerificationFailed,
+    Cancelled,
     Unknown
 };
 

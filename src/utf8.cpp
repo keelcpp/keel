@@ -105,25 +105,29 @@ u32 utf8_decode_next(StringRef str, usize& byte_offset) noexcept {
     return kReplacementChar;
 }
 
-usize utf8_encode(u32 cp, char out[4]) noexcept {
+usize utf8_encode(u32 cp, MutStringRef out) noexcept {
     if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
         cp = kReplacementChar;
     }
     if (cp < 0x80u) {
+        if (out.size() < 1u) return 0;
         out[0] = as<char>(cp);
         return 1;
     }
     if (cp < 0x800u) {
+        if (out.size() < 2u) return 0;
         out[0] = as<char>(0xC0u | (cp >> 6));
         out[1] = as<char>(0x80u | (cp & 0x3Fu));
         return 2;
     }
     if (cp < 0x10000u) {
+        if (out.size() < 3u) return 0;
         out[0] = as<char>(0xE0u | (cp >> 12));
         out[1] = as<char>(0x80u | ((cp >> 6) & 0x3Fu));
         out[2] = as<char>(0x80u | (cp & 0x3Fu));
         return 3;
     }
+    if (out.size() < 4u) return 0;
     out[0] = as<char>(0xF0u | (cp >> 18));
     out[1] = as<char>(0x80u | ((cp >> 12) & 0x3Fu));
     out[2] = as<char>(0x80u | ((cp >> 6) & 0x3Fu));

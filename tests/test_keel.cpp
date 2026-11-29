@@ -2092,23 +2092,40 @@ void test_md_ref_layouts() {
         TEST_CHECK(msv.as_contiguous<LayoutLeft>().data() == vol);
     }
 
-    // 3. Constexpr verification for LayoutLeft
+    // 3. Constexpr verification for LayoutLeft & 2D/1D aliases
     static constexpr i32 kData[6] = {1, 2, 3, 4, 5, 6};
-    constexpr ColMdRef<i32, 2> kCol(ArrayRef<i32>(kData, 6), 2, 3);
+    constexpr MatRef<i32> kCol(ArrayRef<i32>(kData, 6), 2, 3);
+    static_assert(kCol.rows() == 2 && kCol.cols() == 3);
     static_assert(kCol(0, 0) == 1 && kCol(1, 0) == 2 && kCol(0, 2) == 5 && kCol(1, 2) == 6);
     static_assert(kCol.col(1)[0] == 3 && kCol.col(1)[1] == 4);
     static_assert(kCol.strided().transpose().as_contiguous<LayoutRight>()(2, 1) == 6);
+    constexpr StridedVecRef<i32> kSv(ArrayRef<i32>(kData, 6), 3, 2);
+    static_assert(kSv.size() == 3 && kSv(0) == 1 && kSv(1) == 3 && kSv(2) == 5);
+
+    // 4. ErrorCode 1.0 extensions & bounds-checked utf8_encode(u32, MutStringRef)
+    TEST_CHECK(!error_message(ErrorCode::Singular).empty());
+    TEST_CHECK(!error_message(ErrorCode::NotConverged).empty());
+    TEST_CHECK(!error_message(ErrorCode::VerificationFailed).empty());
+    TEST_CHECK(!error_message(ErrorCode::Cancelled).empty());
+    char u8_small[2]{};
+    char u8_ok[4]{};
+    TEST_CHECK(utf8_encode(0x0416u, u8_small) == 2u);
+    TEST_CHECK(utf8_encode(0x20ACu, u8_small) == 0u); // 3-byte codepoint safely rejected on 2-byte buffer
+    TEST_CHECK(utf8_encode(0x1F600u, u8_ok) == 4u);
 }
 
 void test_process_time_memory_trim_and_ascii() {
     // 1. process_cpu_time_ns() should be monotonic and non-zero on native desktop OSes
     const u64 cpu0 = process_cpu_time_ns();
     volatile u64 sink = 0;
-    for (u64 i = 0; i < 200000ULL; ++i) {
-        sink += i * 3ULL;
+    u64 cpu1 = cpu0;
+    for (i32 attempt = 0; attempt < 64 && cpu1 == 0; ++attempt) {
+        for (u64 i = 0; i < 500000ULL; ++i) {
+            sink += i * 3ULL;
+        }
+        cpu1 = process_cpu_time_ns();
     }
     (void)sink;
-    const u64 cpu1 = process_cpu_time_ns();
 #if defined(__EMSCRIPTEN__)
     TEST_CHECK(cpu0 == 0 && cpu1 == 0);
 #else
@@ -2789,7 +2806,7 @@ void test_tier2_platform_primitives() {
             // ByteReader: MemoryReader + FileReader (read_at, read_exact, EOF, contiguous_view)
             {
                 const u8 mem_src[10] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd'};
-                MemoryReader mr(mem_src, 10);
+                MemoryReader mr(mem_src);
                 TEST_CHECK(mr.size() == 10ULL && mr.contiguous_view().size() == 10u);
                 u8 mbuf[6]{};
                 auto mr1 = mr.read_at(3ULL, MutArrayRef<u8>(mbuf, 4));

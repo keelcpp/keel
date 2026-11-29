@@ -147,6 +147,14 @@ StringRef error_message(ErrorCode code) noexcept {
         return "operation timed out";
     case ErrorCode::NotSupported:
         return "operation not supported";
+    case ErrorCode::Singular:
+        return "singular or rank-deficient system";
+    case ErrorCode::NotConverged:
+        return "algorithm did not converge";
+    case ErrorCode::VerificationFailed:
+        return "verification or authentication failed";
+    case ErrorCode::Cancelled:
+        return "operation cancelled";
     case ErrorCode::Unknown:
     default:
         return "unknown error";
