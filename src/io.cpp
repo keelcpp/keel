@@ -637,4 +637,33 @@ bool terminal_enable_ansi() noexcept {
 #endif
 }
 
+Result<FileReader> FileReader::open(StringRef path) noexcept {
+    KEEL_TRY_ASSIGN(File file, File::open(path, FileMode::Read));
+    KEEL_TRY_ASSIGN(i64 sz, file.size());
+    if (sz < 0) return Error{ErrorCode::IoError, 0};
+    return FileReader(keel::move(file), as<u64>(sz));
+}
+
+Result<usize> FileReader::read_at(u64 offset, MutArrayRef<u8> buf) const noexcept {
+    if (!m_file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (buf.empty() || offset >= m_size) return usize{0};
+    const u64 max_i64 = as<u64>(Limits<i64>::kMax);
+    if (offset > max_i64) return Error{ErrorCode::OutOfRange, 0};
+
+    usize total = 0;
+    while (total < buf.size()) {
+        const u64 cur = offset + as<u64>(total);
+        if (cur >= m_size) break;
+        if (cur > max_i64) return Error{ErrorCode::OutOfRange, 0};
+        const u64 rem_file = m_size - cur;
+        const usize rem_buf = buf.size() - total;
+        const usize to_read = (as<u64>(rem_buf) < rem_file) ? rem_buf : as<usize>(rem_file);
+        auto res = m_file.pread(MutArrayRef<u8>(buf.data() + total, to_read), as<i64>(cur));
+        if (res.is_err()) return res.error();
+        if (res.value() == 0) break;
+        total += res.value();
+    }
+    return total;
+}
+
 } // namespace keel

@@ -2786,6 +2786,36 @@ void test_tier2_platform_primitives() {
             auto pr = tf->file.pread(MutArrayRef<u8>(rbuf, 5), 5);
             TEST_CHECK(pr.is_ok() && *pr == 5 && StringRef(reinterpret_cast<const char*>(rbuf), 5) == "world");
 
+            // ByteReader: MemoryReader + FileReader (read_at, read_exact, EOF, contiguous_view)
+            {
+                const u8 mem_src[10] = {'h', 'e', 'l', 'l', 'o', 'w', 'o', 'r', 'l', 'd'};
+                MemoryReader mr(mem_src, 10);
+                TEST_CHECK(mr.size() == 10ULL && mr.contiguous_view().size() == 10u);
+                u8 mbuf[6]{};
+                auto mr1 = mr.read_at(3ULL, MutArrayRef<u8>(mbuf, 4));
+                TEST_CHECK(mr1.is_ok() && *mr1 == 4u && StringRef(reinterpret_cast<const char*>(mbuf), 4) == "lowo");
+                auto mr2 = mr.read_at(8ULL, MutArrayRef<u8>(mbuf, 6));
+                TEST_CHECK(mr2.is_ok() && *mr2 == 2u && StringRef(reinterpret_cast<const char*>(mbuf), 2) == "ld");
+                TEST_CHECK(mr.read_exact(8ULL, MutArrayRef<u8>(mbuf, 3)).code == ErrorCode::EndOfFile);
+                TEST_CHECK(mr.read_exact(2ULL, MutArrayRef<u8>(mbuf, 3)).is_ok());
+
+                auto fr_res = FileReader::open(tf->path.as_ref());
+                TEST_CHECK(fr_res.is_ok());
+                if (fr_res.is_ok()) {
+                    FileReader fr = keel::move(*fr_res);
+                    TEST_CHECK(fr.is_open() && fr.size() == 10ULL && fr.contiguous_view().empty());
+                    u8 fbuf[6]{};
+                    auto fr1 = fr.read_at(0ULL, MutArrayRef<u8>(fbuf, 5));
+                    TEST_CHECK(fr1.is_ok() && *fr1 == 5u && StringRef(reinterpret_cast<const char*>(fbuf), 5) == "hello");
+                    auto fr2 = fr.read_at(7ULL, MutArrayRef<u8>(fbuf, 6));
+                    TEST_CHECK(fr2.is_ok() && *fr2 == 3u && StringRef(reinterpret_cast<const char*>(fbuf), 3) == "rld");
+                    auto fr_eof = fr.read_at(100ULL, MutArrayRef<u8>(fbuf, 4));
+                    TEST_CHECK(fr_eof.is_ok() && *fr_eof == 0u);
+                    TEST_CHECK(fr.read_exact(8ULL, MutArrayRef<u8>(fbuf, 3)).code == ErrorCode::EndOfFile);
+                    TEST_CHECK(fr.read_exact(5ULL, MutArrayRef<u8>(fbuf, 5)).is_ok());
+                }
+            }
+
 #if !defined(__EMSCRIPTEN__)
             // Advisory file locks across two open handles to the same file
             auto f2 = File::open(tf->path.as_ref(), FileMode::ReadWrite);

@@ -84,6 +84,86 @@ private:
     Error m_sticky_error{};
 };
 
+// Random-access read-only byte source (file, memory buffer, or virtual filesystem stream).
+class ByteReader {
+public:
+    virtual ~ByteReader() noexcept = default;
+
+    // Total readable byte length of the source.
+    [[nodiscard]] virtual u64 size() const noexcept = 0;
+
+    // Reads up to `buf.size()` bytes starting at `offset`; returns actual bytes read (0 on EOF).
+    // Loops across short reads so returning fewer than `buf.size()` bytes indicates EOF.
+    [[nodiscard]] virtual Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept = 0;
+
+    // Optional zero-copy view when the entire backing store is already contiguous in memory.
+    [[nodiscard]] virtual ArrayRef<u8> contiguous_view() const noexcept { return {}; }
+
+    // Reads exactly `buf.size()` bytes at `offset`, returning EndOfFile if fewer bytes remain.
+    [[nodiscard]] Error read_exact(u64 offset, MutArrayRef<u8> buf) const noexcept {
+        if (buf.empty()) return Error::ok();
+        auto res = read_at(offset, buf);
+        if (res.is_err()) return res.error();
+        if (res.value() < buf.size()) return Error{ErrorCode::EndOfFile, 0};
+        return Error::ok();
+    }
+};
+
+// Non-owning ByteReader backed by an in-memory byte slice.
+class MemoryReader final : public ByteReader {
+public:
+    constexpr MemoryReader() noexcept = default;
+    constexpr explicit MemoryReader(ArrayRef<u8> bytes) noexcept : m_bytes(bytes) {}
+    constexpr MemoryReader(const u8* data, usize size) noexcept : m_bytes(data, size) {}
+
+    [[nodiscard]] u64 size() const noexcept override { return as<u64>(m_bytes.size()); }
+
+    [[nodiscard]] Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept override {
+        if (buf.empty() || offset >= as<u64>(m_bytes.size())) return usize{0};
+        const usize off = as<usize>(offset);
+        const usize avail = m_bytes.size() - off;
+        const usize n = (buf.size() < avail) ? buf.size() : avail;
+        mem_copy(buf.data(), m_bytes.data() + off, n);
+        return n;
+    }
+
+    [[nodiscard]] ArrayRef<u8> contiguous_view() const noexcept override { return m_bytes; }
+
+private:
+    ArrayRef<u8> m_bytes{};
+};
+
+// Owning ByteReader backed by a keel::File using positional pread().
+class FileReader final : public ByteReader {
+public:
+    FileReader() noexcept = default;
+    FileReader(File&& file, u64 file_size) noexcept : m_file(keel::move(file)), m_size(file_size) {}
+
+    FileReader(const FileReader&) = delete;
+    FileReader& operator=(const FileReader&) = delete;
+    FileReader(FileReader&& other) noexcept : m_file(keel::move(other.m_file)), m_size(other.m_size) {
+        other.m_size = 0;
+    }
+    FileReader& operator=(FileReader&& other) noexcept {
+        if (this != &other) {
+            m_file = keel::move(other.m_file);
+            m_size = other.m_size;
+            other.m_size = 0;
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static Result<FileReader> open(StringRef path) noexcept;
+
+    [[nodiscard]] bool is_open() const noexcept { return m_file.is_open(); }
+    [[nodiscard]] u64 size() const noexcept override { return m_size; }
+    [[nodiscard]] Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept override;
+
+private:
+    File m_file;
+    u64 m_size = 0;
+};
+
 enum class StdStream : u8 {
     Stdin = 0,
     Stdout,
