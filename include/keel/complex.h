@@ -92,6 +92,18 @@ struct Complex {
     }
 
     constexpr Complex& operator/=(Complex rhs) noexcept {
+        if (rhs.im == T(0)) {
+            re /= rhs.re;
+            im /= rhs.re;
+            return *this;
+        }
+        if (rhs.re == T(0)) {
+            const T next_re = im / rhs.im;
+            const T next_im = -re / rhs.im;
+            re = next_re;
+            im = next_im;
+            return *this;
+        }
         const T ar = (rhs.re < T(0)) ? -rhs.re : rhs.re;
         const T ai = (rhs.im < T(0)) ? -rhs.im : rhs.im;
         if (ar >= ai) {

@@ -2,6 +2,23 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.2.0] - 2026-11-30
+
+### Added
+- **Stack-first path builders (`keel/fs.h`, `src/fs.cpp`)**:
+  - `path_join_buf(a, b)`, `path_join_buf(a, b, c)`, `path_join_buf(a, b, c, d)`, `path_join_parts_buf(parts)`, and `path_normalize_buf(path)` returning `PathBuf` (`SmallString<256>`) by value with NRVO and zero heap allocations for paths up to 255 bytes.
+  - `path_normalize_into(StringRef, PathBuf&)` and `path_normalize_into(StringRef, SmallString<N>&)` overloads.
+
+### Fixed & Improved
+- **Overwriting & self-aliasing safety in `path_join_into` / `path_normalize_into` (`keel/fs.h`, `src/fs.cpp`)**:
+  - `path_join_into` and `path_normalize_into` now cleanly overwrite `out` (preventing stale concatenation when reusing a `PathBuf` or `String` across loop iterations) and safely handle self-aliasing (`a` or `b` overlapping `out`).
+- **Header identifier hygiene (`keel/md_ref.h`)**:
+  - Standardized all remaining internal/local `camelCase` identifiers in `keel/md_ref.h` to `snake_case`.
+- **Purely real / imaginary divisor fast paths in `Complex::operator/=` (`keel/complex.h`)**:
+  - Added exact fast paths when `rhs.im == 0` or `rhs.re == 0`, avoiding spurious MSVC `/O2 /W4` `C4723` divide-by-zero warnings when dividing by `Complex(x, 0)`.
+- **Non-interactive assertion failure on Windows Debug CRT (`src/core.cpp`)**:
+  - `detail::assert_fail` now suppresses modal Windows Debug CRT `abort()` dialogs (`_set_abort_behavior`) so `KEEL_ASSERT` / `KEEL_DEBUG_ASSERT` failures terminate cleanly in headless test runners.
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

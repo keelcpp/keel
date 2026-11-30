@@ -1275,6 +1275,11 @@ void test_complex() {
     TEST_CHECK((a / 2.0) == c64(1.5, 2.0));
     const c64 inv_i = 1.0 / c64(0.0, 1.0);
     TEST_CHECK(std::fabs(inv_i.re) < 1e-15 && std::fabs(inv_i.im + 1.0) < 1e-15);
+    const f64 dyn_two = 2.0;
+    const c64 pure_real_div = a / c64(dyn_two, 0.0);
+    const c64 pure_imag_div = a / c64(0.0, dyn_two);
+    TEST_CHECK(pure_real_div == c64(1.5, 2.0));
+    TEST_CHECK(pure_imag_div == c64(2.0, -1.5));
     TEST_CHECK(c64(5.0, 0.0) == 5.0 && 5.0 == c64(5.0, 0.0) && a != 3.0);
 
     // Smith's overflow-safe division for extreme magnitudes
@@ -3476,10 +3481,10 @@ void test_os_signal(StringRef self_exe) {
 void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
-    static_assert(KEEL_VERSION_MINOR == 1);
+    static_assert(KEEL_VERSION_MINOR == 2);
     static_assert(KEEL_VERSION_PATCH == 0);
-    static_assert(KEEL_VERSION_CODE == 10100);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10100);
+    static_assert(KEEL_VERSION_CODE == 10200);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10200);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -3605,6 +3610,40 @@ void test_v1_1_guikit_improvements() {
         TEST_CHECK(utf8_find_case_insensitive("Καλημέρα κόσμε", "ΚΟΣΜΕ") == kInvalidIndex);
         TEST_CHECK(utf8_find_case_insensitive("Καλημέρα κόσμε", "ΚΌΣΜΕ") != kInvalidIndex);
         TEST_CHECK(utf8_find_case_insensitive("İstanbul şehir", "istanbul") != kInvalidIndex);
+    }
+
+    // 1.2.0: path_join_buf, path_normalize_buf, and aliasing-safe overwriting path_join_into / path_normalize_into
+    {
+        PathBuf jb2 = path_join_buf("root\\sub", "\\leaf.txt");
+        TEST_CHECK(jb2 == "/leaf.txt");
+        PathBuf jb2_rel = path_join_buf("root\\sub", "leaf.txt");
+        TEST_CHECK(jb2_rel == "root/sub/leaf.txt");
+        PathBuf jb3 = path_join_buf("a", "b\\", "c.bin");
+        TEST_CHECK(jb3 == "a/b/c.bin");
+        PathBuf jb4 = path_join_buf("a", "b", "c", "d.bin");
+        TEST_CHECK(jb4 == "a/b/c/d.bin");
+
+        const StringRef parts[3] = {"alpha", "beta\\", "gamma"};
+        TEST_CHECK(path_join_parts_buf(ArrayRef<StringRef>(parts, 3)) == "alpha/beta/gamma");
+        TEST_CHECK(path_normalize_buf("a/b/../c/./d//e") == "a/c/d/e");
+
+        // Loop-reuse & self-aliasing safety on path_join_into and path_normalize_into
+        PathBuf reused;
+        path_join_into("dir", "first.txt", reused);
+        TEST_CHECK(reused == "dir/first.txt");
+        path_join_into("dir", "second.txt", reused);
+        TEST_CHECK(reused == "dir/second.txt"); // overwrites rather than concatenating!
+        path_join_into(reused, "nested.txt", reused); // self-aliasing a == out
+        TEST_CHECK(reused == "dir/second.txt/nested.txt");
+        path_join_into("prefix", reused, reused); // self-aliasing b == out
+        TEST_CHECK(reused == "prefix/dir/second.txt/nested.txt");
+
+        String s_alias = String::from("x/y/../z/./w");
+        path_normalize_into(s_alias, s_alias);
+        TEST_CHECK(s_alias == "x/z/w");
+        PathBuf pb_alias = PathBuf::from("m/n/../k");
+        path_normalize_into(pb_alias, pb_alias);
+        TEST_CHECK(pb_alias == "m/k");
     }
 }
 

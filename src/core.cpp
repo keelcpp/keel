@@ -21,6 +21,9 @@ namespace detail {
     stderr_write(StringRef(line_buf, n));
     stderr_write("\n");
     stderr_flush();
+#if defined(_WIN32) && defined(_MSC_VER)
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
     std::abort();
 }
 

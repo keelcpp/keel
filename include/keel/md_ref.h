@@ -70,30 +70,30 @@ template <typename I> [[nodiscard]] constexpr bool try_extent_to_usize(I value, 
 }
 
 template <usize Rank, typename... Extents>
-[[nodiscard]] constexpr bool try_pack_extents(StaticArray<usize, Rank>& outShape, Extents... dims) noexcept {
+[[nodiscard]] constexpr bool try_pack_extents(StaticArray<usize, Rank>& out_shape, Extents... dims) noexcept {
     usize idx = 0;
     bool ok = true;
-    ((ok = ok && try_extent_to_usize(dims, outShape[idx]), ++idx), ...);
+    ((ok = ok && try_extent_to_usize(dims, out_shape[idx]), ++idx), ...);
     return ok;
 }
 
 template <usize Rank>
 [[nodiscard]] constexpr bool compute_md_extents(
     const StaticArray<usize, Rank>& shape,
-    usize& outTotal
+    usize& out_total
 ) noexcept {
     usize total = 1;
     for (usize d = 0; d < Rank; ++d) {
         if (shape[d] == 0) {
-            outTotal = 0;
+            out_total = 0;
             return false;
         }
         if (!checked_mul_usize(total, shape[d], total)) {
-            outTotal = 0;
+            out_total = 0;
             return false;
         }
     }
-    outTotal = total;
+    out_total = total;
     return true;
 }
 
@@ -122,24 +122,24 @@ template <usize Rank>
 [[nodiscard]] constexpr bool validate_strided_layout(
     const StaticArray<usize, Rank>& shape,
     const StaticArray<usize, Rank>& strides,
-    usize bufSize
+    usize buf_size
 ) noexcept {
-    usize logicalTotal = 0;
-    if (!compute_md_extents(shape, logicalTotal)) {
+    usize logical_total = 0;
+    if (!compute_md_extents(shape, logical_total)) {
         return false;
     }
-    usize maxOffset = 0;
+    usize max_offset = 0;
     for (usize d = 0; d < Rank; ++d) {
-        usize dimSpan = 0;
-        if (!checked_mul_usize(shape[d] - 1, strides[d], dimSpan)) {
+        usize dim_span = 0;
+        if (!checked_mul_usize(shape[d] - 1, strides[d], dim_span)) {
             return false;
         }
-        if (maxOffset > kInvalidIndex - dimSpan) {
+        if (max_offset > kInvalidIndex - dim_span) {
             return false;
         }
-        maxOffset += dimSpan;
+        max_offset += dim_span;
     }
-    return maxOffset < bufSize;
+    return max_offset < buf_size;
 }
 
 template <usize Rank, IsMdLayout Layout = LayoutRight>
@@ -433,21 +433,21 @@ public:
     {
         if constexpr (IsSame<Layout, LayoutRight>) {
             KEEL_BOUNDS_ASSERT(!empty() && i < m_extents[0]);
-            const usize outerStride = stride(0);
-            StaticArray<usize, Rank - 1> subShape{};
+            const usize outer_stride = stride(0);
+            StaticArray<usize, Rank - 1> sub_shape{};
             for (usize d = 1; d < Rank; ++d) {
-                subShape[d - 1] = m_extents[d];
+                sub_shape[d - 1] = m_extents[d];
             }
-            return MdRef<T, Rank - 1, Layout>(ArrayRef<T>(m_data + i * outerStride, outerStride), subShape);
+            return MdRef<T, Rank - 1, Layout>(ArrayRef<T>(m_data + i * outer_stride, outer_stride), sub_shape);
         } else {
             constexpr usize kOuter = Rank - 1;
             KEEL_BOUNDS_ASSERT(!empty() && i < m_extents[kOuter]);
-            const usize outerStride = stride(kOuter);
-            StaticArray<usize, Rank - 1> subShape{};
+            const usize outer_stride = stride(kOuter);
+            StaticArray<usize, Rank - 1> sub_shape{};
             for (usize d = 0; d < kOuter; ++d) {
-                subShape[d] = m_extents[d];
+                sub_shape[d] = m_extents[d];
             }
-            return MdRef<T, Rank - 1, Layout>(ArrayRef<T>(m_data + i * outerStride, outerStride), subShape);
+            return MdRef<T, Rank - 1, Layout>(ArrayRef<T>(m_data + i * outer_stride, outer_stride), sub_shape);
         }
     }
 
@@ -473,20 +473,20 @@ public:
         const usize rem = m_extents[kOuter] - start;
         const usize len = (count > rem) ? rem : count;
         if (len == 0) return {};
-        const usize outerStride = stride(kOuter);
-        StaticArray<usize, Rank> newShape = m_extents;
-        newShape[kOuter] = len;
-        return MdRef<T, Rank, Layout>(ArrayRef<T>(m_data + start * outerStride, len * outerStride), newShape);
+        const usize outer_stride = stride(kOuter);
+        StaticArray<usize, Rank> new_shape = m_extents;
+        new_shape[kOuter] = len;
+        return MdRef<T, Rank, Layout>(ArrayRef<T>(m_data + start * outer_stride, len * outer_stride), new_shape);
     }
 
     template <usize NewRank>
-    [[nodiscard]] constexpr MdRef<T, NewRank, Layout> reshape(const StaticArray<usize, NewRank>& newShape) const noexcept {
+    [[nodiscard]] constexpr MdRef<T, NewRank, Layout> reshape(const StaticArray<usize, NewRank>& new_shape) const noexcept {
         if (empty()) return {};
-        usize newTotal = 0;
-        if (!detail::compute_md_extents(newShape, newTotal) || newTotal != size()) {
+        usize new_total = 0;
+        if (!detail::compute_md_extents(new_shape, new_total) || new_total != size()) {
             return {};
         }
-        return MdRef<T, NewRank, Layout>(flat(), newShape);
+        return MdRef<T, NewRank, Layout>(flat(), new_shape);
     }
 
     template <typename... Extents>
@@ -677,21 +677,21 @@ public:
     {
         if constexpr (IsSame<Layout, LayoutRight>) {
             KEEL_BOUNDS_ASSERT(!empty() && i < m_extents[0]);
-            const usize outerStride = stride(0);
-            StaticArray<usize, Rank - 1> subShape{};
+            const usize outer_stride = stride(0);
+            StaticArray<usize, Rank - 1> sub_shape{};
             for (usize d = 1; d < Rank; ++d) {
-                subShape[d - 1] = m_extents[d];
+                sub_shape[d - 1] = m_extents[d];
             }
-            return MutMdRef<T, Rank - 1, Layout>(MutArrayRef<T>(m_data + i * outerStride, outerStride), subShape);
+            return MutMdRef<T, Rank - 1, Layout>(MutArrayRef<T>(m_data + i * outer_stride, outer_stride), sub_shape);
         } else {
             constexpr usize kOuter = Rank - 1;
             KEEL_BOUNDS_ASSERT(!empty() && i < m_extents[kOuter]);
-            const usize outerStride = stride(kOuter);
-            StaticArray<usize, Rank - 1> subShape{};
+            const usize outer_stride = stride(kOuter);
+            StaticArray<usize, Rank - 1> sub_shape{};
             for (usize d = 0; d < kOuter; ++d) {
-                subShape[d] = m_extents[d];
+                sub_shape[d] = m_extents[d];
             }
-            return MutMdRef<T, Rank - 1, Layout>(MutArrayRef<T>(m_data + i * outerStride, outerStride), subShape);
+            return MutMdRef<T, Rank - 1, Layout>(MutArrayRef<T>(m_data + i * outer_stride, outer_stride), sub_shape);
         }
     }
 
@@ -716,20 +716,20 @@ public:
         const usize rem = m_extents[kOuter] - start;
         const usize len = (count > rem) ? rem : count;
         if (len == 0) return {};
-        const usize outerStride = stride(kOuter);
-        StaticArray<usize, Rank> newShape = m_extents;
-        newShape[kOuter] = len;
-        return MutMdRef<T, Rank, Layout>(MutArrayRef<T>(m_data + start * outerStride, len * outerStride), newShape);
+        const usize outer_stride = stride(kOuter);
+        StaticArray<usize, Rank> new_shape = m_extents;
+        new_shape[kOuter] = len;
+        return MutMdRef<T, Rank, Layout>(MutArrayRef<T>(m_data + start * outer_stride, len * outer_stride), new_shape);
     }
 
     template <usize NewRank>
-    [[nodiscard]] constexpr MutMdRef<T, NewRank, Layout> reshape(const StaticArray<usize, NewRank>& newShape) const noexcept {
+    [[nodiscard]] constexpr MutMdRef<T, NewRank, Layout> reshape(const StaticArray<usize, NewRank>& new_shape) const noexcept {
         if (empty()) return {};
-        usize newTotal = 0;
-        if (!detail::compute_md_extents(newShape, newTotal) || newTotal != size()) {
+        usize new_total = 0;
+        if (!detail::compute_md_extents(new_shape, new_total) || new_total != size()) {
             return {};
         }
-        return MutMdRef<T, NewRank, Layout>(flat(), newShape);
+        return MutMdRef<T, NewRank, Layout>(flat(), new_shape);
     }
 
     template <typename... Extents>
@@ -904,16 +904,16 @@ public:
         requires(Rank >= 2)
     {
         KEEL_BOUNDS_ASSERT(!empty() && axis < Rank && index < m_extents[axis]);
-        StaticArray<usize, Rank - 1> subShape{};
-        StaticArray<usize, Rank - 1> subStrides{};
+        StaticArray<usize, Rank - 1> sub_shape{};
+        StaticArray<usize, Rank - 1> sub_strides{};
         usize dst = 0;
         for (usize d = 0; d < Rank; ++d) {
             if (d == axis) continue;
-            subShape[dst] = m_extents[d];
-            subStrides[dst] = m_strides[d];
+            sub_shape[dst] = m_extents[d];
+            sub_strides[dst] = m_strides[d];
             ++dst;
         }
-        return StridedMdRef<T, Rank - 1>::from_trusted(m_data + index * m_strides[axis], subShape, subStrides);
+        return StridedMdRef<T, Rank - 1>::from_trusted(m_data + index * m_strides[axis], sub_shape, sub_strides);
     }
 
     [[nodiscard]] constexpr StridedMdRef<T, Rank - 1> subview(usize i) const noexcept
@@ -945,26 +945,26 @@ public:
         }
         const usize available = ((m_extents[axis] - 1 - start) / step) + 1;
         const usize len = (count < available) ? count : available;
-        StaticArray<usize, Rank> newShape = m_extents;
-        StaticArray<usize, Rank> newStrides = m_strides;
-        newShape[axis] = len;
+        StaticArray<usize, Rank> new_shape = m_extents;
+        StaticArray<usize, Rank> new_strides = m_strides;
+        new_shape[axis] = len;
         if (len > 1) {
-            newStrides[axis] = m_strides[axis] * step;
+            new_strides[axis] = m_strides[axis] * step;
         }
-        return from_trusted(m_data + start * m_strides[axis], newShape, newStrides);
+        return from_trusted(m_data + start * m_strides[axis], new_shape, new_strides);
     }
 
     [[nodiscard]] constexpr StridedMdRef<T, Rank> permute(const StaticArray<usize, Rank>& order) const noexcept {
         if (empty() || !detail::is_valid_permutation(order)) {
             return {};
         }
-        StaticArray<usize, Rank> newShape{};
-        StaticArray<usize, Rank> newStrides{};
+        StaticArray<usize, Rank> new_shape{};
+        StaticArray<usize, Rank> new_strides{};
         for (usize d = 0; d < Rank; ++d) {
-            newShape[d] = m_extents[order[d]];
-            newStrides[d] = m_strides[order[d]];
+            new_shape[d] = m_extents[order[d]];
+            new_strides[d] = m_strides[order[d]];
         }
-        return from_trusted(m_data, newShape, newStrides);
+        return from_trusted(m_data, new_shape, new_strides);
     }
 
     [[nodiscard]] constexpr StridedMdRef<T, 2> transpose() const noexcept
@@ -1157,16 +1157,16 @@ public:
         requires(Rank >= 2)
     {
         KEEL_BOUNDS_ASSERT(!empty() && axis < Rank && index < m_extents[axis]);
-        StaticArray<usize, Rank - 1> subShape{};
-        StaticArray<usize, Rank - 1> subStrides{};
+        StaticArray<usize, Rank - 1> sub_shape{};
+        StaticArray<usize, Rank - 1> sub_strides{};
         usize dst = 0;
         for (usize d = 0; d < Rank; ++d) {
             if (d == axis) continue;
-            subShape[dst] = m_extents[d];
-            subStrides[dst] = m_strides[d];
+            sub_shape[dst] = m_extents[d];
+            sub_strides[dst] = m_strides[d];
             ++dst;
         }
-        return MutStridedMdRef<T, Rank - 1>::from_trusted(m_data + index * m_strides[axis], subShape, subStrides);
+        return MutStridedMdRef<T, Rank - 1>::from_trusted(m_data + index * m_strides[axis], sub_shape, sub_strides);
     }
 
     [[nodiscard]] constexpr MutStridedMdRef<T, Rank - 1> subview(usize i) const noexcept
@@ -1198,26 +1198,26 @@ public:
         }
         const usize available = ((m_extents[axis] - 1 - start) / step) + 1;
         const usize len = (count < available) ? count : available;
-        StaticArray<usize, Rank> newShape = m_extents;
-        StaticArray<usize, Rank> newStrides = m_strides;
-        newShape[axis] = len;
+        StaticArray<usize, Rank> new_shape = m_extents;
+        StaticArray<usize, Rank> new_strides = m_strides;
+        new_shape[axis] = len;
         if (len > 1) {
-            newStrides[axis] = m_strides[axis] * step;
+            new_strides[axis] = m_strides[axis] * step;
         }
-        return from_trusted(m_data + start * m_strides[axis], newShape, newStrides);
+        return from_trusted(m_data + start * m_strides[axis], new_shape, new_strides);
     }
 
     [[nodiscard]] constexpr MutStridedMdRef<T, Rank> permute(const StaticArray<usize, Rank>& order) const noexcept {
         if (empty() || !detail::is_valid_permutation(order)) {
             return {};
         }
-        StaticArray<usize, Rank> newShape{};
-        StaticArray<usize, Rank> newStrides{};
+        StaticArray<usize, Rank> new_shape{};
+        StaticArray<usize, Rank> new_strides{};
         for (usize d = 0; d < Rank; ++d) {
-            newShape[d] = m_extents[order[d]];
-            newStrides[d] = m_strides[order[d]];
+            new_shape[d] = m_extents[order[d]];
+            new_strides[d] = m_strides[order[d]];
         }
-        return from_trusted(m_data, newShape, newStrides);
+        return from_trusted(m_data, new_shape, new_strides);
     }
 
     [[nodiscard]] constexpr MutStridedMdRef<T, 2> transpose() const noexcept

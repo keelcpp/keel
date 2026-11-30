@@ -155,12 +155,23 @@ void path_append(String& base, StringRef seg) {
 }
 
 void path_join_into(StringRef a, StringRef b, String& out) {
+    const char* cur = out.data();
+    const usize cur_len = out.size();
+    const bool a_aliases = cur && a.data() >= cur && a.data() <= cur + cur_len;
+    const bool b_aliases = cur && b.data() >= cur && b.data() <= cur + cur_len;
+    if (a_aliases || b_aliases) {
+        PathBuf tmp(out.allocator());
+        path_join_into(a, b, tmp);
+        out.assign(tmp.as_ref());
+        return;
+    }
+    out.clear();
     if (b.empty()) {
         out.append(a);
     } else if (a.empty() || path_is_absolute(b)) {
         out.append(b);
     } else {
-        out.reserve(out.size() + a.size() + 1 + b.size());
+        out.reserve(a.size() + 1 + b.size());
         out.append(a);
         if (!detail::is_sep(a.back())) {
             out.push_back('/');
@@ -174,6 +185,19 @@ void path_join_into(StringRef a, StringRef b, String& out) {
     for (usize i = 0; i < out.size(); ++i) {
         if (out[i] == '\\') out[i] = '/';
     }
+}
+
+PathBuf path_join_parts_buf(ArrayRef<StringRef> parts, Allocator* alloc) {
+    PathBuf out(alloc);
+    usize total_hint = 0;
+    for (usize i = 0; i < parts.size(); ++i) {
+        total_hint += parts[i].size() + 1;
+    }
+    if (total_hint > 0) out.reserve(total_hint);
+    for (usize i = 0; i < parts.size(); ++i) {
+        path_append(out, parts[i]);
+    }
+    return out;
 }
 
 String path_join(StringRef a, StringRef b, Allocator* alloc) {
@@ -205,7 +229,18 @@ String path_join_parts(ArrayRef<StringRef> parts, Allocator* alloc) {
     return out;
 }
 
-void path_normalize_into(StringRef path, String& out) {
+namespace detail {
+template <typename StrT>
+void path_normalize_into_impl(StringRef path, StrT& out) {
+    const char* cur = out.data();
+    const usize cur_len = out.size();
+    if (cur && path.data() >= cur && path.data() <= cur + cur_len) {
+        PathBuf tmp(out.allocator());
+        path_normalize_into_impl(path, tmp);
+        out.assign(tmp.as_ref());
+        return;
+    }
+    out.clear();
     if (path.empty()) {
         out.append(".");
         return;
@@ -274,10 +309,25 @@ void path_normalize_into(StringRef path, String& out) {
         out.append(".");
     }
 }
+} // namespace detail
+
+void path_normalize_into(StringRef path, String& out) {
+    detail::path_normalize_into_impl(path, out);
+}
+
+void path_normalize_into(StringRef path, PathBuf& out) {
+    detail::path_normalize_into_impl(path, out);
+}
+
+PathBuf path_normalize_buf(StringRef path, Allocator* alloc) {
+    PathBuf out(alloc);
+    detail::path_normalize_into_impl(path, out);
+    return out;
+}
 
 String path_normalize(StringRef path, Allocator* alloc) {
     String out(alloc);
-    path_normalize_into(path, out);
+    detail::path_normalize_into_impl(path, out);
     return out;
 }
 

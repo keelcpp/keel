@@ -85,15 +85,28 @@ template <usize N> void path_append(SmallString<N>& base, StringRef seg) {
     detail::path_append_small(base, seg);
 }
 
+// Overwrites `out` with `a` joined with `b` using `/` separators (safe if `a` or `b` aliases `out`).
+// Prefer `path_join_buf(...)` for zero-heap value-returning stack buffers (`PathBuf`).
 void path_join_into(StringRef a, StringRef b, String& out);
 
 template <usize N> void path_join_into(StringRef a, StringRef b, SmallString<N>& out) {
+    const char* cur = out.data();
+    const usize cur_len = out.size();
+    const bool a_aliases = cur && a.data() >= cur && a.data() <= cur + cur_len;
+    const bool b_aliases = cur && b.data() >= cur && b.data() <= cur + cur_len;
+    if (a_aliases || b_aliases) {
+        PathBuf tmp;
+        path_join_into(a, b, tmp);
+        out.assign(tmp.as_ref());
+        return;
+    }
+    out.clear();
     if (b.empty()) {
         out.append(a);
     } else if (a.empty() || path_is_absolute(b)) {
         out.append(b);
     } else {
-        out.reserve(out.size() + a.size() + 1 + b.size());
+        out.reserve(a.size() + 1 + b.size());
         out.append(a);
         const char last = a.back();
         if (last != '/' && last != '\\') {
@@ -110,12 +123,52 @@ template <usize N> void path_join_into(StringRef a, StringRef b, SmallString<N>&
     }
 }
 
+[[nodiscard]] inline PathBuf path_join_buf(StringRef a, StringRef b, Allocator* alloc = nullptr) {
+    PathBuf out(alloc);
+    path_join_into(a, b, out);
+    return out;
+}
+
+[[nodiscard]] inline PathBuf path_join_buf(StringRef a, StringRef b, StringRef c, Allocator* alloc = nullptr) {
+    PathBuf out(alloc);
+    path_join_into(a, b, out);
+    path_append(out, c);
+    return out;
+}
+
+[[nodiscard]] inline PathBuf path_join_buf(
+    StringRef a,
+    StringRef b,
+    StringRef c,
+    StringRef d,
+    Allocator* alloc = nullptr
+) {
+    PathBuf out(alloc);
+    path_join_into(a, b, out);
+    path_append(out, c);
+    path_append(out, d);
+    return out;
+}
+
+[[nodiscard]] PathBuf path_join_parts_buf(ArrayRef<StringRef> parts, Allocator* alloc = nullptr);
+
 [[nodiscard]] String path_join(StringRef a, StringRef b, Allocator* alloc = nullptr);
 [[nodiscard]] String path_join(StringRef a, StringRef b, StringRef c, Allocator* alloc = nullptr);
 [[nodiscard]] String path_join(StringRef a, StringRef b, StringRef c, StringRef d, Allocator* alloc = nullptr);
 [[nodiscard]] String path_join_parts(ArrayRef<StringRef> parts, Allocator* alloc = nullptr);
 
 void path_normalize_into(StringRef path, String& out);
+void path_normalize_into(StringRef path, PathBuf& out);
+
+template <usize N>
+    requires(N != 256)
+void path_normalize_into(StringRef path, SmallString<N>& out) {
+    PathBuf tmp(out.allocator());
+    path_normalize_into(path, tmp);
+    out.assign(tmp.as_ref());
+}
+
+[[nodiscard]] PathBuf path_normalize_buf(StringRef path, Allocator* alloc = nullptr);
 [[nodiscard]] String path_normalize(StringRef path, Allocator* alloc = nullptr);
 
 struct FileStat {
