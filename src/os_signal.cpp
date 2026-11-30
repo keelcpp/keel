@@ -10,6 +10,7 @@
 #include <unistd.h>
 #elif defined(_WIN32)
 #include "win32_compat.h"
+#include <crtdbg.h>
 #include <csignal>
 #include <cstdlib>
 #else
@@ -710,6 +711,13 @@ Error os_crash_install_handler(const OsCrashOptions& opts) noexcept {
         (void)SetThreadStackGuarantee(&guarantee);
     }
     if (g_crash_installed.load(MemoryOrder::Acquire) == 0u) {
+#if defined(_MSC_VER)
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#ifdef _DEBUG
+        _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
+#endif
         g_prev_uef = SetUnhandledExceptionFilter(&win_unhandled_exception_filter);
         g_prev_sigabrt = std::signal(SIGABRT, &win_sigabrt_handler);
         g_crash_installed.store(1u, MemoryOrder::Release);

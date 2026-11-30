@@ -221,9 +221,12 @@ public:
 
     constexpr MdRef(ArrayRef<T> buf, const StaticArray<usize, Rank>& shape) noexcept {
         usize total = 0;
-        if (buf.data() != nullptr && detail::compute_md_extents(shape, total) && buf.size() >= total) {
-            m_data = buf.data();
-            m_extents = shape;
+        if (detail::compute_md_extents(shape, total)) {
+            KEEL_BOUNDS_ASSERT(buf.data() != nullptr && buf.size() >= total);
+            if (buf.data() != nullptr && buf.size() >= total) {
+                m_data = buf.data();
+                m_extents = shape;
+            }
         }
     }
 
@@ -415,9 +418,12 @@ public:
 
     constexpr MutMdRef(MutArrayRef<T> buf, const StaticArray<usize, Rank>& shape) noexcept {
         usize total = 0;
-        if (buf.data() != nullptr && detail::compute_md_extents(shape, total) && buf.size() >= total) {
-            m_data = buf.data();
-            m_extents = shape;
+        if (detail::compute_md_extents(shape, total)) {
+            KEEL_BOUNDS_ASSERT(buf.data() != nullptr && buf.size() >= total);
+            if (buf.data() != nullptr && buf.size() >= total) {
+                m_data = buf.data();
+                m_extents = shape;
+            }
         }
     }
 
@@ -607,10 +613,15 @@ public:
         const StaticArray<usize, Rank>& shape,
         const StaticArray<usize, Rank>& strides
     ) noexcept {
-        if (buf.data() != nullptr && detail::validate_strided_layout(shape, strides, buf.size())) {
-            m_data = buf.data();
-            m_extents = shape;
-            m_strides = strides;
+        usize total = 0;
+        if (detail::compute_md_extents(shape, total)) {
+            const bool valid = (buf.data() != nullptr) && detail::validate_strided_layout(shape, strides, buf.size());
+            KEEL_BOUNDS_ASSERT(valid);
+            if (valid) {
+                m_data = buf.data();
+                m_extents = shape;
+                m_strides = strides;
+            }
         }
     }
 
@@ -819,10 +830,15 @@ public:
         const StaticArray<usize, Rank>& shape,
         const StaticArray<usize, Rank>& strides
     ) noexcept {
-        if (buf.data() != nullptr && detail::validate_strided_layout(shape, strides, buf.size())) {
-            m_data = buf.data();
-            m_extents = shape;
-            m_strides = strides;
+        usize total = 0;
+        if (detail::compute_md_extents(shape, total)) {
+            const bool valid = (buf.data() != nullptr) && detail::validate_strided_layout(shape, strides, buf.size());
+            KEEL_BOUNDS_ASSERT(valid);
+            if (valid) {
+                m_data = buf.data();
+                m_extents = shape;
+                m_strides = strides;
+            }
         }
     }
 
