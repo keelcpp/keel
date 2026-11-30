@@ -301,8 +301,12 @@ Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
                 matched = false;
                 break;
             }
-            const u32 h_cp = utf8_to_lower(utf8_decode_next(haystack, h_cursor));
-            const u32 n_cp = utf8_to_lower(utf8_decode_next(needle, n_cursor));
+            u32 h_cp = utf8_to_lower(utf8_decode_next(haystack, h_cursor));
+            u32 n_cp = utf8_to_lower(utf8_decode_next(needle, n_cursor));
+            if (h_cp == 0x03C2u) h_cp = 0x03C3u; // Fold Greek final sigma ς -> σ
+            if (n_cp == 0x03C2u) n_cp = 0x03C3u;
+            if (h_cp == 0x0131u) h_cp = 'i'; // Fold Turkish dotless ı -> i
+            if (n_cp == 0x0131u) n_cp = 'i';
             if (h_cp != n_cp) {
                 matched = false;
                 break;

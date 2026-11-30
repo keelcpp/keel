@@ -83,20 +83,79 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
 // Computes the `[start, end)` byte range of the word or token at `index` (for double-click selection).
 [[nodiscard]] Utf8ByteRange utf8_word_bounds_at(StringRef str, usize index) noexcept;
 
-// Unicode case folding for ASCII, Latin-1 Supplement, and Cyrillic codepoints.
+// Unicode case mapping for ASCII, Latin-1 Supplement, Latin Extended-A/B, Greek, and Cyrillic codepoints.
 [[nodiscard]] constexpr u32 utf8_to_lower(u32 cp) noexcept {
     if (cp >= 'A' && cp <= 'Z') return cp + ('a' - 'A');
-    if (cp >= 0x00C0u && cp <= 0x00DEu && cp != 0x00D7u) return cp + 0x20u; // Latin-1 Supplement
-    if (cp >= 0x0410u && cp <= 0x042Fu) return cp + 0x20u;                  // Cyrillic А..Я -> а..я
-    if (cp >= 0x0400u && cp <= 0x040Fu) return cp + 0x50u;                  // Cyrillic Ё, Є, І, Ї, Ў, etc.
+    if (cp < 0x00C0u) return cp;
+    if (cp <= 0x00DEu) return (cp != 0x00D7u) ? (cp + 0x20u) : cp; // Latin-1 Supplement
+    // Latin Extended-A (U+0100..U+017F)
+    if (cp >= 0x0100u && cp <= 0x012Eu) return cp | 1u;
+    if (cp == 0x0130u) return 'i'; // İ -> i
+    if (cp >= 0x0132u && cp <= 0x0136u) return cp | 1u;
+    if (cp >= 0x0139u && cp <= 0x0147u) return (cp & 1u) ? (cp + 1u) : cp;
+    if (cp >= 0x014Au && cp <= 0x0176u) return cp | 1u;
+    if (cp == 0x0178u) return 0x00FFu; // Ÿ -> ÿ
+    if (cp >= 0x0179u && cp <= 0x017Du) return (cp & 1u) ? (cp + 1u) : cp;
+    // Latin Extended-B alternating pairs (U+01CD..U+024F)
+    if (cp >= 0x01CDu && cp <= 0x01DBu) return (cp & 1u) ? (cp + 1u) : cp;
+    if (cp >= 0x01DEu && cp <= 0x01EEu) return cp | 1u;
+    if (cp == 0x01F4u) return 0x01F5u;
+    if (cp >= 0x01F8u && cp <= 0x021Eu) return cp | 1u;
+    if (cp >= 0x0222u && cp <= 0x0232u) return cp | 1u;
+    if (cp >= 0x0246u && cp <= 0x024Eu) return cp | 1u;
+    // Greek and Coptic (U+0370..U+03FF)
+    if (cp == 0x0386u) return 0x03ACu;
+    if (cp >= 0x0388u && cp <= 0x038Au) return cp + 0x25u;
+    if (cp == 0x038Cu) return 0x03CCu;
+    if (cp >= 0x038Eu && cp <= 0x038Fu) return cp + 0x3Fu;
+    if (cp >= 0x0391u && cp <= 0x03A1u) return cp + 0x20u;
+    if (cp >= 0x03A3u && cp <= 0x03ABu) return cp + 0x20u;
+    // Cyrillic (U+0400..U+04FF)
+    if (cp >= 0x0400u && cp <= 0x040Fu) return cp + 0x50u;
+    if (cp >= 0x0410u && cp <= 0x042Fu) return cp + 0x20u;
+    if (cp >= 0x0460u && cp <= 0x0480u) return cp | 1u;
+    if (cp >= 0x048Au && cp <= 0x04BEu) return cp | 1u;
+    if (cp == 0x04C0u) return 0x04CFu;
+    if (cp >= 0x04C1u && cp <= 0x04CDu) return (cp & 1u) ? (cp + 1u) : cp;
+    if (cp >= 0x04D0u && cp <= 0x04FEu) return cp | 1u;
     return cp;
 }
 
 [[nodiscard]] constexpr u32 utf8_to_upper(u32 cp) noexcept {
     if (cp >= 'a' && cp <= 'z') return cp - ('a' - 'A');
-    if (cp >= 0x00E0u && cp <= 0x00FEu && cp != 0x00F7u) return cp - 0x20u; // Latin-1 Supplement
-    if (cp >= 0x0430u && cp <= 0x044Fu) return cp - 0x20u;                  // Cyrillic а..я -> А..Я
-    if (cp >= 0x0450u && cp <= 0x045Fu) return cp - 0x50u;                  // Cyrillic ё, є, і, ї, ў, etc.
+    if (cp < 0x00E0u) return cp;
+    if (cp <= 0x00FEu) return (cp != 0x00F7u) ? (cp - 0x20u) : cp; // Latin-1 Supplement
+    if (cp == 0x00FFu) return 0x0178u;                             // ÿ -> Ÿ
+    // Latin Extended-A (U+0100..U+017F)
+    if (cp >= 0x0101u && cp <= 0x012Fu) return cp & ~1u;
+    if (cp == 0x0131u) return 'I'; // ı -> I
+    if (cp >= 0x0133u && cp <= 0x0137u) return cp & ~1u;
+    if (cp >= 0x013Au && cp <= 0x0148u) return (cp & 1u) ? cp : (cp - 1u);
+    if (cp >= 0x014Bu && cp <= 0x0177u) return cp & ~1u;
+    if (cp >= 0x017Au && cp <= 0x017Eu) return (cp & 1u) ? cp : (cp - 1u);
+    // Latin Extended-B alternating pairs (U+01CD..U+024F)
+    if (cp >= 0x01CEu && cp <= 0x01DCu) return (cp & 1u) ? cp : (cp - 1u);
+    if (cp >= 0x01DFu && cp <= 0x01EFu) return cp & ~1u;
+    if (cp == 0x01F5u) return 0x01F4u;
+    if (cp >= 0x01F9u && cp <= 0x021Fu) return cp & ~1u;
+    if (cp >= 0x0223u && cp <= 0x0233u) return cp & ~1u;
+    if (cp >= 0x0247u && cp <= 0x024Fu) return cp & ~1u;
+    // Greek and Coptic (U+0370..U+03FF)
+    if (cp == 0x03ACu) return 0x0386u;
+    if (cp >= 0x03ADu && cp <= 0x03AFu) return cp - 0x25u;
+    if (cp >= 0x03B1u && cp <= 0x03C1u) return cp - 0x20u;
+    if (cp == 0x03C2u) return 0x03A3u; // ς -> Σ
+    if (cp >= 0x03C3u && cp <= 0x03CBu) return cp - 0x20u;
+    if (cp == 0x03CCu) return 0x038Cu;
+    if (cp >= 0x03CDu && cp <= 0x03CEu) return cp - 0x3Fu;
+    // Cyrillic (U+0400..U+04FF)
+    if (cp >= 0x0430u && cp <= 0x044Fu) return cp - 0x20u;
+    if (cp >= 0x0450u && cp <= 0x045Fu) return cp - 0x50u;
+    if (cp >= 0x0461u && cp <= 0x0481u) return cp & ~1u;
+    if (cp >= 0x048Bu && cp <= 0x04BFu) return cp & ~1u;
+    if (cp >= 0x04C2u && cp <= 0x04CEu) return (cp & 1u) ? cp : (cp - 1u);
+    if (cp == 0x04CFu) return 0x04C0u;
+    if (cp >= 0x04D1u && cp <= 0x04FFu) return cp & ~1u;
     return cp;
 }
 

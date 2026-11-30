@@ -5,6 +5,11 @@
 #include <initializer_list>
 #include <new>
 
+#define KEEL_VERSION_MAJOR 1
+#define KEEL_VERSION_MINOR 1
+#define KEEL_VERSION_PATCH 0
+#define KEEL_VERSION_CODE ((KEEL_VERSION_MAJOR * 10000) + (KEEL_VERSION_MINOR * 100) + KEEL_VERSION_PATCH)
+
 #if defined(__clang__)
 #define KEEL_LIFETIMEBOUND [[clang::lifetimebound]]
 #elif defined(_MSC_VER) && _MSC_VER >= 1930
@@ -50,6 +55,7 @@ inline constexpr usize npos = kInvalidIndex;
 
 namespace detail {
 [[noreturn]] void assert_fail(const char* expr, const char* file, i32 line) noexcept;
+[[nodiscard]] constexpr bool eval_assert_cond(bool cond) noexcept { return cond; }
 } // namespace detail
 
 #if defined(KEEL_DISABLE_ASSERTS)
@@ -57,7 +63,7 @@ namespace detail {
 #else
 #define KEEL_ASSERT(cond)                                                                                              \
     do {                                                                                                               \
-        if (!(cond)) [[unlikely]] {                                                                                    \
+        if (!::keel::detail::eval_assert_cond(static_cast<bool>(cond))) [[unlikely]] {                                 \
             ::keel::detail::assert_fail(#cond, __FILE__, __LINE__);                                                    \
         }                                                                                                              \
     } while (0)
@@ -67,6 +73,12 @@ namespace detail {
 #define KEEL_BOUNDS_ASSERT(cond) ((void)0)
 #else
 #define KEEL_BOUNDS_ASSERT(cond) KEEL_ASSERT(cond)
+#endif
+
+#if defined(NDEBUG) || defined(KEEL_DISABLE_ASSERTS)
+#define KEEL_DEBUG_ASSERT(cond) ((void)0)
+#else
+#define KEEL_DEBUG_ASSERT(cond) KEEL_ASSERT(cond)
 #endif
 
 // Type traits implemented directly via language rules and compiler builtins (no <type_traits>)
@@ -681,13 +693,14 @@ template <typename To, typename From>
             return static_cast<ToT>(val);
         } else {
             if (val != val) {
-                return static_cast<ToT>(val); // NaN -> NaN
+                return Limits<ToT>::quiet_nan(); // NaN -> NaN
             }
             constexpr f64 kF32Max = 3.4028234663852886e+38;
             const f64 d = static_cast<f64>(val);
-            if (d > kF32Max) return static_cast<ToT>(kF32Max);
-            if (d < -kF32Max) return static_cast<ToT>(-kF32Max);
-            return static_cast<ToT>(d);
+            if (d > kF32Max) return Limits<ToT>::kMax;
+            if (d < -kF32Max) return Limits<ToT>::kLowest;
+            const f64 clamped = (d > kF32Max) ? kF32Max : ((d < -kF32Max) ? -kF32Max : d);
+            return static_cast<ToT>(clamped);
         }
     }
 }

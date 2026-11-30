@@ -73,7 +73,31 @@ struct FormatArg {
     constexpr FormatArg(decltype(nullptr)) noexcept : kind(Kind::Pointer), ptr_val(nullptr) {}
 };
 
-// Low-level type-erased printf/brace formatter (`%d`, `%u`, `%x`, `%X`, `%f`, `%.2f`, `%g`, `%s`, `%S`, `%c`, `%p`, `{}`)
+namespace detail {
+struct FormatSink {
+    void* ctx = nullptr;
+    void (*append_fn)(void* ctx, const char* data, usize len) = nullptr;
+    void (*push_char_fn)(void* ctx, char c) = nullptr;
+
+    void append(StringRef sv) const {
+        if (!sv.empty()) {
+            append_fn(ctx, sv.data(), sv.size());
+        }
+    }
+
+    void push_back(char c) const {
+        push_char_fn(ctx, c);
+    }
+};
+
+void vformat_sink(const FormatSink& sink, StringRef fmt, ArrayRef<FormatArg> args);
+} // namespace detail
+
+// Low-level type-erased printf/brace formatter (`%d`, `%u`, `%x`, `%X`, `%f`, `%.2f`, `%g`, `%s`, `%S`, `%c`, `%p`, `{}`).
+// Note on `vformat_buf` / `format_buf` return types:
+//   - `(char* buf, usize cap, ...)` writes directly into `buf[0..cap-1]` (UTF-8 boundary-safe, always
+//     null-terminated when `cap > 0`, zero allocations / zero TLS scratch) and returns the written byte count `usize`.
+//   - `(MutStringRef buf, ...)` wraps the `(char*, usize)` overload and returns `StringRef(buf.data(), len)`.
 void vformat_into(String& out, StringRef fmt, ArrayRef<FormatArg> args);
 [[nodiscard]] usize vformat_buf(char* buf, usize cap, StringRef fmt, ArrayRef<FormatArg> args) noexcept;
 [[nodiscard]] inline StringRef vformat_buf(MutStringRef buf, StringRef fmt, ArrayRef<FormatArg> args) noexcept {
@@ -144,11 +168,28 @@ template <typename... Args> [[nodiscard]] StringRef format_arena(Arena& arena, S
     }
 }
 
+template <usize N>
+void vformat_into(SmallString<N>& out, StringRef fmt, ArrayRef<FormatArg> args) {
+    const detail::FormatSink sink{
+        .ctx = &out,
+        .append_fn = [](void* ctx, const char* data, usize len) {
+            static_cast<SmallString<N>*>(ctx)->append(StringRef(data, len));
+        },
+        .push_char_fn = [](void* ctx, char c) {
+            static_cast<SmallString<N>*>(ctx)->push_back(c);
+        },
+    };
+    detail::vformat_sink(sink, fmt, args);
+}
+
 template <usize N, typename... Args>
 void format_into(SmallString<N>& out, StringRef fmt, const Args&... args) {
-    ArenaTemp scratch = get_scratch(out.allocator());
-    const StringRef sv = format_arena(scratch.arena(), fmt, args...);
-    out.append(sv);
+    if constexpr (sizeof...(Args) == 0) {
+        vformat_into(out, fmt, ArrayRef<FormatArg>{});
+    } else {
+        const FormatArg arg_array[] = {FormatArg(args)...};
+        vformat_into(out, fmt, ArrayRef<FormatArg>(arg_array, sizeof...(Args)));
+    }
 }
 
 template <usize N = 64, typename... Args>

@@ -10,11 +10,19 @@ namespace detail {
 template <typename From, typename To>
 concept ConvertibleTo = requires(From (*f)()) { static_cast<To>(f()); };
 
+#if !defined(__clang__) && !defined(__GNUC__)
+usize rt_cstr_len(const char* s) noexcept;
+i32 rt_char_cmp(const char* a, const char* b, usize n) noexcept;
+#endif
+
 [[nodiscard]] constexpr usize cstr_len(const char* s) noexcept {
     if (!s) return 0;
 #if defined(__clang__) || defined(__GNUC__)
     return __builtin_strlen(s);
 #else
+    if (!__builtin_is_constant_evaluated()) {
+        return rt_cstr_len(s);
+    }
     usize n = 0;
     while (s[n] != '\0') {
         ++n;
@@ -28,6 +36,9 @@ concept ConvertibleTo = requires(From (*f)()) { static_cast<To>(f()); };
 #if defined(__clang__) || defined(__GNUC__)
     return as<i32>(__builtin_memcmp(a, b, n));
 #else
+    if (!__builtin_is_constant_evaluated()) {
+        return rt_char_cmp(a, b, n);
+    }
     for (usize i = 0; i < n; ++i) {
         const u8 ca = as<u8>(a[i]);
         const u8 cb = as<u8>(b[i]);

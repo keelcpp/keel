@@ -24,7 +24,7 @@ public:
         requires(!IsSame<RemoveCvRef<U>, Optional>) && (!IsSame<RemoveCvRef<U>, NullOptT>) &&
                 (!IsSame<RemoveCvRef<U>, T>) && IsConstructible<T, U>
     explicit(!IsConvertible<U, T>) constexpr Optional(U&& val) noexcept(IsTriviallyCopyable<T>)
-        : m_value(keel::forward<U>(val)), m_has_value(true) {}
+        : m_value(static_cast<T>(keel::forward<U>(val))), m_has_value(true) {}
 
     // Zero-header conversion from external optional-like types (e.g. std::optional<U>)
     template <typename Opt>
@@ -37,7 +37,11 @@ public:
     explicit(!IsConvertible<decltype(*detail::declval<const Opt&>()), T>) constexpr Optional(const Opt& other)
         : m_dummy(0), m_has_value(static_cast<bool>(other.has_value())) {
         if (m_has_value) {
-            ::new (&m_value) T(*other);
+            if constexpr (IsArithmetic<T>) {
+                ::new (&m_value) T(static_cast<T>(*other));
+            } else {
+                ::new (&m_value) T(*other);
+            }
         }
     }
 
@@ -352,10 +356,15 @@ private:
 template <typename To, typename From>
     requires(IsArithmetic<To> && IsArithmetic<From>)
 [[nodiscard]] constexpr Optional<RemoveCv<To>> try_narrow(From val) noexcept {
-    if (!detail::in_numeric_range<RemoveCv<To>>(val)) {
+    using ToT = RemoveCv<To>;
+    if (!detail::in_numeric_range<ToT>(val)) {
         return kNullOpt;
     }
-    return static_cast<RemoveCv<To>>(val);
+    if constexpr (IsFloatingPoint<ToT> && IsFloatingPoint<RemoveCv<From>> && sizeof(ToT) < sizeof(From)) {
+        return saturate<ToT>(val);
+    } else {
+        return static_cast<ToT>(val);
+    }
 }
 
 // Runtime-checked int -> enum conversion against inclusive bounds [min_val, max_val] (returns kNullOpt if out of range).

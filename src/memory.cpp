@@ -49,6 +49,16 @@ i32 mem_cmp(const void* a, const void* b, usize bytes) noexcept {
     if (bytes == 0) return 0;
     return as<i32>(std::memcmp(a, b, bytes));
 }
+
+namespace detail {
+usize rt_cstr_len(const char* s) noexcept {
+    return std::strlen(s);
+}
+
+i32 rt_char_cmp(const char* a, const char* b, usize n) noexcept {
+    return as<i32>(std::memcmp(a, b, n));
+}
+} // namespace detail
 #endif
 
 namespace {

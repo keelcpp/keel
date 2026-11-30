@@ -38,7 +38,7 @@ u64 arg_as_u64(const FormatArg& arg) noexcept {
     }
 }
 
-void append_aligned_text(String& out, StringRef text, int width, char align, char fill) {
+void append_aligned_text(const detail::FormatSink& out, StringRef text, int width, char align, char fill) {
     const usize total_len = text.size();
     const usize pad_count =
         (width > 0 && as<usize>(width) > total_len) ? (as<usize>(width) - total_len) : 0;
@@ -64,7 +64,7 @@ void append_aligned_text(String& out, StringRef text, int width, char align, cha
 }
 
 void append_padded_num(
-    String& out,
+    const detail::FormatSink& out,
     const char* num_buf,
     usize n,
     int width,
@@ -111,7 +111,7 @@ void append_padded_num(
 }
 
 void format_arg_into(
-    String& out,
+    const detail::FormatSink& out,
     char spec,
     int width,
     bool zero_pad,
@@ -383,9 +383,65 @@ bool has_brace_placeholder(StringRef fmt) noexcept {
     return false;
 }
 
+struct FixedBufSinkState {
+    char* buf = nullptr;
+    usize max_bytes = 0;
+    usize len = 0;
+    u8 first_overflow_byte = 0;
+    bool overflowed = false;
+
+    void push_char(char c) noexcept {
+        if (len < max_bytes) {
+            buf[len++] = c;
+        } else if (!overflowed) {
+            overflowed = true;
+            first_overflow_byte = as<u8>(c);
+        }
+    }
+
+    void append_bytes(const char* data, usize n) noexcept {
+        if (n == 0) return;
+        if (len < max_bytes) {
+            const usize avail = max_bytes - len;
+            const usize to_copy = (n < avail) ? n : avail;
+            mem_copy(buf + len, data, to_copy);
+            len += to_copy;
+            if (n > to_copy && !overflowed) {
+                overflowed = true;
+                first_overflow_byte = as<u8>(data[to_copy]);
+            }
+        } else if (!overflowed) {
+            overflowed = true;
+            first_overflow_byte = as<u8>(data[0]);
+        }
+    }
+
+    usize finalize() noexcept {
+        if (overflowed && len > 0 && (first_overflow_byte & 0xC0u) == 0x80u) {
+            for (usize back = 1; back <= 3 && back <= len; ++back) {
+                const u8 c = as<u8>(buf[len - back]);
+                if ((c & 0xC0u) == 0x80u) {
+                    continue;
+                }
+                if (c >= 0xC2u && c <= 0xF4u) {
+                    const usize seq_len = (c < 0xE0u) ? 2u : ((c < 0xF0u) ? 3u : 4u);
+                    if (back < seq_len) {
+                        len -= back;
+                    }
+                }
+                break;
+            }
+        }
+        buf[len] = '\0';
+        return len;
+    }
+};
+
 } // namespace
 
-void vformat_into(String& out, StringRef fmt, ArrayRef<FormatArg> args) {
+namespace detail {
+
+void vformat_sink(const FormatSink& out, StringRef fmt, ArrayRef<FormatArg> args) {
     usize arg_idx = 0;
     const usize len = fmt.size();
     const bool brace_mode = has_brace_placeholder(fmt);
@@ -503,17 +559,45 @@ void vformat_into(String& out, StringRef fmt, ArrayRef<FormatArg> args) {
     }
 }
 
+} // namespace detail
+
+void vformat_into(String& out, StringRef fmt, ArrayRef<FormatArg> args) {
+    const detail::FormatSink sink{
+        .ctx = &out,
+        .append_fn = [](void* ctx, const char* data, usize len) {
+            static_cast<String*>(ctx)->append(StringRef(data, len));
+        },
+        .push_char_fn = [](void* ctx, char c) {
+            static_cast<String*>(ctx)->push_back(c);
+        },
+    };
+    detail::vformat_sink(sink, fmt, args);
+}
+
 usize vformat_buf(char* buf, usize cap, StringRef fmt, ArrayRef<FormatArg> args) noexcept {
     if (!buf || cap == 0) return 0;
-    ArenaTemp scratch = get_scratch();
-    String tmp(scratch.allocator());
-    vformat_into(tmp, fmt, args);
-    const usize copy_len = detail::clamp_utf8_truncation(tmp.data(), tmp.size(), cap - 1);
-    if (copy_len > 0) {
-        mem_copy(buf, tmp.data(), copy_len);
+    if (cap == 1) {
+        buf[0] = '\0';
+        return 0;
     }
-    buf[copy_len] = '\0';
-    return copy_len;
+    FixedBufSinkState state{
+        .buf = buf,
+        .max_bytes = cap - 1,
+        .len = 0,
+        .first_overflow_byte = 0,
+        .overflowed = false,
+    };
+    const detail::FormatSink sink{
+        .ctx = &state,
+        .append_fn = [](void* ctx, const char* data, usize len) {
+            static_cast<FixedBufSinkState*>(ctx)->append_bytes(data, len);
+        },
+        .push_char_fn = [](void* ctx, char c) {
+            static_cast<FixedBufSinkState*>(ctx)->push_char(c);
+        },
+    };
+    detail::vformat_sink(sink, fmt, args);
+    return state.finalize();
 }
 
 StringRef vformat_arena(Arena& arena, StringRef fmt, ArrayRef<FormatArg> args) {

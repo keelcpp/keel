@@ -22,7 +22,7 @@ int g_tests_failed = 0;
 
 #define TEST_CHECK(cond)                                                                                               \
     do {                                                                                                               \
-        if (!(cond)) {                                                                                                 \
+        if (!::keel::detail::eval_assert_cond(static_cast<bool>(cond))) {                                              \
             std::fprintf(stderr, "FAIL: %s (%s:%d)\n", #cond, __FILE__, __LINE__);                                     \
             ++g_tests_failed;                                                                                          \
         } else {                                                                                                       \
@@ -970,6 +970,7 @@ void test_four_tier_symmetry_and_purity() {
         // Over-aligned capture in SmallFunction automatically spills with proper alignment
         struct alignas(64) OverAlignedCallable {
             int v = 99;
+            char pad[60]{};
             int operator()() const noexcept {
                 return ((reinterpret_cast<usize>(this) & 63u) == 0) ? v : -1;
             }
@@ -3472,6 +3473,141 @@ void test_os_signal(StringRef self_exe) {
 #endif
 }
 
+void test_v1_1_guikit_improvements() {
+    // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
+    static_assert(KEEL_VERSION_MAJOR == 1);
+    static_assert(KEEL_VERSION_MINOR == 1);
+    static_assert(KEEL_VERSION_PATCH == 0);
+    static_assert(KEEL_VERSION_CODE == 10100);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10100);
+
+    // K-05: constexpr & runtime StringRef cstr_len / char_cmp
+    static_assert(StringRef("keel_constexpr").size() == 14);
+    static_assert(StringRef("keel_constexpr") == "keel_constexpr");
+    static_assert(StringRef("abc").compare("abd") < 0);
+    {
+        String a;
+        String b;
+        for (i32 i = 0; i < 200; ++i) {
+            a.append("0123456789abcdef");
+            b.append("0123456789abcdef");
+        }
+        TEST_CHECK(StringRef(a.c_str()) == StringRef(b.c_str()));
+        b.push_back('x');
+        TEST_CHECK(StringRef(a.c_str()) < StringRef(b.c_str()));
+    }
+
+    // K-01: MdRef / MutMdRef / StridedMdRef / MutStridedMdRef::try_from + public validators
+    {
+        static constexpr f32 kConstBuf[6] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+        static_assert(RowMatRef<f32>::try_from(ArrayRef<f32>(kConstBuf, 6), 2, 3).has_value());
+        static_assert(!RowMatRef<f32>::try_from(ArrayRef<f32>(kConstBuf, 6), 3, 3).has_value());
+        static_assert(!RowMatRef<f32>::try_from(ArrayRef<f32>(kConstBuf, 6), 0, 3).has_value());
+        static_assert(!RowMatRef<f32>::try_from(ArrayRef<f32>(kConstBuf, 6), -2, 3).has_value());
+        static_assert(!RowMatRef<f32>::try_from(ArrayRef<f32>{}, 2, 3).has_value());
+        static_assert(!RowMatRef<f32>::try_from(ArrayRef<f32>(kConstBuf, 6), kInvalidIndex, usize{2}).has_value());
+
+        f32 buf[12] = {0};
+        usize total = 0;
+        TEST_CHECK(is_valid_md_shape(StaticArray<usize, 2>{{3, 4}}, total) && total == 12);
+        TEST_CHECK(!is_valid_md_shape(StaticArray<usize, 2>{{0, 4}}));
+        TEST_CHECK(!is_valid_md_shape(StaticArray<usize, 2>{{kInvalidIndex, 2}}));
+        TEST_CHECK(is_valid_md_buffer(StaticArray<usize, 2>{{3, 4}}, 12));
+        TEST_CHECK(!is_valid_md_buffer(StaticArray<usize, 2>{{3, 4}}, 11));
+
+        auto ok_mut = MutRowMatRef<f32>::try_from(MutArrayRef<f32>(buf, 12), 3, 4);
+        TEST_CHECK(ok_mut.has_value() && ok_mut->rows() == 3 && ok_mut->cols() == 4);
+        TEST_CHECK(!MutRowMatRef<f32>::try_from(MutArrayRef<f32>(buf, 12), 4, 4).has_value());
+        TEST_CHECK(!MutRowMatRef<f32>::try_from(MutArrayRef<f32>(buf, 12), -1, 4).has_value());
+        TEST_CHECK(!MutRowMatRef<f32>::try_from(MutArrayRef<f32>{}, 2, 2).has_value());
+
+        const StaticArray<usize, 2> shape{{3, 3}};
+        const StaticArray<usize, 2> good_strides{{4, 1}}; // max offset = 2*4 + 2*1 = 10 < 12
+        const StaticArray<usize, 2> bad_strides{{5, 1}};  // max offset = 2*5 + 2*1 = 12 >= 12
+        const StaticArray<usize, 2> ovf_strides{{kInvalidIndex, 1}};
+        TEST_CHECK(is_valid_strided_layout(shape, good_strides, 12));
+        TEST_CHECK(!is_valid_strided_layout(shape, bad_strides, 12));
+        TEST_CHECK(!is_valid_strided_layout(shape, ovf_strides, 12));
+
+        TEST_CHECK(StridedMatRef<f32>::try_from(ArrayRef<f32>(buf, 12), shape, good_strides).has_value());
+        TEST_CHECK(!StridedMatRef<f32>::try_from(ArrayRef<f32>(buf, 12), shape, bad_strides).has_value());
+        TEST_CHECK(!StridedMatRef<f32>::try_from(ArrayRef<f32>(buf, 12), shape, ovf_strides).has_value());
+        TEST_CHECK(!StridedMatRef<f32>::try_from(ArrayRef<f32>{}, shape, good_strides).has_value());
+
+        TEST_CHECK(MutStridedMatRef<f32>::try_from(MutArrayRef<f32>(buf, 12), shape, good_strides).has_value());
+        TEST_CHECK(!MutStridedMatRef<f32>::try_from(MutArrayRef<f32>(buf, 12), shape, bad_strides).has_value());
+    }
+
+    // K-02: Zero-scratch / zero-alloc format_buf & SmallString + UTF-8 truncation parity
+    {
+        ArenaTemp outer = get_scratch();
+        const usize used_before = outer.arena().used();
+
+        char sbuf[32];
+        const usize n1 = format_buf(sbuf, sizeof(sbuf), "x={} y={:.2f}", 42, 3.5);
+        TEST_CHECK(StringRef(sbuf, n1) == "x=42 y=3.50");
+        TEST_CHECK(outer.arena().used() == used_before);
+
+        usize alloc_calls = 0;
+        Allocator zero_alloc{
+            .alloc = [](void* ctx, usize, usize) noexcept -> void* {
+                ++(*static_cast<usize*>(ctx));
+                return nullptr;
+            },
+            .realloc = [](void* ctx, void*, usize, usize, usize) noexcept -> void* {
+                ++(*static_cast<usize*>(ctx));
+                return nullptr;
+            },
+            .free = [](void*, void*, usize, usize) noexcept {},
+            .ctx = &alloc_calls,
+        };
+
+        SmallString<64> ss(&zero_alloc);
+        format_into(ss, "row={} val={}", 7, "ok");
+        TEST_CHECK(ss.as_ref() == "row=7 val=ok");
+        TEST_CHECK(alloc_calls == 0);
+        TEST_CHECK(outer.arena().used() == used_before);
+
+        // Verify UTF-8 multi-byte boundary truncation matches full-string clamp at every cap
+        const char* utf8_sample = "AПривет€🚀Z";
+        const String full = format("{}", utf8_sample);
+        for (usize cap = 1; cap <= full.size() + 2; ++cap) {
+            char trunc_buf[64];
+            mem_set(trunc_buf, 0x7Fu, sizeof(trunc_buf));
+            const usize w = format_buf(trunc_buf, cap, "{}", utf8_sample);
+            TEST_CHECK(w < cap);
+            TEST_CHECK(trunc_buf[w] == '\0');
+            TEST_CHECK(utf8_validate(StringRef(trunc_buf, w)));
+            const usize expected_w = detail::clamp_utf8_truncation(full.data(), full.size(), cap - 1);
+            TEST_CHECK(w == expected_w);
+            TEST_CHECK(StringRef(trunc_buf, w) == full.as_ref().substr(0, expected_w));
+        }
+    }
+
+    // K-10: Extended Unicode case folding (Latin Extended-A/B, Greek + final sigma, Cyrillic)
+    {
+        static_assert(utf8_to_lower(0x0104u) == 0x0105u); // Ą -> ą
+        static_assert(utf8_to_upper(0x0105u) == 0x0104u); // ą -> Ą
+        static_assert(utf8_to_lower(0x0141u) == 0x0142u); // Ł -> ł (odd upper!)
+        static_assert(utf8_to_upper(0x0142u) == 0x0141u); // ł -> Ł
+        static_assert(utf8_to_lower(0x017Bu) == 0x017Cu); // Ż -> ż (odd upper!)
+        static_assert(utf8_to_upper(0x017Cu) == 0x017Bu); // ż -> Ż
+        static_assert(utf8_to_lower(0x0178u) == 0x00FFu); // Ÿ -> ÿ
+        static_assert(utf8_to_upper(0x00FFu) == 0x0178u); // ÿ -> Ÿ
+        static_assert(utf8_to_lower(0x0218u) == 0x0219u); // Ș -> ș
+        static_assert(utf8_to_upper(0x03C2u) == 0x03A3u); // ς -> Σ
+
+        TEST_CHECK(utf8_find_case_insensitive("Zażółć gęślą jaźń", "GĘŚLĄ") != kInvalidIndex);
+        TEST_CHECK(utf8_find_case_insensitive("Příliš žluťoučký kůň", "ŽLUŤOUČKÝ") != kInvalidIndex);
+        TEST_CHECK(utf8_find_case_insensitive("Árvíztűrő tükörfúrógép", "TÜKÖRFÚRÓGÉP") != kInvalidIndex);
+        TEST_CHECK(utf8_find_case_insensitive("Ο σοφός άνθρωπος", "ΣΟΦΟΣ") == kInvalidIndex); // accent differs
+        TEST_CHECK(utf8_find_case_insensitive("Ο σοφος άνθρωπος", "ΣΟΦΟΣ") != kInvalidIndex); // final sigma ς == Σ
+        TEST_CHECK(utf8_find_case_insensitive("Καλημέρα κόσμε", "ΚΟΣΜΕ") == kInvalidIndex);
+        TEST_CHECK(utf8_find_case_insensitive("Καλημέρα κόσμε", "ΚΌΣΜΕ") != kInvalidIndex);
+        TEST_CHECK(utf8_find_case_insensitive("İstanbul şehir", "istanbul") != kInvalidIndex);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3524,6 +3660,7 @@ int main(int argc, char** argv) {
     test_pair_and_tuple();
     test_extended_algorithms();
     test_os_signal(self_exe);
+    test_v1_1_guikit_improvements();
 
     std::printf("keel tests finished: %d passed, %d failed\n", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

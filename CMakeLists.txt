@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel VERSION 1.0.0 LANGUAGES CXX)
+project(keel VERSION 1.1.0 LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/KeelGuidelines.cmake")
 
@@ -95,7 +95,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/keelConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMinorVersion
+    COMPATIBILITY SameMajorVersion
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/keelConfig.cmake"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/core.h"
+#include "keel/optional.h"
 #include "keel/ref.h"
 #include "keel/static_array.h"
 
@@ -35,6 +36,45 @@ template <typename I> [[nodiscard]] constexpr usize normalize_extent(I value) no
     } else {
         return as<usize>(value);
     }
+}
+
+template <typename I> [[nodiscard]] constexpr bool try_extent_to_usize(I value, usize& out) noexcept {
+    using U = RemoveCvRef<I>;
+    if constexpr (IsSigned<U>) {
+        if (value <= 0) {
+            out = 0;
+            return false;
+        }
+        if constexpr (sizeof(U) > sizeof(usize)) {
+            if (as<u64>(value) > as<u64>(kInvalidIndex)) {
+                out = 0;
+                return false;
+            }
+        }
+        out = as<usize>(value);
+        return true;
+    } else {
+        if (value == 0) {
+            out = 0;
+            return false;
+        }
+        if constexpr (sizeof(U) > sizeof(usize)) {
+            if (as<u64>(value) > as<u64>(kInvalidIndex)) {
+                out = 0;
+                return false;
+            }
+        }
+        out = as<usize>(value);
+        return true;
+    }
+}
+
+template <usize Rank, typename... Extents>
+[[nodiscard]] constexpr bool try_pack_extents(StaticArray<usize, Rank>& outShape, Extents... dims) noexcept {
+    usize idx = 0;
+    bool ok = true;
+    ((ok = ok && try_extent_to_usize(dims, outShape[idx]), ++idx), ...);
+    return ok;
 }
 
 template <usize Rank>
@@ -176,6 +216,47 @@ constexpr void fill_strided_impl(
 }
 } // namespace detail
 
+// Returns true and writes `out_total >= 1` iff every extent in `shape` is non-zero and their product
+// fits in `usize` without overflow (`< kInvalidIndex`).
+template <usize Rank>
+    requires(Rank >= 1)
+[[nodiscard]] constexpr bool is_valid_md_shape(
+    const StaticArray<usize, Rank>& shape,
+    usize& out_total
+) noexcept {
+    return detail::compute_md_extents(shape, out_total);
+}
+
+template <usize Rank>
+    requires(Rank >= 1)
+[[nodiscard]] constexpr bool is_valid_md_shape(const StaticArray<usize, Rank>& shape) noexcept {
+    usize total = 0;
+    return detail::compute_md_extents(shape, total);
+}
+
+// Returns true iff `shape` is non-empty, overflow-free, and fits within `buf_size` contiguous elements.
+template <usize Rank>
+    requires(Rank >= 1)
+[[nodiscard]] constexpr bool is_valid_md_buffer(
+    const StaticArray<usize, Rank>& shape,
+    usize buf_size
+) noexcept {
+    usize total = 0;
+    return detail::compute_md_extents(shape, total) && total <= buf_size;
+}
+
+// Returns true iff `shape` is non-empty, overflow-free, and the maximum reachable element offset
+// under `strides` fits strictly within `buf_size` without arithmetic overflow.
+template <usize Rank>
+    requires(Rank >= 1)
+[[nodiscard]] constexpr bool is_valid_strided_layout(
+    const StaticArray<usize, Rank>& shape,
+    const StaticArray<usize, Rank>& strides,
+    usize buf_size
+) noexcept {
+    return detail::validate_strided_layout(shape, strides, buf_size);
+}
+
 template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class MdRef;
 template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class MutMdRef;
 template <typename T, usize Rank> class StridedMdRef;
@@ -219,6 +300,11 @@ public:
         }
     }
 
+    // Contract:
+    //   - Zero/non-positive extents or overflowing shape products produce an `empty()` view.
+    //   - Passing a valid non-empty `shape` (`total > 0`) with `buf.data() == nullptr` or
+    //     `buf.size() < total` violates preconditions and triggers `KEEL_BOUNDS_ASSERT`.
+    //   - For untrusted/runtime dimensions that must never assert, use `MdRef::try_from(...)`.
     constexpr MdRef(ArrayRef<T> buf, const StaticArray<usize, Rank>& shape) noexcept {
         usize total = 0;
         if (detail::compute_md_extents(shape, total)) {
@@ -234,6 +320,41 @@ public:
         requires(sizeof...(Extents) == Rank) && (IsIntegral<RemoveCvRef<Extents>> && ...)
     constexpr MdRef(ArrayRef<T> buf, Extents... dims) noexcept
         : MdRef(buf, StaticArray<usize, Rank>{{detail::normalize_extent(dims)...}}) {}
+
+    // Fallible factories: never trigger `KEEL_BOUNDS_ASSERT`; return `kNullOpt` on `nullptr`,
+    // zero/negative extents, extent product overflow, or undersized `buf`.
+    [[nodiscard]] static constexpr Optional<MdRef> try_from(ArrayRef<T> buf) noexcept
+        requires(Rank == 1)
+    {
+        if (buf.data() == nullptr || buf.size() == 0) {
+            return kNullOpt;
+        }
+        return MdRef(buf);
+    }
+
+    [[nodiscard]] static constexpr Optional<MdRef> try_from(
+        ArrayRef<T> buf,
+        const StaticArray<usize, Rank>& shape
+    ) noexcept {
+        usize total = 0;
+        if (buf.data() == nullptr || !detail::compute_md_extents(shape, total) || buf.size() < total) {
+            return kNullOpt;
+        }
+        MdRef v{};
+        v.m_data = buf.data();
+        v.m_extents = shape;
+        return v;
+    }
+
+    template <typename... Extents>
+        requires(sizeof...(Extents) == Rank) && (IsIntegral<RemoveCvRef<Extents>> && ...)
+    [[nodiscard]] static constexpr Optional<MdRef> try_from(ArrayRef<T> buf, Extents... dims) noexcept {
+        StaticArray<usize, Rank> shape{};
+        if (!detail::try_pack_extents(shape, dims...)) {
+            return kNullOpt;
+        }
+        return try_from(buf, shape);
+    }
 
     [[nodiscard]] static constexpr usize rank() noexcept { return Rank; }
     [[nodiscard]] static constexpr bool is_row_major() noexcept { return IsSame<Layout, LayoutRight>; }
@@ -416,6 +537,11 @@ public:
         }
     }
 
+    // Contract:
+    //   - Zero/non-positive extents or overflowing shape products produce an `empty()` view.
+    //   - Passing a valid non-empty `shape` (`total > 0`) with `buf.data() == nullptr` or
+    //     `buf.size() < total` violates preconditions and triggers `KEEL_BOUNDS_ASSERT`.
+    //   - For untrusted/runtime dimensions that must never assert, use `MutMdRef::try_from(...)`.
     constexpr MutMdRef(MutArrayRef<T> buf, const StaticArray<usize, Rank>& shape) noexcept {
         usize total = 0;
         if (detail::compute_md_extents(shape, total)) {
@@ -431,6 +557,41 @@ public:
         requires(sizeof...(Extents) == Rank) && (IsIntegral<RemoveCvRef<Extents>> && ...)
     constexpr MutMdRef(MutArrayRef<T> buf, Extents... dims) noexcept
         : MutMdRef(buf, StaticArray<usize, Rank>{{detail::normalize_extent(dims)...}}) {}
+
+    // Fallible factories: never trigger `KEEL_BOUNDS_ASSERT`; return `kNullOpt` on `nullptr`,
+    // zero/negative extents, extent product overflow, or undersized `buf`.
+    [[nodiscard]] static constexpr Optional<MutMdRef> try_from(MutArrayRef<T> buf) noexcept
+        requires(Rank == 1)
+    {
+        if (buf.data() == nullptr || buf.size() == 0) {
+            return kNullOpt;
+        }
+        return MutMdRef(buf);
+    }
+
+    [[nodiscard]] static constexpr Optional<MutMdRef> try_from(
+        MutArrayRef<T> buf,
+        const StaticArray<usize, Rank>& shape
+    ) noexcept {
+        usize total = 0;
+        if (buf.data() == nullptr || !detail::compute_md_extents(shape, total) || buf.size() < total) {
+            return kNullOpt;
+        }
+        MutMdRef v{};
+        v.m_data = buf.data();
+        v.m_extents = shape;
+        return v;
+    }
+
+    template <typename... Extents>
+        requires(sizeof...(Extents) == Rank) && (IsIntegral<RemoveCvRef<Extents>> && ...)
+    [[nodiscard]] static constexpr Optional<MutMdRef> try_from(MutArrayRef<T> buf, Extents... dims) noexcept {
+        StaticArray<usize, Rank> shape{};
+        if (!detail::try_pack_extents(shape, dims...)) {
+            return kNullOpt;
+        }
+        return try_from(buf, shape);
+    }
 
     [[nodiscard]] constexpr operator MdRef<T, Rank, Layout>() const noexcept {
         return MdRef<T, Rank, Layout>(ArrayRef<T>(m_data, size()), m_extents);
@@ -608,6 +769,11 @@ public:
         }
     }
 
+    // Contract:
+    //   - Zero extents or overflowing shape products produce an `empty()` view.
+    //   - Passing a valid non-empty `shape` (`total > 0`) with `buf.data() == nullptr` or
+    //     out-of-bounds `strides` violates preconditions and triggers `KEEL_BOUNDS_ASSERT`.
+    //   - For untrusted/runtime layouts that must never assert, use `StridedMdRef::try_from(...)`.
     constexpr StridedMdRef(
         ArrayRef<T> buf,
         const StaticArray<usize, Rank>& shape,
@@ -628,6 +794,29 @@ public:
     constexpr StridedMdRef(ArrayRef<T> buf, usize count, usize step = 1) noexcept
         requires(Rank == 1)
         : StridedMdRef(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}}) {}
+
+    // Fallible factories: never trigger `KEEL_BOUNDS_ASSERT`; return `kNullOpt` on `nullptr`,
+    // zero extents, overflow, or out-of-bounds `strides`.
+    [[nodiscard]] static constexpr Optional<StridedMdRef> try_from(
+        ArrayRef<T> buf,
+        const StaticArray<usize, Rank>& shape,
+        const StaticArray<usize, Rank>& strides
+    ) noexcept {
+        if (buf.data() == nullptr || !detail::validate_strided_layout(shape, strides, buf.size())) {
+            return kNullOpt;
+        }
+        return from_trusted(buf.data(), shape, strides);
+    }
+
+    [[nodiscard]] static constexpr Optional<StridedMdRef> try_from(
+        ArrayRef<T> buf,
+        usize count,
+        usize step = 1
+    ) noexcept
+        requires(Rank == 1)
+    {
+        return try_from(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}});
+    }
 
     [[nodiscard]] static constexpr usize rank() noexcept { return Rank; }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_data == nullptr || m_extents[0] == 0; }
@@ -825,6 +1014,11 @@ public:
         }
     }
 
+    // Contract:
+    //   - Zero extents or overflowing shape products produce an `empty()` view.
+    //   - Passing a valid non-empty `shape` (`total > 0`) with `buf.data() == nullptr` or
+    //     out-of-bounds `strides` violates preconditions and triggers `KEEL_BOUNDS_ASSERT`.
+    //   - For untrusted/runtime layouts that must never assert, use `MutStridedMdRef::try_from(...)`.
     constexpr MutStridedMdRef(
         MutArrayRef<T> buf,
         const StaticArray<usize, Rank>& shape,
@@ -845,6 +1039,29 @@ public:
     constexpr MutStridedMdRef(MutArrayRef<T> buf, usize count, usize step = 1) noexcept
         requires(Rank == 1)
         : MutStridedMdRef(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}}) {}
+
+    // Fallible factories: never trigger `KEEL_BOUNDS_ASSERT`; return `kNullOpt` on `nullptr`,
+    // zero extents, overflow, or out-of-bounds `strides`.
+    [[nodiscard]] static constexpr Optional<MutStridedMdRef> try_from(
+        MutArrayRef<T> buf,
+        const StaticArray<usize, Rank>& shape,
+        const StaticArray<usize, Rank>& strides
+    ) noexcept {
+        if (buf.data() == nullptr || !detail::validate_strided_layout(shape, strides, buf.size())) {
+            return kNullOpt;
+        }
+        return from_trusted(buf.data(), shape, strides);
+    }
+
+    [[nodiscard]] static constexpr Optional<MutStridedMdRef> try_from(
+        MutArrayRef<T> buf,
+        usize count,
+        usize step = 1
+    ) noexcept
+        requires(Rank == 1)
+    {
+        return try_from(buf, StaticArray<usize, 1>{{count}}, StaticArray<usize, 1>{{step}});
+    }
 
     [[nodiscard]] constexpr operator StridedMdRef<T, Rank>() const noexcept {
         return StridedMdRef<T, Rank>::from_trusted(m_data, m_extents, m_strides);
