@@ -2124,9 +2124,48 @@ void test_md_ref_layouts() {
         TEST_CHECK(roBytes[0] == rwBytes[0]);
     }
     static_assert(kCol.col(1)[0] == 3 && kCol.col(1)[1] == 4);
+    static_assert(kCol.row(0)(0) == 1 && kCol.row(0)(1) == 3 && kCol.row(0)(2) == 5);
+    static_assert(kCol.row(1)(0) == 2 && kCol.row(1)(1) == 4 && kCol.row(1)(2) == 6);
+    static_assert(kCol.submatrix(0, 1, 2, 2)(1, 1) == 6);
+    static_assert(kCol.diag()(0) == 1 && kCol.diag()(1) == 4 && kCol.diag().size() == 2);
+    static_assert(kCol.diag(1)(0) == 3 && kCol.diag(1)(1) == 6 && kCol.diag(1).size() == 2);
+    static_assert(kCol.diag(-1)(0) == 2 && kCol.diag(-1).size() == 1);
+    static_assert(kCol.diag(5).empty() && kCol.diag(-5).empty());
     static_assert(kCol.strided().transpose().as_contiguous<LayoutRight>()(2, 1) == 6);
     constexpr StridedVecRef<i32> kSv(ArrayRef<i32>(kData, 6), 3, 2);
     static_assert(kSv.size() == 3 && kSv(0) == 1 && kSv(1) == 3 && kSv(2) == 5);
+
+    {
+        i32 m_buf[12] = {};
+        MutMatRef<i32> mm(MutArrayRef<i32>(m_buf, 12), 3, 4);
+        mm.diag().fill(7);
+        mm.diag(1).fill(9);
+        mm.diag(-1).fill(-3);
+        TEST_CHECK(mm(0, 0) == 7 && mm(1, 1) == 7 && mm(2, 2) == 7);
+        TEST_CHECK(mm(0, 1) == 9 && mm(1, 2) == 9 && mm(2, 3) == 9);
+        TEST_CHECK(mm(1, 0) == -3 && mm(2, 1) == -3);
+        mm.submatrix(1, 2, 2, 2).fill(42);
+        TEST_CHECK(mm(1, 2) == 42 && mm(2, 2) == 42 && mm(1, 3) == 42 && mm(2, 3) == 42);
+        mm.row(0).fill(11);
+        TEST_CHECK(mm(0, 0) == 11 && mm(0, 1) == 11 && mm(0, 2) == 11 && mm(0, 3) == 11);
+
+        MutRowMatRef<i32> rm(MutArrayRef<i32>(m_buf, 12), 3, 4);
+        rm.col(3).fill(55);
+        TEST_CHECK(rm(0, 3) == 55 && rm(1, 3) == 55 && rm(2, 3) == 55);
+        TEST_CHECK(rm.as_ref().col(3)(2) == 55);
+
+        // Strided views must never decay to contiguous ArrayRef / MutArrayRef, while contiguous 1D/2D views convert to StridedMdRef
+        static_assert(!detail::ConvertibleTo<StridedVecRef<i32>, ArrayRef<i32>>);
+        static_assert(!detail::ConvertibleTo<MutStridedVecRef<i32>, ArrayRef<i32>>);
+        static_assert(!detail::ConvertibleTo<MutStridedVecRef<i32>, MutArrayRef<i32>>);
+        static_assert(detail::ConvertibleTo<ArrayRef<i32>, StridedVecRef<i32>>);
+        static_assert(detail::ConvertibleTo<MutArrayRef<i32>, StridedVecRef<i32>>);
+        static_assert(detail::ConvertibleTo<MutArrayRef<i32>, MutStridedVecRef<i32>>);
+        static_assert(detail::ConvertibleTo<MutMatRef<i32>, StridedMatRef<i32>>);
+        StridedMatRef<i32> sm_from_mut = mm;
+        StridedVecRef<i32> sv_from_arr = ArrayRef<i32>(m_buf, 4);
+        TEST_CHECK(sm_from_mut.rows() == 3 && sm_from_mut.cols() == 4 && sv_from_arr.size() == 4 && sv_from_arr.stride(0) == 1);
+    }
 
     // 4. ErrorCode 1.0 extensions & bounds-checked utf8_encode(u32, MutStringRef)
     TEST_CHECK(!error_message(ErrorCode::Singular).empty());
@@ -3481,10 +3520,10 @@ void test_os_signal(StringRef self_exe) {
 void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
-    static_assert(KEEL_VERSION_MINOR == 2);
+    static_assert(KEEL_VERSION_MINOR == 3);
     static_assert(KEEL_VERSION_PATCH == 0);
-    static_assert(KEEL_VERSION_CODE == 10200);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10200);
+    static_assert(KEEL_VERSION_CODE == 10300);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10300);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -3644,6 +3683,22 @@ void test_v1_1_guikit_improvements() {
         PathBuf pb_alias = PathBuf::from("m/n/../k");
         path_normalize_into(pb_alias, pb_alias);
         TEST_CHECK(pb_alias == "m/k");
+    }
+
+    // v1.3.0: 1D StridedVecRef / MutStridedVecRef operator[] & slice + StringRef stride guard
+    {
+        static_assert(!IsConvertible<StridedMdRef<char, 1>, StringRef>);
+        static_assert(!IsConvertible<MutStridedMdRef<char, 1>, StringRef>);
+        f64 m_buf[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        MutMatRef<f64> mm(m_buf, 3, 4); // 3x4 col-major
+        auto r0 = mm.row(0).slice(1, 2);
+        TEST_CHECK(r0.size() == 2 && r0.stride(0) == 3);
+        TEST_CHECK(r0[0] == 4.0 && r0[1] == 7.0);
+        r0[1] = 77.0;
+        TEST_CHECK(mm(0, 2) == 77.0);
+        const MatRef<f64> cm = mm;
+        const auto cr0 = cm.row(0).slice(1, 2);
+        TEST_CHECK(cr0[0] == 4.0 && cr0[1] == 77.0);
     }
 }
 

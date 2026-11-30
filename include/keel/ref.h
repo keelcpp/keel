@@ -10,6 +10,9 @@ namespace detail {
 template <typename From, typename To>
 concept ConvertibleTo = requires(From (*f)()) { static_cast<To>(f()); };
 
+template <typename>
+inline constexpr bool kIsStridedMdRef = false;
+
 #if !defined(__clang__) && !defined(__GNUC__)
 usize rt_cstr_len(const char* s) noexcept;
 i32 rt_char_cmp(const char* a, const char* b, usize n) noexcept;
@@ -76,7 +79,8 @@ public:
 
     template <typename R>
         requires(!IsSame<RemoveCvRef<R>, StringRef>) && (!IsSame<RemoveCvRef<R>, const char*>) &&
-                (!IsSame<RemoveCvRef<R>, char*>) && requires(const R& r) {
+                (!IsSame<RemoveCvRef<R>, char*>) && (!detail::kIsStridedMdRef<RemoveCvRef<R>>) &&
+                requires(const R& r) {
                     { r.data() } -> detail::ConvertibleTo<const char*>;
                     { r.size() };
                 }
@@ -328,10 +332,11 @@ public:
     template <usize N> constexpr ArrayRef(const T (&arr)[N]) noexcept : m_data(arr), m_size(N) {}
 
     template <typename R>
-        requires(!IsSame<RemoveCvRef<R>, ArrayRef<T>>) && requires(const R& r) {
-            { r.data() } -> detail::ConvertibleTo<const T*>;
-            { r.size() };
-        }
+        requires(!IsSame<RemoveCvRef<R>, ArrayRef<T>>) && (!detail::kIsStridedMdRef<RemoveCvRef<R>>) &&
+                requires(const R& r) {
+                    { r.data() } -> detail::ConvertibleTo<const T*>;
+                    { r.size() };
+                }
     constexpr ArrayRef(const R& range) noexcept
         : m_data(range.data()), m_size(as<usize>(range.size())) {}
 
@@ -440,10 +445,11 @@ public:
     template <usize N> constexpr MutArrayRef(T (&arr)[N]) noexcept : m_data(arr), m_size(N) {}
 
     template <typename R>
-        requires(!IsSame<RemoveCvRef<R>, MutArrayRef<T>>) && requires(R& r) {
-            { r.data() } -> detail::ConvertibleTo<T*>;
-            { r.size() };
-        }
+        requires(!IsSame<RemoveCvRef<R>, MutArrayRef<T>>) && (!detail::kIsStridedMdRef<RemoveCvRef<R>>) &&
+                requires(R& r) {
+                    { r.data() } -> detail::ConvertibleTo<T*>;
+                    { r.size() };
+                }
     constexpr MutArrayRef(R& range) noexcept
         : m_data(range.data()), m_size(as<usize>(range.size())) {}
 

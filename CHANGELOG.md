@@ -2,6 +2,20 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.3.0] - 2026-11-30
+
+### Added
+- **2D matrix slicing ergonomics (`keel/md_ref.h`)**:
+  - `row(i) -> StridedVecRef<T>` / `MutStridedVecRef<T>` on column-major `MatRef<T>` / `MutMatRef<T>` and `col(j) -> StridedVecRef<T>` / `MutStridedVecRef<T>` on row-major `RowMatRef<T>` / `MutRowMatRef<T>`, plus `row(i)` / `col(j)` on 2D `StridedMdRef` / `MutStridedMdRef`.
+  - `submatrix(row_offset, col_offset, row_count, col_count)` on 2D `MdRef`, `MutMdRef`, `StridedMdRef`, and `MutStridedMdRef`.
+  - `diag(isize offset = 0)` on all 2D matrix views, returning a zero-copy `StridedVecRef<T>` / `MutStridedVecRef<T>` over the main, super-, or sub-diagonal.
+  - 1D indexing and slicing (`operator[](i)` and `slice(offset, count, step)`) on `StridedVecRef<T>` / `MutStridedVecRef<T>` (plus `operator[](i)` on 1D `MdRef` / `MutMdRef`) for symmetry with `ArrayRef` / `MutArrayRef`.
+  - Implicit 1-step contiguous-to-strided conversions (`MutMdRef -> StridedMdRef`, `ArrayRef` / `MutArrayRef -> StridedVecRef`, `MutArrayRef -> MutStridedVecRef`).
+
+### Fixed & Improved
+- **Strided view conversion safety (`keel/ref.h`, `keel/md_ref.h`)**:
+  - Prevented `StridedMdRef` and `MutStridedMdRef` from implicitly converting to contiguous `ArrayRef<T>`, `MutArrayRef<T>`, or `StringRef` via range constructors (`!detail::kIsStridedMdRef`), eliminating silent stride loss.
+
 ## [1.2.0] - 2026-11-30
 
 ### Added

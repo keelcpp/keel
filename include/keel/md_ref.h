@@ -262,6 +262,14 @@ template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class MutMdRe
 template <typename T, usize Rank> class StridedMdRef;
 template <typename T, usize Rank> class MutStridedMdRef;
 
+namespace detail {
+template <typename T, usize Rank>
+inline constexpr bool kIsStridedMdRef<StridedMdRef<T, Rank>> = true;
+
+template <typename T, usize Rank>
+inline constexpr bool kIsStridedMdRef<MutStridedMdRef<T, Rank>> = true;
+} // namespace detail
+
 template <typename T, usize Rank> using ColMdRef = MdRef<T, Rank, LayoutLeft>;
 template <typename T, usize Rank> using MutColMdRef = MutMdRef<T, Rank, LayoutLeft>;
 
@@ -427,6 +435,12 @@ public:
         return at(idx...);
     }
 
+    [[nodiscard]] constexpr const T& operator[](usize i) const noexcept
+        requires(Rank == 1)
+    {
+        return at(i);
+    }
+
     // Fixes the outermost (contiguous-slice) axis: axis 0 for LayoutRight, axis Rank-1 for LayoutLeft.
     [[nodiscard]] constexpr MdRef<T, Rank - 1, Layout> subview(usize i) const noexcept
         requires(Rank >= 2)
@@ -458,12 +472,29 @@ public:
         return ArrayRef<T>(m_data + i * m_extents[1], m_extents[1]);
     }
 
+    [[nodiscard]] constexpr StridedMdRef<T, 1> row(usize i) const noexcept
+        requires(Rank == 2 && IsSame<Layout, LayoutLeft>);
+
     [[nodiscard]] constexpr ArrayRef<T> col(usize j) const noexcept
         requires(Rank == 2 && IsSame<Layout, LayoutLeft>)
     {
         KEEL_BOUNDS_ASSERT(!empty() && j < m_extents[1]);
         return ArrayRef<T>(m_data + j * m_extents[0], m_extents[0]);
     }
+
+    [[nodiscard]] constexpr StridedMdRef<T, 1> col(usize j) const noexcept
+        requires(Rank == 2 && IsSame<Layout, LayoutRight>);
+
+    [[nodiscard]] constexpr StridedMdRef<T, 2> submatrix(
+        usize row_offset,
+        usize col_offset,
+        usize row_count = kInvalidIndex,
+        usize col_count = kInvalidIndex
+    ) const noexcept
+        requires(Rank == 2);
+
+    [[nodiscard]] constexpr StridedMdRef<T, 1> diag(isize offset = 0) const noexcept
+        requires(Rank == 2);
 
     // Slices along the outermost axis (axis 0 for LayoutRight, axis Rank-1 for LayoutLeft).
     [[nodiscard]] constexpr MdRef<T, Rank, Layout> slice(usize start, usize count = kInvalidIndex) const noexcept {
@@ -672,6 +703,12 @@ public:
         return at(idx...);
     }
 
+    [[nodiscard]] constexpr T& operator[](usize i) const noexcept
+        requires(Rank == 1)
+    {
+        return at(i);
+    }
+
     [[nodiscard]] constexpr MutMdRef<T, Rank - 1, Layout> subview(usize i) const noexcept
         requires(Rank >= 2)
     {
@@ -702,12 +739,29 @@ public:
         return MutArrayRef<T>(m_data + i * m_extents[1], m_extents[1]);
     }
 
+    [[nodiscard]] constexpr MutStridedMdRef<T, 1> row(usize i) const noexcept
+        requires(Rank == 2 && IsSame<Layout, LayoutLeft>);
+
     [[nodiscard]] constexpr MutArrayRef<T> col(usize j) const noexcept
         requires(Rank == 2 && IsSame<Layout, LayoutLeft>)
     {
         KEEL_BOUNDS_ASSERT(!empty() && j < m_extents[1]);
         return MutArrayRef<T>(m_data + j * m_extents[0], m_extents[0]);
     }
+
+    [[nodiscard]] constexpr MutStridedMdRef<T, 1> col(usize j) const noexcept
+        requires(Rank == 2 && IsSame<Layout, LayoutRight>);
+
+    [[nodiscard]] constexpr MutStridedMdRef<T, 2> submatrix(
+        usize row_offset,
+        usize col_offset,
+        usize row_count = kInvalidIndex,
+        usize col_count = kInvalidIndex
+    ) const noexcept
+        requires(Rank == 2);
+
+    [[nodiscard]] constexpr MutStridedMdRef<T, 1> diag(isize offset = 0) const noexcept
+        requires(Rank == 2);
 
     [[nodiscard]] constexpr MutMdRef<T, Rank, Layout> slice(usize start, usize count = kInvalidIndex) const noexcept {
         if (empty()) return {};
@@ -766,6 +820,35 @@ public:
             m_data = contiguous.data();
             m_extents = contiguous.shape();
             m_strides = detail::compute_contiguous_strides<Rank, Layout>(m_extents);
+        }
+    }
+
+    template <IsMdLayout Layout>
+    constexpr StridedMdRef(MutMdRef<T, Rank, Layout> contiguous) noexcept {
+        if (!contiguous.empty()) {
+            m_data = contiguous.data();
+            m_extents = contiguous.shape();
+            m_strides = detail::compute_contiguous_strides<Rank, Layout>(m_extents);
+        }
+    }
+
+    constexpr StridedMdRef(ArrayRef<T> buf) noexcept
+        requires(Rank == 1)
+    {
+        if (!buf.empty()) {
+            m_data = buf.data();
+            m_extents = StaticArray<usize, 1>{{buf.size()}};
+            m_strides = StaticArray<usize, 1>{{usize{1}}};
+        }
+    }
+
+    constexpr StridedMdRef(MutArrayRef<T> buf) noexcept
+        requires(Rank == 1)
+    {
+        if (!buf.empty()) {
+            m_data = buf.data();
+            m_extents = StaticArray<usize, 1>{{buf.size()}};
+            m_strides = StaticArray<usize, 1>{{usize{1}}};
         }
     }
 
@@ -900,6 +983,22 @@ public:
         return at(idx...);
     }
 
+    [[nodiscard]] constexpr const T& operator[](usize i) const noexcept
+        requires(Rank == 1)
+    {
+        return at(i);
+    }
+
+    [[nodiscard]] constexpr StridedMdRef<T, 1> slice(
+        usize offset,
+        usize count = kInvalidIndex,
+        usize step = 1
+    ) const noexcept
+        requires(Rank == 1)
+    {
+        return slice_axis(0, offset, count, step);
+    }
+
     [[nodiscard]] constexpr StridedMdRef<T, Rank - 1> subview(usize axis, usize index) const noexcept
         requires(Rank >= 2)
     {
@@ -973,6 +1072,43 @@ public:
         return permute(StaticArray<usize, 2>{{1, 0}});
     }
 
+    [[nodiscard]] constexpr StridedMdRef<T, 2> submatrix(
+        usize row_offset,
+        usize col_offset,
+        usize row_count = kInvalidIndex,
+        usize col_count = kInvalidIndex
+    ) const noexcept
+        requires(Rank == 2)
+    {
+        return slice_axis(0, row_offset, row_count).slice_axis(1, col_offset, col_count);
+    }
+
+    [[nodiscard]] constexpr StridedMdRef<T, 1> diag(isize offset = 0) const noexcept
+        requires(Rank == 2)
+    {
+        if (empty()) return {};
+        const usize m = m_extents[0];
+        const usize n = m_extents[1];
+        usize r0 = 0;
+        usize c0 = 0;
+        if (offset >= 0) {
+            c0 = static_cast<usize>(offset);
+            if (c0 >= n) return {};
+        } else {
+            r0 = static_cast<usize>(-(offset + 1)) + 1;
+            if (r0 >= m) return {};
+        }
+        const usize rem_r = m - r0;
+        const usize rem_c = n - c0;
+        const usize len = (rem_r < rem_c) ? rem_r : rem_c;
+        const usize diag_stride = (len > 1) ? (m_strides[0] + m_strides[1]) : usize{1};
+        return StridedMdRef<T, 1>::from_trusted(
+            m_data + r0 * m_strides[0] + c0 * m_strides[1],
+            StaticArray<usize, 1>{{len}},
+            StaticArray<usize, 1>{{diag_stride}}
+        );
+    }
+
 private:
     friend class MutStridedMdRef<T, Rank>;
 
@@ -1011,6 +1147,16 @@ public:
             m_data = contiguous.data();
             m_extents = contiguous.shape();
             m_strides = detail::compute_contiguous_strides<Rank, Layout>(m_extents);
+        }
+    }
+
+    constexpr MutStridedMdRef(MutArrayRef<T> buf) noexcept
+        requires(Rank == 1)
+    {
+        if (!buf.empty()) {
+            m_data = buf.data();
+            m_extents = StaticArray<usize, 1>{{buf.size()}};
+            m_strides = StaticArray<usize, 1>{{usize{1}}};
         }
     }
 
@@ -1153,6 +1299,22 @@ public:
         return at(idx...);
     }
 
+    [[nodiscard]] constexpr T& operator[](usize i) const noexcept
+        requires(Rank == 1)
+    {
+        return at(i);
+    }
+
+    [[nodiscard]] constexpr MutStridedMdRef<T, 1> slice(
+        usize offset,
+        usize count = kInvalidIndex,
+        usize step = 1
+    ) const noexcept
+        requires(Rank == 1)
+    {
+        return slice_axis(0, offset, count, step);
+    }
+
     [[nodiscard]] constexpr MutStridedMdRef<T, Rank - 1> subview(usize axis, usize index) const noexcept
         requires(Rank >= 2)
     {
@@ -1226,6 +1388,43 @@ public:
         return permute(StaticArray<usize, 2>{{1, 0}});
     }
 
+    [[nodiscard]] constexpr MutStridedMdRef<T, 2> submatrix(
+        usize row_offset,
+        usize col_offset,
+        usize row_count = kInvalidIndex,
+        usize col_count = kInvalidIndex
+    ) const noexcept
+        requires(Rank == 2)
+    {
+        return slice_axis(0, row_offset, row_count).slice_axis(1, col_offset, col_count);
+    }
+
+    [[nodiscard]] constexpr MutStridedMdRef<T, 1> diag(isize offset = 0) const noexcept
+        requires(Rank == 2)
+    {
+        if (empty()) return {};
+        const usize m = m_extents[0];
+        const usize n = m_extents[1];
+        usize r0 = 0;
+        usize c0 = 0;
+        if (offset >= 0) {
+            c0 = static_cast<usize>(offset);
+            if (c0 >= n) return {};
+        } else {
+            r0 = static_cast<usize>(-(offset + 1)) + 1;
+            if (r0 >= m) return {};
+        }
+        const usize rem_r = m - r0;
+        const usize rem_c = n - c0;
+        const usize len = (rem_r < rem_c) ? rem_r : rem_c;
+        const usize diag_stride = (len > 1) ? (m_strides[0] + m_strides[1]) : usize{1};
+        return MutStridedMdRef<T, 1>::from_trusted(
+            m_data + r0 * m_strides[0] + c0 * m_strides[1],
+            StaticArray<usize, 1>{{len}},
+            StaticArray<usize, 1>{{diag_stride}}
+        );
+    }
+
     constexpr void fill(const T& value) const noexcept {
         if (empty()) return;
         detail::fill_strided_impl<T, 0, Rank>(m_data, m_extents, m_strides, value);
@@ -1257,8 +1456,74 @@ constexpr StridedMdRef<T, Rank> MdRef<T, Rank, Layout>::strided() const noexcept
 }
 
 template <typename T, usize Rank, IsMdLayout Layout>
+constexpr StridedMdRef<T, 1> MdRef<T, Rank, Layout>::row(usize i) const noexcept
+    requires(Rank == 2 && IsSame<Layout, LayoutLeft>)
+{
+    return strided().row(i);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr StridedMdRef<T, 1> MdRef<T, Rank, Layout>::col(usize j) const noexcept
+    requires(Rank == 2 && IsSame<Layout, LayoutRight>)
+{
+    return strided().col(j);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr StridedMdRef<T, 2> MdRef<T, Rank, Layout>::submatrix(
+    usize row_offset,
+    usize col_offset,
+    usize row_count,
+    usize col_count
+) const noexcept
+    requires(Rank == 2)
+{
+    return strided().submatrix(row_offset, col_offset, row_count, col_count);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr StridedMdRef<T, 1> MdRef<T, Rank, Layout>::diag(isize offset) const noexcept
+    requires(Rank == 2)
+{
+    return strided().diag(offset);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
 constexpr MutStridedMdRef<T, Rank> MutMdRef<T, Rank, Layout>::strided() const noexcept {
     return MutStridedMdRef<T, Rank>(*this);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr MutStridedMdRef<T, 1> MutMdRef<T, Rank, Layout>::row(usize i) const noexcept
+    requires(Rank == 2 && IsSame<Layout, LayoutLeft>)
+{
+    return strided().row(i);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr MutStridedMdRef<T, 1> MutMdRef<T, Rank, Layout>::col(usize j) const noexcept
+    requires(Rank == 2 && IsSame<Layout, LayoutRight>)
+{
+    return strided().col(j);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr MutStridedMdRef<T, 2> MutMdRef<T, Rank, Layout>::submatrix(
+    usize row_offset,
+    usize col_offset,
+    usize row_count,
+    usize col_count
+) const noexcept
+    requires(Rank == 2)
+{
+    return strided().submatrix(row_offset, col_offset, row_count, col_count);
+}
+
+template <typename T, usize Rank, IsMdLayout Layout>
+constexpr MutStridedMdRef<T, 1> MutMdRef<T, Rank, Layout>::diag(isize offset) const noexcept
+    requires(Rank == 2)
+{
+    return strided().diag(offset);
 }
 
 } // namespace keel

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel VERSION 1.2.0 LANGUAGES CXX)
+project(keel VERSION 1.3.0 LANGUAGES CXX)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/KeelGuidelines.cmake")
 
