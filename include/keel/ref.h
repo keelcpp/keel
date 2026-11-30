@@ -353,6 +353,34 @@ public:
         return ArrayRef<T>(m_data + offset, len);
     }
 
+    [[nodiscard]] constexpr ArrayRef<T> first(usize count) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return ArrayRef<T>(m_data, count);
+    }
+
+    [[nodiscard]] constexpr ArrayRef<T> last(usize count) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return ArrayRef<T>(m_data + (m_size - count), count);
+    }
+
+    [[nodiscard]] constexpr ArrayRef<T> drop_front(usize count = 1) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return ArrayRef<T>(m_data + count, m_size - count);
+    }
+
+    [[nodiscard]] constexpr ArrayRef<T> drop_back(usize count = 1) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return ArrayRef<T>(m_data, m_size - count);
+    }
+
+    [[nodiscard]] constexpr usize size_bytes() const noexcept { return m_size * sizeof(T); }
+
+    [[nodiscard]] ArrayRef<u8> as_bytes() const noexcept
+        requires IsTriviallyCopyable<T>
+    {
+        return ArrayRef<u8>(reinterpret_cast<const u8*>(m_data), m_size * sizeof(T));
+    }
+
     [[nodiscard]] friend constexpr bool operator==(ArrayRef a, ArrayRef b) noexcept
         requires requires(const T& x) {
             { x == x } -> detail::ConvertibleTo<bool>;
@@ -437,6 +465,40 @@ public:
         const usize rem = m_size - offset;
         const usize len = (count > rem) ? rem : count;
         return MutArrayRef<T>(m_data + offset, len);
+    }
+
+    [[nodiscard]] constexpr MutArrayRef<T> first(usize count) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return MutArrayRef<T>(m_data, count);
+    }
+
+    [[nodiscard]] constexpr MutArrayRef<T> last(usize count) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return MutArrayRef<T>(m_data + (m_size - count), count);
+    }
+
+    [[nodiscard]] constexpr MutArrayRef<T> drop_front(usize count = 1) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return MutArrayRef<T>(m_data + count, m_size - count);
+    }
+
+    [[nodiscard]] constexpr MutArrayRef<T> drop_back(usize count = 1) const noexcept {
+        KEEL_BOUNDS_ASSERT(count <= m_size);
+        return MutArrayRef<T>(m_data, m_size - count);
+    }
+
+    [[nodiscard]] constexpr usize size_bytes() const noexcept { return m_size * sizeof(T); }
+
+    [[nodiscard]] ArrayRef<u8> as_bytes() const noexcept
+        requires IsTriviallyCopyable<T>
+    {
+        return ArrayRef<u8>(reinterpret_cast<const u8*>(m_data), m_size * sizeof(T));
+    }
+
+    [[nodiscard]] MutArrayRef<u8> as_mut_bytes() const noexcept
+        requires(IsTriviallyCopyable<T> && !IsConst<T>)
+    {
+        return MutArrayRef<u8>(reinterpret_cast<u8*>(m_data), m_size * sizeof(T));
     }
 
 private:

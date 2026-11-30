@@ -2088,11 +2088,35 @@ void test_md_ref_layouts() {
         TEST_CHECK(msv.as_contiguous<LayoutLeft>().data() == vol);
     }
 
-    // 3. Constexpr verification for LayoutLeft & 2D/1D aliases
+    // 3. Constexpr verification for LayoutLeft & 2D/3D/1D aliases + ArrayRef helpers
     static constexpr i32 kData[6] = {1, 2, 3, 4, 5, 6};
+    constexpr ArrayRef<i32> kArr(kData);
+    static_assert(kArr.first(2)[0] == 1 && kArr.first(2)[1] == 2 && kArr.first(2).size() == 2);
+    static_assert(kArr.last(2)[0] == 5 && kArr.last(2)[1] == 6 && kArr.last(2).size() == 2);
+    static_assert(kArr.drop_front(2)[0] == 3 && kArr.drop_front(2).size() == 4);
+    static_assert(kArr.drop_back(2).back() == 4 && kArr.drop_back(2).size() == 4);
+    static_assert(kArr.size_bytes() == 6 * sizeof(i32));
     constexpr MatRef<i32> kCol(ArrayRef<i32>(kData, 6), 2, 3);
     static_assert(kCol.rows() == 2 && kCol.cols() == 3);
     static_assert(kCol(0, 0) == 1 && kCol(1, 0) == 2 && kCol(0, 2) == 5 && kCol(1, 2) == 6);
+    static constexpr i32 kVolData[8] = {10, 11, 20, 21, 30, 31, 40, 41};
+    constexpr VolRef<i32> kVol(ArrayRef<i32>(kVolData, 8), 2, 2, 2);
+    static_assert(kVol(0, 0, 0) == 10 && kVol(1, 0, 0) == 11 && kVol(0, 1, 0) == 20 && kVol(1, 1, 1) == 41);
+    constexpr RowVolRef<i32> kRowVol(ArrayRef<i32>(kVolData, 8), 2, 2, 2);
+    static_assert(kRowVol(0, 0, 1) == 11 && kRowVol(1, 0, 0) == 30);
+
+    {
+        u32 mutBuf[4] = {0x01020304u, 0x05060708u, 0x090A0B0Cu, 0x0D0E0F10u};
+        MutArrayRef<u32> mr(mutBuf);
+        TEST_CHECK(mr.first(2).size() == 2 && mr.last(2)[0] == 0x090A0B0Cu);
+        TEST_CHECK(mr.drop_front()[0] == 0x05060708u && mr.drop_back().size() == 3);
+        TEST_CHECK(mr.size_bytes() == 16);
+        ByteRef roBytes = mr.as_bytes();
+        MutByteRef rwBytes = mr.as_mut_bytes();
+        TEST_CHECK(roBytes.size() == 16 && rwBytes.size() == 16 && roBytes.data() == rwBytes.data());
+        rwBytes[0] ^= 0xFFu;
+        TEST_CHECK(roBytes[0] == rwBytes[0]);
+    }
     static_assert(kCol.col(1)[0] == 3 && kCol.col(1)[1] == 4);
     static_assert(kCol.strided().transpose().as_contiguous<LayoutRight>()(2, 1) == 6);
     constexpr StridedVecRef<i32> kSv(ArrayRef<i32>(kData, 6), 3, 2);

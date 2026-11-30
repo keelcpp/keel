@@ -188,10 +188,16 @@ template <typename T> using MatRef = ColMdRef<T, 2>;
 template <typename T> using MutMatRef = MutColMdRef<T, 2>;
 template <typename T> using RowMatRef = MdRef<T, 2, LayoutRight>;
 template <typename T> using MutRowMatRef = MutMdRef<T, 2, LayoutRight>;
+template <typename T> using VolRef = ColMdRef<T, 3>;
+template <typename T> using MutVolRef = MutColMdRef<T, 3>;
+template <typename T> using RowVolRef = MdRef<T, 3, LayoutRight>;
+template <typename T> using MutRowVolRef = MutMdRef<T, 3, LayoutRight>;
 template <typename T> using StridedVecRef = StridedMdRef<T, 1>;
 template <typename T> using MutStridedVecRef = MutStridedMdRef<T, 1>;
 template <typename T> using StridedMatRef = StridedMdRef<T, 2>;
 template <typename T> using MutStridedMatRef = MutStridedMdRef<T, 2>;
+template <typename T> using StridedVolRef = StridedMdRef<T, 3>;
+template <typename T> using MutStridedVolRef = MutStridedMdRef<T, 3>;
 
 // Non-owning contiguous N-dimensional view (LayoutRight = row-major default; LayoutLeft = column-major).
 template <typename T, usize Rank, IsMdLayout Layout> class MdRef {
