@@ -565,18 +565,18 @@ template <typename T>
 [[nodiscard]] inline f32 fdim(f32 x, f32 y) noexcept { return __builtin_fdimf(x, y); }
 [[nodiscard]] inline f64 fdim(f64 x, f64 y) noexcept { return __builtin_fdim(x, y); }
 
-[[nodiscard]] inline f32 ldexp(f32 x, i32 exp_val) noexcept { return __builtin_ldexpf(x, as<int>(exp_val)); }
-[[nodiscard]] inline f64 ldexp(f64 x, i32 exp_val) noexcept { return __builtin_ldexp(x, as<int>(exp_val)); }
+[[nodiscard]] inline f32 ldexp(f32 x, i32 exp_val) noexcept { return __builtin_ldexpf(x, as<int>(exp_val)); } // keel-lint: ignore
+[[nodiscard]] inline f64 ldexp(f64 x, i32 exp_val) noexcept { return __builtin_ldexp(x, as<int>(exp_val)); } // keel-lint: ignore
 
 [[nodiscard]] inline f32 frexp(f32 x, i32* exp_out) noexcept {
-    int e = 0;
+    int e = 0; // keel-lint: ignore
     const f32 m = __builtin_frexpf(x, &e);
     if (exp_out) *exp_out = as<i32>(e);
     return m;
 }
 
 [[nodiscard]] inline f64 frexp(f64 x, i32* exp_out) noexcept {
-    int e = 0;
+    int e = 0; // keel-lint: ignore
     const f64 m = __builtin_frexp(x, &e);
     if (exp_out) *exp_out = as<i32>(e);
     return m;

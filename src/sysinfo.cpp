@@ -101,11 +101,11 @@ String sys_os_version(Allocator* alloc) {
             if (rtl_get(&info) == 0) {
                 String out(alloc);
                 char buf[32]{};
-                out.append(format_u64_to(buf, info.dwMajorVersion));
+                out.append(format_u64_to(info.dwMajorVersion, buf));
                 out.push_back('.');
-                out.append(format_u64_to(buf, info.dwMinorVersion));
+                out.append(format_u64_to(info.dwMinorVersion, buf));
                 out.push_back('.');
-                out.append(format_u64_to(buf, info.dwBuildNumber));
+                out.append(format_u64_to(info.dwBuildNumber, buf));
                 return out;
             }
         }

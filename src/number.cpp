@@ -347,7 +347,7 @@ Result<f32, ParseError> parse_f32(StringRef str) noexcept {
     return f;
 }
 
-usize format_u64(char* buf, usize cap, u64 value, i32 base, bool uppercase) noexcept {
+usize format_u64(u64 value, i32 base, bool uppercase, char* buf, usize cap) noexcept {
     if (cap == 0 || base < 2 || base > 36) return 0;
     const char* digits = uppercase ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789abcdefghijklmnopqrstuvwxyz";
     char tmp[68];
@@ -365,14 +365,14 @@ usize format_u64(char* buf, usize cap, u64 value, i32 base, bool uppercase) noex
     return out_len;
 }
 
-usize format_i64(char* buf, usize cap, i64 value, i32 base, bool uppercase) noexcept {
+usize format_i64(i64 value, i32 base, bool uppercase, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
     if (value < 0 && base == 10) {
         buf[0] = '-';
         const u64 u_val = (value == INT64_MIN) ? (as<u64>(INT64_MAX) + 1ULL) : as<u64>(-value);
-        return 1 + format_u64(buf + 1, cap - 1, u_val, base, uppercase);
+        return 1 + format_u64(u_val, base, uppercase, buf + 1, cap - 1);
     }
-    return format_u64(buf, cap, as<u64>(value), base, uppercase);
+    return format_u64(as<u64>(value), base, uppercase, buf, cap);
 }
 
 namespace {
@@ -438,7 +438,7 @@ usize emit_decimal_sci_or_fixed(char* buf, usize cap, bool negative, u64 digits_
             out[pos++] = '0';
             out[pos++] = as<char>('0' + abs_exp);
         } else {
-            pos += format_u64(out + pos, sizeof(out) - pos, abs_exp, 10, false);
+            pos += format_u64(abs_exp, 10, false, out + pos, sizeof(out) - pos);
         }
     }
 
@@ -508,7 +508,7 @@ void decompose_f64_shortest(f64 abs_val, u64 ieee_exp, u64 ieee_mant, u64& out_d
     out_exp10 = exp10;
 }
 
-usize format_f64(char* buf, usize cap, f64 value) noexcept {
+usize format_f64(f64 value, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
 
     const u64 bits = f64_to_bits(value);
@@ -540,7 +540,7 @@ usize format_f64(char* buf, usize cap, f64 value) noexcept {
     return emit_decimal_sci_or_fixed(buf, cap, negative, dec, num_digits, exp10);
 }
 
-usize format_f32(char* buf, usize cap, f32 value) noexcept {
+usize format_f32(f32 value, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
 
     const u32 bits = f32_to_bits(value);
@@ -626,7 +626,7 @@ usize format_f32(char* buf, usize cap, f32 value) noexcept {
     return emit_decimal_sci_or_fixed(buf, cap, negative, dec, num_digits, exp10);
 }
 
-usize format_f64_fixed(char* buf, usize cap, f64 value, i32 precision) noexcept {
+usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
     if (precision < 0) precision = 6;
     if (precision > 18) precision = 18;
@@ -660,7 +660,7 @@ usize format_f64_fixed(char* buf, usize cap, f64 value, i32 precision) noexcept 
 
     const f64 abs_val = negative ? -value : value;
     if (abs_val > 1e18) {
-        return format_f64(buf, cap, value);
+        return format_f64(value, buf, cap);
     }
 
     u64 dec = 0;
@@ -689,7 +689,7 @@ usize format_f64_fixed(char* buf, usize cap, f64 value, i32 precision) noexcept 
     char digits[24];
     usize d_len = 0;
     if (dec > 0) {
-        d_len = format_u64(digits, sizeof(digits), dec, 10, false);
+        d_len = format_u64(dec, 10, false, digits, sizeof(digits));
     }
     const usize trailing_zeros = as<usize>(shift);
     const usize total_digits = d_len + trailing_zeros;
@@ -729,7 +729,7 @@ usize format_f64_fixed(char* buf, usize cap, f64 value, i32 precision) noexcept 
     return copy_len;
 }
 
-usize format_f64_general(char* buf, usize cap, f64 value, i32 precision, bool uppercase) noexcept {
+usize format_f64_general(f64 value, i32 precision, bool uppercase, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
     if (precision < 0) precision = 6;
     if (precision == 0) precision = 1;
@@ -776,7 +776,7 @@ usize format_f64_general(char* buf, usize cap, f64 value, i32 precision, bool up
     return emit_decimal_sci_or_fixed(buf, cap, negative, dec, num_digits, exp10, precision, uppercase);
 }
 
-usize format_f64_scientific(char* buf, usize cap, f64 value, i32 precision, bool uppercase) noexcept {
+usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf, usize cap) noexcept {
     if (cap == 0) return 0;
     if (precision < 0) precision = 6;
     if (precision > 16) precision = 16;
@@ -862,7 +862,7 @@ usize format_f64_scientific(char* buf, usize cap, f64 value, i32 precision, bool
         out[pos++] = '0';
         out[pos++] = as<char>('0' + abs_exp);
     } else {
-        pos += format_u64(out + pos, sizeof(out) - pos, abs_exp, 10, false);
+        pos += format_u64(abs_exp, 10, false, out + pos, sizeof(out) - pos);
     }
 
     const usize copy_len = min(pos, cap);

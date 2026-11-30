@@ -165,7 +165,8 @@ private:
 // Adapts a `keel::Allocator*` to a `std::pmr::memory_resource`.
 class AllocatorMemoryResource final : public std::pmr::memory_resource {
 public:
-    explicit AllocatorMemoryResource(Allocator* alloc = nullptr) noexcept
+    AllocatorMemoryResource() noexcept : m_alloc(default_allocator()) {}
+    explicit AllocatorMemoryResource(Allocator* alloc) noexcept
         : m_alloc(alloc ? alloc : default_allocator()) {}
 
     [[nodiscard]] Allocator* allocator() const noexcept { return m_alloc; }

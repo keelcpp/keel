@@ -164,26 +164,26 @@ void format_arg_into(
     case 'd':
     case 'i': {
         const i64 v = arg_as_i64(arg);
-        const usize n = format_i64(num_buf, sizeof(num_buf), v, 10, false);
+        const usize n = format_i64(v, 10, false, num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         break;
     }
     case 'u': {
         const u64 v = arg_as_u64(arg);
-        const usize n = format_u64(num_buf, sizeof(num_buf), v, 10, false);
+        const usize n = format_u64(v, 10, false, num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         break;
     }
     case 'o': {
         const u64 v = arg_as_u64(arg);
-        const usize n = format_u64(num_buf, sizeof(num_buf), v, 8, false);
+        const usize n = format_u64(v, 8, false, num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, false, align, fill);
         break;
     }
     case 'x':
     case 'X': {
         const u64 v = arg_as_u64(arg);
-        const usize n = format_u64(num_buf, sizeof(num_buf), v, 16, spec == 'X');
+        const usize n = format_u64(v, 16, spec == 'X', num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, false, align, fill);
         break;
     }
@@ -192,7 +192,7 @@ void format_arg_into(
         const u64 v = (arg.kind == FormatArg::Kind::Pointer)
                           ? as<u64>(reinterpret_cast<usize>(arg.ptr_val))
                           : arg.u_val;
-        const usize n = format_u64(num_buf, sizeof(num_buf), v, 16, false);
+        const usize n = format_u64(v, 16, false, num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, false, align, fill);
         break;
     }
@@ -201,7 +201,7 @@ void format_arg_into(
         const f64 v = (arg.kind == FormatArg::Kind::Signed)
                           ? as<f64>(arg.i_val)
                           : ((arg.kind == FormatArg::Kind::Unsigned) ? as<f64>(arg.u_val) : arg.f_val);
-        const usize n = format_f64_fixed(num_buf, sizeof(num_buf), v, precision >= 0 ? precision : 6);
+        const usize n = format_f64_fixed(v, precision >= 0 ? precision : 6, num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         break;
     }
@@ -210,7 +210,7 @@ void format_arg_into(
         const f64 v = (arg.kind == FormatArg::Kind::Signed)
                           ? as<f64>(arg.i_val)
                           : ((arg.kind == FormatArg::Kind::Unsigned) ? as<f64>(arg.u_val) : arg.f_val);
-        const usize n = format_f64_general(num_buf, sizeof(num_buf), v, precision, spec == 'G');
+        const usize n = format_f64_general(v, precision, spec == 'G', num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         break;
     }
@@ -219,24 +219,24 @@ void format_arg_into(
         const f64 v = (arg.kind == FormatArg::Kind::Signed)
                           ? as<f64>(arg.i_val)
                           : ((arg.kind == FormatArg::Kind::Unsigned) ? as<f64>(arg.u_val) : arg.f_val);
-        const usize n = format_f64_scientific(num_buf, sizeof(num_buf), v, precision, spec == 'E');
+        const usize n = format_f64_scientific(v, precision, spec == 'E', num_buf, sizeof(num_buf));
         append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         break;
     }
     default: {
         if (arg.kind == FormatArg::Kind::Float) {
-            const usize n = (precision >= 0) ? format_f64_fixed(num_buf, sizeof(num_buf), arg.f_val, precision)
-                                             : format_f32(num_buf, sizeof(num_buf), as<f32>(arg.f_val));
+            const usize n = (precision >= 0) ? format_f64_fixed(arg.f_val, precision, num_buf, sizeof(num_buf))
+                                             : format_f32(as<f32>(arg.f_val), num_buf, sizeof(num_buf));
             append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         } else if (arg.kind == FormatArg::Kind::Double) {
-            const usize n = (precision >= 0) ? format_f64_fixed(num_buf, sizeof(num_buf), arg.f_val, precision)
-                                             : format_f64(num_buf, sizeof(num_buf), arg.f_val);
+            const usize n = (precision >= 0) ? format_f64_fixed(arg.f_val, precision, num_buf, sizeof(num_buf))
+                                             : format_f64(arg.f_val, num_buf, sizeof(num_buf));
             append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         } else if (arg.kind == FormatArg::Kind::Signed) {
-            const usize n = format_i64(num_buf, sizeof(num_buf), arg.i_val, 10, false);
+            const usize n = format_i64(arg.i_val, 10, false, num_buf, sizeof(num_buf));
             append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         } else if (arg.kind == FormatArg::Kind::Unsigned) {
-            const usize n = format_u64(num_buf, sizeof(num_buf), arg.u_val, 10, false);
+            const usize n = format_u64(arg.u_val, 10, false, num_buf, sizeof(num_buf));
             append_padded_num(out, num_buf, n, width, zero_pad, plus_sign, align, fill);
         } else if (arg.kind == FormatArg::Kind::Bool) {
             append_aligned_text(out, arg.u_val ? StringRef("true") : StringRef("false"), width, align, fill);
@@ -258,7 +258,7 @@ void format_arg_into(
         } else if (arg.kind == FormatArg::Kind::Pointer) {
             out.append("0x");
             const usize n =
-                format_u64(num_buf, sizeof(num_buf), as<u64>(reinterpret_cast<usize>(arg.ptr_val)), 16, false);
+                format_u64(as<u64>(reinterpret_cast<usize>(arg.ptr_val)), 16, false, num_buf, sizeof(num_buf));
             append_padded_num(out, num_buf, n, width, zero_pad, false, align, fill);
         }
         break;

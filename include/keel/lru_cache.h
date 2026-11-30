@@ -20,7 +20,8 @@ class LruCache {
     };
 
 public:
-    explicit LruCache(Allocator* alloc = nullptr) noexcept : m_entries(alloc), m_map(alloc) {}
+    LruCache() noexcept = default;
+    explicit LruCache(Allocator* alloc) noexcept : m_entries(alloc), m_map(alloc) {}
 
     template <typename KeyLike> [[nodiscard]] V* get(const KeyLike& key) noexcept {
         const u32* idx_ptr = m_map.get(key);

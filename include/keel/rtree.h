@@ -165,7 +165,8 @@ public:
         IdT id{};
     };
 
-    explicit RTree(Allocator* alloc = nullptr) noexcept : m_nodes(alloc), m_leaves(alloc), m_root_index(0) {}
+    RTree() noexcept = default;
+    explicit RTree(Allocator* alloc) noexcept : m_nodes(alloc), m_leaves(alloc), m_root_index(0) {}
 
     RTree(const RTree& other)
         : m_nodes(other.m_nodes.clone()),
@@ -216,8 +217,8 @@ public:
     [[nodiscard]] usize node_count() const noexcept { return m_nodes.size(); }
     [[nodiscard]] usize item_count() const noexcept { return m_leaves.size(); }
     [[nodiscard]] u32 root_index() const noexcept { return m_root_index; }
-    [[nodiscard]] ArrayRef<Node> nodes() const noexcept { return m_nodes; }
-    [[nodiscard]] ArrayRef<Leaf> leaves() const noexcept { return m_leaves; }
+    [[nodiscard]] ArrayRef<Node> nodes() const noexcept KEEL_LIFETIMEBOUND { return m_nodes; }
+    [[nodiscard]] ArrayRef<Leaf> leaves() const noexcept KEEL_LIFETIMEBOUND { return m_leaves; }
 
     void build(ArrayRef<Item> input_items) {
         clear();
@@ -292,7 +293,8 @@ public:
     template <typename Fn> void query_box(const Box& query, Fn&& on_hit) const {
         if (m_nodes.empty()) return;
 
-        SmallArray<u32, 128> stack(m_nodes.allocator());
+        ArenaTemp scratch = get_scratch(m_nodes.allocator());
+        SmallArray<u32, 128> stack(scratch.allocator());
         stack.push_back(m_root_index);
 
         while (!stack.empty()) {
@@ -327,7 +329,8 @@ public:
     void query_point(const CoordT (&pt)[Dim], Fn&& on_hit) const {
         if (m_nodes.empty()) return;
 
-        SmallArray<u32, 128> stack(m_nodes.allocator());
+        ArenaTemp scratch = get_scratch(m_nodes.allocator());
+        SmallArray<u32, 128> stack(scratch.allocator());
         stack.push_back(m_root_index);
 
         while (!stack.empty()) {

@@ -104,16 +104,16 @@ public:
         return copy;
     }
 
-    [[nodiscard]] operator ArrayRef<T>() const noexcept { return ArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] operator MutArrayRef<T>() noexcept { return MutArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] ArrayRef<T> as_ref() const noexcept { return ArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] MutArrayRef<T> as_mut_ref() noexcept { return MutArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept {
+    [[nodiscard]] operator ArrayRef<T>() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] operator MutArrayRef<T>() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] ArrayRef<T> as_ref() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] MutArrayRef<T> as_mut_ref() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().slice(offset, count);
     }
 
-    [[nodiscard]] T* data() noexcept { return m_data; }
-    [[nodiscard]] const T* data() const noexcept { return m_data; }
+    [[nodiscard]] T* data() noexcept KEEL_LIFETIMEBOUND { return m_data; }
+    [[nodiscard]] const T* data() const noexcept KEEL_LIFETIMEBOUND { return m_data; }
     [[nodiscard]] usize size() const noexcept { return m_size; }
     [[nodiscard]] usize capacity() const noexcept { return m_cap; }
     [[nodiscard]] bool empty() const noexcept { return m_size == 0; }

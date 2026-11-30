@@ -14,56 +14,96 @@ namespace keel {
 [[nodiscard]] Result<f32, ParseError> parse_f32(StringRef str) noexcept;
 
 // Writes integer representation into `buf` (up to `cap` bytes, not null-terminated) and returns length written.
-[[nodiscard]] usize format_i64(char* buf, usize cap, i64 value, i32 base = 10, bool uppercase = false) noexcept;
-[[nodiscard]] usize format_u64(char* buf, usize cap, u64 value, i32 base = 10, bool uppercase = false) noexcept;
+[[nodiscard]] usize format_i64(i64 value, i32 base, bool uppercase, char* buf, usize cap) noexcept;
+[[nodiscard]] inline usize format_i64(i64 value, char* buf, usize cap) noexcept {
+    return format_i64(value, 10, false, buf, cap);
+}
+
+[[nodiscard]] usize format_u64(u64 value, i32 base, bool uppercase, char* buf, usize cap) noexcept;
+[[nodiscard]] inline usize format_u64(u64 value, char* buf, usize cap) noexcept {
+    return format_u64(value, 10, false, buf, cap);
+}
 
 // Shortest round-trip formatting of `value` into `buf` (up to `cap` bytes) and returns length written.
-[[nodiscard]] usize format_f64(char* buf, usize cap, f64 value) noexcept;
-[[nodiscard]] usize format_f32(char* buf, usize cap, f32 value) noexcept;
+[[nodiscard]] usize format_f64(f64 value, char* buf, usize cap) noexcept;
+[[nodiscard]] usize format_f32(f32 value, char* buf, usize cap) noexcept;
 
 // Fixed-precision (`%.Nf`) formatting of `value` into `buf`.
-[[nodiscard]] usize format_f64_fixed(char* buf, usize cap, f64 value, i32 precision) noexcept;
+[[nodiscard]] usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept;
 
 // General (`%.Ng` / `{:g}`) formatting of `value` into `buf` with `precision` significant digits
 // and trailing zeros stripped.
-[[nodiscard]] usize format_f64_general(char* buf, usize cap, f64 value, i32 precision = 6, bool uppercase = false) noexcept;
+[[nodiscard]] usize format_f64_general(f64 value, i32 precision, bool uppercase, char* buf, usize cap) noexcept;
+[[nodiscard]] inline usize format_f64_general(f64 value, i32 precision, char* buf, usize cap) noexcept {
+    return format_f64_general(value, precision, false, buf, cap);
+}
+[[nodiscard]] inline usize format_f64_general(f64 value, char* buf, usize cap) noexcept {
+    return format_f64_general(value, 6, false, buf, cap);
+}
 
 // Scientific (`%.Ne` / `{:e}`) formatting of `value` into `buf` with `precision` digits after the decimal point.
-[[nodiscard]] usize format_f64_scientific(char* buf, usize cap, f64 value, i32 precision = 6, bool uppercase = false) noexcept;
+[[nodiscard]] usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf, usize cap) noexcept;
+[[nodiscard]] inline usize format_f64_scientific(f64 value, i32 precision, char* buf, usize cap) noexcept {
+    return format_f64_scientific(value, precision, false, buf, cap);
+}
+[[nodiscard]] inline usize format_f64_scientific(f64 value, char* buf, usize cap) noexcept {
+    return format_f64_scientific(value, 6, false, buf, cap);
+}
 
 // Safe MutStringRef (`MutArrayRef<char>`) buffer overloads returning the written StringRef slice.
-// Accepts `char[N]`, `StaticArray<char, N>`, `Array<char>`, or `MutStringRef(ptr, cap)` without
-// risking `sizeof(ptr)` mistakes or `(buf, cap, val)` vs `(buf, val, base)` overload ambiguity.
-[[nodiscard]] inline StringRef format_i64_to(MutStringRef buf, i64 value, i32 base = 10,
-                                             bool uppercase = false) noexcept {
-    return StringRef(buf.data(), format_i64(buf.data(), buf.size(), value, base, uppercase));
+// Accepts `char[N]`, `StaticArray<char, N>`, `Array<char>`, or `MutStringRef(ptr, cap)`.
+[[nodiscard]] inline StringRef format_i64_to(i64 value, i32 base, bool uppercase, MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_i64(value, base, uppercase, buf.data(), buf.size()));
+}
+[[nodiscard]] inline StringRef format_i64_to(i64 value, i32 base, MutStringRef buf) noexcept {
+    return format_i64_to(value, base, false, buf);
+}
+[[nodiscard]] inline StringRef format_i64_to(i64 value, MutStringRef buf) noexcept {
+    return format_i64_to(value, 10, false, buf);
 }
 
-[[nodiscard]] inline StringRef format_u64_to(MutStringRef buf, u64 value, i32 base = 10,
-                                             bool uppercase = false) noexcept {
-    return StringRef(buf.data(), format_u64(buf.data(), buf.size(), value, base, uppercase));
+[[nodiscard]] inline StringRef format_u64_to(u64 value, i32 base, bool uppercase, MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_u64(value, base, uppercase, buf.data(), buf.size()));
+}
+[[nodiscard]] inline StringRef format_u64_to(u64 value, i32 base, MutStringRef buf) noexcept {
+    return format_u64_to(value, base, false, buf);
+}
+[[nodiscard]] inline StringRef format_u64_to(u64 value, MutStringRef buf) noexcept {
+    return format_u64_to(value, 10, false, buf);
 }
 
-[[nodiscard]] inline StringRef format_f64_to(MutStringRef buf, f64 value) noexcept {
-    return StringRef(buf.data(), format_f64(buf.data(), buf.size(), value));
+[[nodiscard]] inline StringRef format_f64_to(f64 value, MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_f64(value, buf.data(), buf.size()));
 }
 
-[[nodiscard]] inline StringRef format_f32_to(MutStringRef buf, f32 value) noexcept {
-    return StringRef(buf.data(), format_f32(buf.data(), buf.size(), value));
+[[nodiscard]] inline StringRef format_f32_to(f32 value, MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_f32(value, buf.data(), buf.size()));
 }
 
-[[nodiscard]] inline StringRef format_f64_fixed_to(MutStringRef buf, f64 value, i32 precision) noexcept {
-    return StringRef(buf.data(), format_f64_fixed(buf.data(), buf.size(), value, precision));
+[[nodiscard]] inline StringRef format_f64_fixed_to(f64 value, i32 precision, MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_f64_fixed(value, precision, buf.data(), buf.size()));
 }
 
-[[nodiscard]] inline StringRef format_f64_general_to(MutStringRef buf, f64 value, i32 precision = 6,
-                                                     bool uppercase = false) noexcept {
-    return StringRef(buf.data(), format_f64_general(buf.data(), buf.size(), value, precision, uppercase));
+[[nodiscard]] inline StringRef format_f64_general_to(f64 value, i32 precision, bool uppercase,
+                                                     MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_f64_general(value, precision, uppercase, buf.data(), buf.size()));
+}
+[[nodiscard]] inline StringRef format_f64_general_to(f64 value, i32 precision, MutStringRef buf) noexcept {
+    return format_f64_general_to(value, precision, false, buf);
+}
+[[nodiscard]] inline StringRef format_f64_general_to(f64 value, MutStringRef buf) noexcept {
+    return format_f64_general_to(value, 6, false, buf);
 }
 
-[[nodiscard]] inline StringRef format_f64_scientific_to(MutStringRef buf, f64 value, i32 precision = 6,
-                                                        bool uppercase = false) noexcept {
-    return StringRef(buf.data(), format_f64_scientific(buf.data(), buf.size(), value, precision, uppercase));
+[[nodiscard]] inline StringRef format_f64_scientific_to(f64 value, i32 precision, bool uppercase,
+                                                        MutStringRef buf) noexcept {
+    return StringRef(buf.data(), format_f64_scientific(value, precision, uppercase, buf.data(), buf.size()));
+}
+[[nodiscard]] inline StringRef format_f64_scientific_to(f64 value, i32 precision, MutStringRef buf) noexcept {
+    return format_f64_scientific_to(value, precision, false, buf);
+}
+[[nodiscard]] inline StringRef format_f64_scientific_to(f64 value, MutStringRef buf) noexcept {
+    return format_f64_scientific_to(value, 6, false, buf);
 }
 
 } // namespace keel

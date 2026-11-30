@@ -50,14 +50,14 @@ public:
     [[nodiscard]] static Result<FileWatcher> create(Allocator* alloc = nullptr);
 
     // Starts watching `dir_path` (and subdirectories if `recursive == true`).
-    Error watch_dir(StringRef dir_path, bool recursive = false);
+    [[nodiscard]] Error watch_dir(StringRef dir_path, bool recursive = false);
 
     // Stops watching `dir_path` (and its watched subdirectories if added recursively).
-    Error unwatch_dir(StringRef dir_path) noexcept;
+    [[nodiscard]] Error unwatch_dir(StringRef dir_path) noexcept;
 
     // Polls for filesystem change events up to `timeout_ms` milliseconds (0 = non-blocking).
     // Invokes `callback` for each observed event; return false from `callback` to stop early.
-    Error poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> callback);
+    [[nodiscard]] Error poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> callback);
 
     [[nodiscard]] bool is_open() const noexcept { return m_impl != nullptr; }
     [[nodiscard]] explicit operator bool() const noexcept { return m_impl != nullptr; }

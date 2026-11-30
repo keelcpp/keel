@@ -8,8 +8,8 @@ namespace keel {
 template <typename T, usize N> struct StaticArray {
     T m_data[N];
 
-    [[nodiscard]] constexpr T* data() noexcept { return m_data; }
-    [[nodiscard]] constexpr const T* data() const noexcept { return m_data; }
+    [[nodiscard]] constexpr T* data() noexcept KEEL_LIFETIMEBOUND { return m_data; }
+    [[nodiscard]] constexpr const T* data() const noexcept KEEL_LIFETIMEBOUND { return m_data; }
 
     [[nodiscard]] static constexpr usize size() noexcept { return N; }
     [[nodiscard]] static constexpr bool empty() noexcept { return false; }
@@ -44,12 +44,12 @@ template <typename T, usize N> struct StaticArray {
         }
     }
 
-    [[nodiscard]] constexpr operator ArrayRef<T>() const noexcept { return ArrayRef<T>(m_data, N); }
-    [[nodiscard]] constexpr operator MutArrayRef<T>() noexcept { return MutArrayRef<T>(m_data, N); }
-    [[nodiscard]] constexpr ArrayRef<T> as_ref() const noexcept { return ArrayRef<T>(m_data, N); }
-    [[nodiscard]] constexpr MutArrayRef<T> as_mut_ref() noexcept { return MutArrayRef<T>(m_data, N); }
+    [[nodiscard]] constexpr operator ArrayRef<T>() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, N); }
+    [[nodiscard]] constexpr operator MutArrayRef<T>() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, N); }
+    [[nodiscard]] constexpr ArrayRef<T> as_ref() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, N); }
+    [[nodiscard]] constexpr MutArrayRef<T> as_mut_ref() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, N); }
 
-    [[nodiscard]] constexpr ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept {
+    [[nodiscard]] constexpr ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().slice(offset, count);
     }
 

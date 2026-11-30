@@ -1386,7 +1386,7 @@ Result<ProcessLock> ProcessLock::try_acquire(StringRef app_id, LockScope scope) 
     if (scope == LockScope::User) {
         filename.append("keel_lock_u");
         char uid_buf[24];
-        const usize uid_len = format_u64(uid_buf, sizeof(uid_buf), as<u64>(::getuid()));
+        const usize uid_len = format_u64(as<u64>(::getuid()), uid_buf, sizeof(uid_buf));
         filename.append(StringRef(uid_buf, uid_len));
         filename.push_back('_');
     } else {
@@ -1417,7 +1417,7 @@ Result<ProcessLock> ProcessLock::try_acquire(StringRef app_id, LockScope scope) 
 
     // Best-effort diagnostic PID stamp inside the lock file (never unlink on release to avoid inode races).
     char pid_buf[32];
-    const usize pid_len = format_u64(pid_buf, sizeof(pid_buf) - 1, process_id());
+    const usize pid_len = format_u64(process_id(), pid_buf, sizeof(pid_buf) - 1);
     pid_buf[pid_len] = '\n';
     if (::ftruncate(fd, 0) == 0) {
         (void)::lseek(fd, 0, SEEK_SET);

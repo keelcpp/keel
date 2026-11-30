@@ -51,7 +51,7 @@ template <typename T>
 
 #if defined(__clang__) || defined(__GNUC__)
 
-[[nodiscard]] constexpr int to_builtin_order(MemoryOrder order) noexcept {
+[[nodiscard]] constexpr int to_builtin_order(MemoryOrder order) noexcept { // keel-lint: ignore
     switch (order) {
     case MemoryOrder::Relaxed:
         return __ATOMIC_RELAXED;
@@ -67,12 +67,12 @@ template <typename T>
     }
 }
 
-[[nodiscard]] constexpr int to_builtin_load_order(MemoryOrder order) noexcept {
+[[nodiscard]] constexpr int to_builtin_load_order(MemoryOrder order) noexcept { // keel-lint: ignore
     return (order == MemoryOrder::Release || order == MemoryOrder::AcqRel) ? __ATOMIC_ACQUIRE
                                                                            : to_builtin_order(order);
 }
 
-[[nodiscard]] constexpr int to_builtin_store_order(MemoryOrder order) noexcept {
+[[nodiscard]] constexpr int to_builtin_store_order(MemoryOrder order) noexcept { // keel-lint: ignore
     return (order == MemoryOrder::Acquire || order == MemoryOrder::AcqRel) ? __ATOMIC_RELEASE
                                                                            : to_builtin_order(order);
 }

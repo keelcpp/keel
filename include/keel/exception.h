@@ -60,8 +60,8 @@ public:
         return ex;
     }
 
-    [[nodiscard]] const char* what() const noexcept override { return m_msg.c_str(); }
-    [[nodiscard]] StringRef message() const noexcept { return m_msg.as_ref(); }
+    [[nodiscard]] const char* what() const noexcept override KEEL_LIFETIMEBOUND { return m_msg.c_str(); }
+    [[nodiscard]] StringRef message() const noexcept KEEL_LIFETIMEBOUND { return m_msg.as_ref(); }
     [[nodiscard]] Error error() const noexcept { return m_err; }
     [[nodiscard]] ErrorCode code() const noexcept { return m_err.code; }
 

@@ -105,11 +105,11 @@ void os_signal_clear(OsSignalMask mask = kOsSignalAll) noexcept;
 [[nodiscard]] Optional<OsSignal> os_signal_wait_for_ms(OsSignalMask mask, u64 timeout_ms) noexcept;
 
 // Ignores `sig` (e.g. `os_signal_ignore(OsSignal::Pipe)` for SIGPIPE on POSIX; no-op on Win32/WASM).
-Error os_signal_ignore(OsSignal sig) noexcept;
+[[nodiscard]] Error os_signal_ignore(OsSignal sig) noexcept;
 // Restores OS default disposition for `sig`.
-Error os_signal_restore_default(OsSignal sig) noexcept;
+[[nodiscard]] Error os_signal_restore_default(OsSignal sig) noexcept;
 // Sends `sig` to the current process (POSIX `raise`, Win32/WASM in-process dispatch).
-Error os_signal_raise(OsSignal sig) noexcept;
+[[nodiscard]] Error os_signal_raise(OsSignal sig) noexcept;
 
 // ============================================================================
 // Part 2: Fatal Crash Signals (diagnostic-only, terminates with OS default)
@@ -165,7 +165,7 @@ void os_crash_write_default_report(const OsCrashInfo& info, bool include_backtra
 // and SA_RESETHAND; SetUnhandledExceptionFilter + SIGABRT on Win32).
 // Intended to be called from application `main()`, never automatically from libraries.
 // After diagnostics, re-raises with OS default disposition so core dumps and signal exit codes are preserved.
-Error os_crash_install_handler(const OsCrashOptions& opts = OsCrashOptions{}) noexcept;
+[[nodiscard]] Error os_crash_install_handler(const OsCrashOptions& opts = OsCrashOptions{}) noexcept;
 void os_crash_uninstall_handler() noexcept;
 [[nodiscard]] bool os_crash_handler_installed() noexcept;
 

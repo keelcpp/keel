@@ -405,8 +405,8 @@ public:
     constexpr void bind_arena(Arena& arena) noexcept { m_arena = &arena; }
     [[nodiscard]] constexpr Arena* arena() const noexcept { return m_arena; }
 
-    [[nodiscard]] constexpr T* data() noexcept { return m_data; }
-    [[nodiscard]] constexpr const T* data() const noexcept { return m_data; }
+    [[nodiscard]] constexpr T* data() noexcept KEEL_LIFETIMEBOUND { return m_data; }
+    [[nodiscard]] constexpr const T* data() const noexcept KEEL_LIFETIMEBOUND { return m_data; }
     [[nodiscard]] constexpr usize size() const noexcept { return as<usize>(m_size); }
     [[nodiscard]] constexpr usize capacity() const noexcept { return as<usize>(m_cap); }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0; }
@@ -446,11 +446,11 @@ public:
         return m_data[m_size - 1];
     }
 
-    [[nodiscard]] constexpr operator ArrayRef<T>() const noexcept { return ArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] constexpr operator MutArrayRef<T>() noexcept { return MutArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] constexpr ArrayRef<T> as_ref() const noexcept { return ArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] constexpr MutArrayRef<T> as_mut_ref() noexcept { return MutArrayRef<T>(m_data, m_size); }
-    [[nodiscard]] constexpr ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept {
+    [[nodiscard]] constexpr operator ArrayRef<T>() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] constexpr operator MutArrayRef<T>() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] constexpr ArrayRef<T> as_ref() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] constexpr MutArrayRef<T> as_mut_ref() noexcept KEEL_LIFETIMEBOUND { return MutArrayRef<T>(m_data, m_size); }
+    [[nodiscard]] constexpr ArrayRef<T> slice(usize offset, usize count = kInvalidIndex) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().slice(offset, count);
     }
 

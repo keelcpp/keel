@@ -86,8 +86,8 @@ public:
         return String::from(as_ref(), alloc ? alloc : m_alloc);
     }
 
-    [[nodiscard]] operator StringRef() const noexcept { return StringRef(c_str(), m_size); }
-    [[nodiscard]] StringRef as_ref() const noexcept { return StringRef(c_str(), m_size); }
+    [[nodiscard]] operator StringRef() const noexcept KEEL_LIFETIMEBOUND { return StringRef(c_str(), m_size); }
+    [[nodiscard]] StringRef as_ref() const noexcept KEEL_LIFETIMEBOUND { return StringRef(c_str(), m_size); }
 
     // Zero-header conversion to std::basic_string_view<char, ...>
     template <typename SV>
@@ -96,13 +96,13 @@ public:
                     typename SV::traits_type;
                     SV(d, n);
                 }
-    [[nodiscard]] operator SV() const noexcept {
+    [[nodiscard]] operator SV() const noexcept KEEL_LIFETIMEBOUND {
         return SV(c_str(), m_size);
     }
 
-    [[nodiscard]] const char* c_str() const noexcept { return m_data ? m_data : ""; }
-    [[nodiscard]] char* data() noexcept { return m_data; }
-    [[nodiscard]] const char* data() const noexcept { return c_str(); }
+    [[nodiscard]] const char* c_str() const noexcept KEEL_LIFETIMEBOUND { return m_data ? m_data : ""; }
+    [[nodiscard]] char* data() noexcept KEEL_LIFETIMEBOUND { return m_data; }
+    [[nodiscard]] const char* data() const noexcept KEEL_LIFETIMEBOUND { return c_str(); }
 
     [[nodiscard]] usize size() const noexcept { return m_size; }
     [[nodiscard]] usize length() const noexcept { return m_size; }
@@ -240,7 +240,7 @@ public:
 
     void erase(usize i) noexcept { remove_at(i); }
 
-    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept {
+    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().substr(offset, count);
     }
     [[nodiscard]] bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
@@ -253,9 +253,9 @@ public:
     [[nodiscard]] usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
     [[nodiscard]] usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
     [[nodiscard]] usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] StringRef trim() const noexcept { return as_ref().trim(); }
-    [[nodiscard]] StringRef trim_left() const noexcept { return as_ref().trim_left(); }
-    [[nodiscard]] StringRef trim_right() const noexcept { return as_ref().trim_right(); }
+    [[nodiscard]] StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
+    [[nodiscard]] StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
+    [[nodiscard]] StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
     [[nodiscard]] bool equals_ignore_ascii_case(StringRef other) const noexcept {
         return as_ref().equals_ignore_ascii_case(other);
     }
@@ -406,8 +406,8 @@ public:
         return SmallString::from(as_ref(), alloc ? alloc : m_alloc);
     }
 
-    [[nodiscard]] operator StringRef() const noexcept { return StringRef(c_str(), m_size); }
-    [[nodiscard]] StringRef as_ref() const noexcept { return StringRef(c_str(), m_size); }
+    [[nodiscard]] operator StringRef() const noexcept KEEL_LIFETIMEBOUND { return StringRef(c_str(), m_size); }
+    [[nodiscard]] StringRef as_ref() const noexcept KEEL_LIFETIMEBOUND { return StringRef(c_str(), m_size); }
 
     // Zero-header conversion to std::basic_string_view<char, ...>
     template <typename SV>
@@ -416,13 +416,13 @@ public:
                     typename SV::traits_type;
                     SV(d, n);
                 }
-    [[nodiscard]] operator SV() const noexcept {
+    [[nodiscard]] operator SV() const noexcept KEEL_LIFETIMEBOUND {
         return SV(c_str(), m_size);
     }
 
-    [[nodiscard]] const char* c_str() const noexcept { return m_heap ? m_heap : m_inline; }
-    [[nodiscard]] char* data() noexcept { return m_heap ? m_heap : m_inline; }
-    [[nodiscard]] const char* data() const noexcept { return m_heap ? m_heap : m_inline; }
+    [[nodiscard]] const char* c_str() const noexcept KEEL_LIFETIMEBOUND { return m_heap ? m_heap : m_inline; }
+    [[nodiscard]] char* data() noexcept KEEL_LIFETIMEBOUND { return m_heap ? m_heap : m_inline; }
+    [[nodiscard]] const char* data() const noexcept KEEL_LIFETIMEBOUND { return m_heap ? m_heap : m_inline; }
 
     [[nodiscard]] usize size() const noexcept { return m_size; }
     [[nodiscard]] usize length() const noexcept { return m_size; }
@@ -571,7 +571,7 @@ public:
 
     void erase(usize i) noexcept { remove_at(i); }
 
-    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept {
+    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().substr(offset, count);
     }
     [[nodiscard]] bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
@@ -584,9 +584,9 @@ public:
     [[nodiscard]] usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
     [[nodiscard]] usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
     [[nodiscard]] usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] StringRef trim() const noexcept { return as_ref().trim(); }
-    [[nodiscard]] StringRef trim_left() const noexcept { return as_ref().trim_left(); }
-    [[nodiscard]] StringRef trim_right() const noexcept { return as_ref().trim_right(); }
+    [[nodiscard]] StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
+    [[nodiscard]] StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
+    [[nodiscard]] StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
     [[nodiscard]] bool equals_ignore_ascii_case(StringRef other) const noexcept {
         return as_ref().equals_ignore_ascii_case(other);
     }
@@ -867,11 +867,11 @@ public:
         m_buf[m_size] = '\0';
     }
 
-    [[nodiscard]] constexpr operator StringRef() const noexcept {
+    [[nodiscard]] constexpr operator StringRef() const noexcept KEEL_LIFETIMEBOUND {
         return StringRef(m_buf, as<usize>(m_size));
     }
 
-    [[nodiscard]] constexpr StringRef as_ref() const noexcept {
+    [[nodiscard]] constexpr StringRef as_ref() const noexcept KEEL_LIFETIMEBOUND {
         return StringRef(m_buf, as<usize>(m_size));
     }
 
@@ -882,13 +882,13 @@ public:
                     typename SV::traits_type;
                     SV(d, n);
                 }
-    [[nodiscard]] constexpr operator SV() const noexcept {
+    [[nodiscard]] constexpr operator SV() const noexcept KEEL_LIFETIMEBOUND {
         return SV(m_buf, as<usize>(m_size));
     }
 
-    [[nodiscard]] constexpr const char* c_str() const noexcept { return m_buf; }
-    [[nodiscard]] constexpr char* data() noexcept { return m_buf; }
-    [[nodiscard]] constexpr const char* data() const noexcept { return m_buf; }
+    [[nodiscard]] constexpr const char* c_str() const noexcept KEEL_LIFETIMEBOUND { return m_buf; }
+    [[nodiscard]] constexpr char* data() noexcept KEEL_LIFETIMEBOUND { return m_buf; }
+    [[nodiscard]] constexpr const char* data() const noexcept KEEL_LIFETIMEBOUND { return m_buf; }
     [[nodiscard]] constexpr usize size() const noexcept { return as<usize>(m_size); }
     [[nodiscard]] constexpr usize length() const noexcept { return as<usize>(m_size); }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_size == 0; }
@@ -932,7 +932,7 @@ public:
         return m_buf[m_size - 1];
     }
 
-    [[nodiscard]] constexpr StringRef substr(usize offset, usize count = StringRef::npos) const noexcept {
+    [[nodiscard]] constexpr StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
         return as_ref().substr(offset, count);
     }
     [[nodiscard]] constexpr bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
@@ -947,9 +947,9 @@ public:
     [[nodiscard]] constexpr usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
     [[nodiscard]] constexpr usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
     [[nodiscard]] constexpr usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] constexpr StringRef trim() const noexcept { return as_ref().trim(); }
-    [[nodiscard]] constexpr StringRef trim_left() const noexcept { return as_ref().trim_left(); }
-    [[nodiscard]] constexpr StringRef trim_right() const noexcept { return as_ref().trim_right(); }
+    [[nodiscard]] constexpr StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
+    [[nodiscard]] constexpr StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
+    [[nodiscard]] constexpr StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
 
     [[nodiscard]] constexpr bool operator==(const FixedString& other) const noexcept {
         return as_ref() == other.as_ref();

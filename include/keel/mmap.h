@@ -66,22 +66,22 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept { return m_open; }
     [[nodiscard]] MapMode mode() const noexcept { return m_mode; }
 
-    [[nodiscard]] const u8* data() const noexcept { return m_data; }
-    [[nodiscard]] u8* mutable_data() noexcept { return (m_mode != MapMode::ReadOnly) ? m_data : nullptr; }
+    [[nodiscard]] const u8* data() const noexcept KEEL_LIFETIMEBOUND { return m_data; }
+    [[nodiscard]] u8* mutable_data() noexcept KEEL_LIFETIMEBOUND { return (m_mode != MapMode::ReadOnly) ? m_data : nullptr; }
     [[nodiscard]] usize size() const noexcept { return m_size; }
     [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
 
-    [[nodiscard]] ArrayRef<u8> bytes() const noexcept { return ArrayRef<u8>(m_data, m_size); }
-    [[nodiscard]] MutArrayRef<u8> mutable_bytes() noexcept {
+    [[nodiscard]] ArrayRef<u8> bytes() const noexcept KEEL_LIFETIMEBOUND { return ArrayRef<u8>(m_data, m_size); }
+    [[nodiscard]] MutArrayRef<u8> mutable_bytes() noexcept KEEL_LIFETIMEBOUND {
         return (m_mode != MapMode::ReadOnly) ? MutArrayRef<u8>(m_data, m_size) : MutArrayRef<u8>{};
     }
-    [[nodiscard]] StringRef text() const noexcept {
+    [[nodiscard]] StringRef text() const noexcept KEEL_LIFETIMEBOUND {
         return StringRef(reinterpret_cast<const char*>(m_data), m_size);
     }
 
     // Flushes modified pages to disk (`msync(MS_SYNC)` on POSIX, `FlushViewOfFile` + `FlushFileBuffers` on Win32).
     // No-op returning Ok on ReadOnly, CopyOnWrite, or empty mappings.
-    Error flush() noexcept;
+    [[nodiscard]] Error flush() noexcept;
 
     // Unmaps memory and releases underlying OS handles.
     void close() noexcept;

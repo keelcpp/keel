@@ -93,7 +93,7 @@ public:
     [[nodiscard]] Result<i32> wait_for_ms(u64 timeout_ms) noexcept;
 
     // Forcefully terminates the child process (`SIGKILL` on POSIX, `TerminateProcess` on Win32).
-    Error kill() noexcept;
+    [[nodiscard]] Error kill() noexcept;
 
 private:
     void close_handle() noexcept;

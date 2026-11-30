@@ -4,8 +4,8 @@
 #include "keel/memory.h"
 
 #if defined(_MSC_VER) && !defined(__clang__)
-extern "C" long _InterlockedIncrement(long volatile* addend);
-extern "C" long _InterlockedDecrement(long volatile* addend);
+extern "C" long _InterlockedIncrement(long volatile* addend); // keel-lint: ignore
+extern "C" long _InterlockedDecrement(long volatile* addend); // keel-lint: ignore
 #pragma intrinsic(_InterlockedIncrement)
 #pragma intrinsic(_InterlockedDecrement)
 #endif
@@ -15,7 +15,7 @@ namespace keel {
 namespace detail {
 
 #if defined(_MSC_VER) && !defined(__clang__)
-using AtomicRefCount = volatile long;
+using AtomicRefCount = volatile long; // keel-lint: ignore
 
 inline u32 arc_inc(AtomicRefCount& refs) noexcept { return as<u32>(_InterlockedIncrement(&refs)); }
 inline u32 arc_dec(AtomicRefCount& refs) noexcept { return as<u32>(_InterlockedDecrement(&refs)); }

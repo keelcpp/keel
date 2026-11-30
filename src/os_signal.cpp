@@ -73,7 +73,7 @@ static bool g_alt_stack_installed = false;
 static void write_hex_ptr(const void* p) noexcept {
     os_signal_write_stderr("0x");
     char buf[32];
-    os_signal_write_stderr(format_u64_to(buf, as<u64>(reinterpret_cast<usize>(p)), 16, false));
+    os_signal_write_stderr(format_u64_to(as<u64>(reinterpret_cast<usize>(p)), 16, false, buf));
 }
 
 static void dispatch_control_signal(OsSignal sig) noexcept {
@@ -660,7 +660,7 @@ void os_crash_write_default_report(const OsCrashInfo& info, bool include_backtra
     os_signal_write_stderr("\n[keel] FATAL SIGNAL: ");
     os_signal_write_stderr(os_crash_signal_name(info.signal));
     os_signal_write_stderr(" (code=");
-    os_signal_write_stderr(format_i64_to(num_buf, info.native_code));
+    os_signal_write_stderr(format_i64_to(info.native_code, num_buf));
     if (info.fault_addr != nullptr) {
         os_signal_write_stderr(", addr=");
         detail::os_sig_impl::write_hex_ptr(info.fault_addr);
@@ -680,7 +680,7 @@ void os_crash_write_default_report(const OsCrashInfo& info, bool include_backtra
         os_signal_write_stderr("Backtrace:\n");
         for (USHORT i = 0; i < n; ++i) {
             os_signal_write_stderr("  [");
-            os_signal_write_stderr(format_u64_to(num_buf, i));
+            os_signal_write_stderr(format_u64_to(i, num_buf));
             os_signal_write_stderr("] ");
             detail::os_sig_impl::write_hex_ptr(frames[i]);
             os_signal_write_stderr("\n");

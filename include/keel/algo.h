@@ -1,5 +1,6 @@
 #pragma once
 
+#include "keel/arena.h"
 #include "keel/core.h"
 #include "keel/memory.h"
 #include "keel/ref.h"
@@ -211,8 +212,8 @@ constexpr void for_each(const R& range, Fn&& fn) {
     keel::for_each(range.data(), as<usize>(range.size()), keel::forward<Fn>(fn));
 }
 
-template <typename In, typename Out, typename Fn>
-constexpr void transform(ArrayRef<In> src, MutArrayRef<Out> dst, Fn&& fn) {
+template <typename In, typename Fn, typename Out>
+constexpr void transform(ArrayRef<In> src, Fn&& fn, MutArrayRef<Out> dst) {
     KEEL_BOUNDS_ASSERT(src.size() <= dst.size());
     const usize n = src.size();
     for (usize i = 0; i < n; ++i) {
@@ -220,14 +221,14 @@ constexpr void transform(ArrayRef<In> src, MutArrayRef<Out> dst, Fn&& fn) {
     }
 }
 
-template <typename InR, typename OutR, typename Fn>
+template <typename InR, typename Fn, typename OutR>
     requires requires(const InR& a, OutR& b) {
         a.data();
         a.size();
         b.data();
         b.size();
     }
-constexpr void transform(const InR& src, OutR& dst, Fn&& fn) {
+constexpr void transform(const InR& src, Fn&& fn, OutR& dst) {
     KEEL_BOUNDS_ASSERT(as<usize>(src.size()) <= as<usize>(dst.size()));
     const auto* in = src.data();
     auto* out = dst.data();
@@ -378,7 +379,7 @@ template <typename T, typename Pred>
 // ============================================================================
 
 template <typename T>
-constexpr void copy_n(T* dst, const T* src, usize count) noexcept(IsTriviallyCopyable<T>) {
+constexpr void copy_n(const T* src, usize count, T* dst) noexcept(IsTriviallyCopyable<T>) {
     if (count == 0) return;
     if constexpr (IsTriviallyCopyable<T>) {
         if (!__builtin_is_constant_evaluated()) {
@@ -392,25 +393,25 @@ constexpr void copy_n(T* dst, const T* src, usize count) noexcept(IsTriviallyCop
 }
 
 template <typename T>
-constexpr void copy(MutArrayRef<T> dst, ArrayRef<T> src) noexcept(IsTriviallyCopyable<T>) {
+constexpr void copy(ArrayRef<T> src, MutArrayRef<T> dst) noexcept(IsTriviallyCopyable<T>) {
     KEEL_BOUNDS_ASSERT(dst.size() >= src.size());
-    keel::copy_n(dst.data(), src.data(), src.size());
+    keel::copy_n(src.data(), src.size(), dst.data());
 }
 
-template <typename DstR, typename SrcR>
-    requires requires(DstR& d, const SrcR& s) {
-        d.data();
-        d.size();
+template <typename SrcR, typename DstR>
+    requires requires(const SrcR& s, DstR& d) {
         s.data();
         s.size();
+        d.data();
+        d.size();
     }
-constexpr void copy(DstR& dst, const SrcR& src) {
+constexpr void copy(const SrcR& src, DstR& dst) {
     KEEL_BOUNDS_ASSERT(as<usize>(dst.size()) >= as<usize>(src.size()));
-    keel::copy_n(dst.data(), src.data(), as<usize>(src.size()));
+    keel::copy_n(src.data(), as<usize>(src.size()), dst.data());
 }
 
 template <typename T>
-constexpr void move_n(T* dst, const T* src, usize count) noexcept(IsTriviallyCopyable<T>) {
+constexpr void move_n(const T* src, usize count, T* dst) noexcept(IsTriviallyCopyable<T>) {
     if (count == 0 || dst == src) return;
     if constexpr (IsTriviallyCopyable<T>) {
         if (!__builtin_is_constant_evaluated()) {
@@ -892,19 +893,10 @@ constexpr void stable_sort_impl(T* first, T* last, T* buf, LessFn& less) {
 }
 
 template <typename T, typename LessFn>
-inline void stable_sort_runtime(T* data, usize count, LessFn& less, Allocator* scratch_alloc) {
+inline void stable_sort_runtime(T* data, usize count, LessFn& less, Allocator* alloc) {
     const usize half = count >> 1;
-    Allocator* alloc = scratch_alloc ? scratch_alloc : default_allocator();
-    T* buf = alloc ? alloc->try_alloc_array<T>(half) : nullptr;
-    struct FreeGuard {
-        Allocator* a;
-        T* p;
-        usize n;
-        ~FreeGuard() {
-            if (a && p) a->free_array<T>(p, half_n());
-        }
-        usize half_n() const noexcept { return n; }
-    } free_guard{alloc, buf, half};
+    ArenaTemp scratch = get_scratch(alloc);
+    T* buf = scratch.arena().try_alloc_array<T>(half);
     stable_sort_impl(data, data + count, buf, less);
 }
 
@@ -912,14 +904,14 @@ inline void stable_sort_runtime(T* data, usize count, LessFn& less, Allocator* s
 
 template <typename T, typename LessFn = DefaultLess>
 constexpr void stable_sort(T* data, usize count, LessFn less = LessFn{},
-                           Allocator* scratch_alloc = nullptr) {
+                           Allocator* alloc = nullptr) {
     if (count <= 1) return;
     if (count <= 16) {
         detail::insertion_sort_range(data, count, less);
         return;
     }
     if (!__builtin_is_constant_evaluated()) {
-        detail::stable_sort_runtime(data, count, less, scratch_alloc);
+        detail::stable_sort_runtime(data, count, less, alloc);
     } else {
         detail::stable_sort_impl(data, data + count, static_cast<T*>(nullptr), less);
     }
@@ -927,15 +919,15 @@ constexpr void stable_sort(T* data, usize count, LessFn less = LessFn{},
 
 template <typename T, typename LessFn = DefaultLess>
 constexpr void stable_sort(T* first, T* last, LessFn less = LessFn{},
-                           Allocator* scratch_alloc = nullptr) {
+                           Allocator* alloc = nullptr) {
     if (first >= last) return;
-    keel::stable_sort(first, as<usize>(last - first), keel::move(less), scratch_alloc);
+    keel::stable_sort(first, as<usize>(last - first), keel::move(less), alloc);
 }
 
 template <typename T, typename LessFn = DefaultLess>
 constexpr void stable_sort(MutArrayRef<T> slice, LessFn less = LessFn{},
-                           Allocator* scratch_alloc = nullptr) {
-    keel::stable_sort(slice.data(), slice.size(), keel::move(less), scratch_alloc);
+                           Allocator* alloc = nullptr) {
+    keel::stable_sort(slice.data(), slice.size(), keel::move(less), alloc);
 }
 
 template <typename R, typename LessFn = DefaultLess>
@@ -943,8 +935,8 @@ template <typename R, typename LessFn = DefaultLess>
         r.data();
         r.size();
     }
-constexpr void stable_sort(R& range, LessFn less = LessFn{}, Allocator* scratch_alloc = nullptr) {
-    keel::stable_sort(range.data(), as<usize>(range.size()), keel::move(less), scratch_alloc);
+constexpr void stable_sort(R& range, LessFn less = LessFn{}, Allocator* alloc = nullptr) {
+    keel::stable_sort(range.data(), as<usize>(range.size()), keel::move(less), alloc);
 }
 
 // ============================================================================

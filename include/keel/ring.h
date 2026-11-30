@@ -299,7 +299,9 @@ public:
     using Iterator = detail::RingIterator<SmallRing, T, false>;
     using ConstIterator = detail::RingIterator<SmallRing, T, true>;
 
-    explicit SmallRing(Allocator* alloc = nullptr) noexcept
+    SmallRing() noexcept : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(default_allocator()) {}
+
+    explicit SmallRing(Allocator* alloc) noexcept
         : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {}
 
     explicit SmallRing(ArrayRef<T> items, Allocator* alloc = nullptr) : SmallRing(alloc) {
@@ -619,7 +621,9 @@ public:
     using Iterator = detail::RingIterator<Ring, T, false>;
     using ConstIterator = detail::RingIterator<Ring, T, true>;
 
-    explicit Ring(Allocator* alloc = nullptr) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
+    Ring() noexcept : m_alloc(default_allocator()) {}
+
+    explicit Ring(Allocator* alloc) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
 
     explicit Ring(ArrayRef<T> items, Allocator* alloc = nullptr) : Ring(alloc) {
         reserve(items.size());

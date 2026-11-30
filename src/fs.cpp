@@ -409,10 +409,10 @@ Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
         name.append(base);
         name.append(".keel_tmp_");
         char num_buf[32]{};
-        usize n1 = format_u64(num_buf, sizeof(num_buf), pid);
+        usize n1 = format_u64(pid, num_buf, sizeof(num_buf));
         name.append(StringRef(num_buf, n1));
         name.push_back('_');
-        usize n2 = format_u64(num_buf, sizeof(num_buf), seq);
+        usize n2 = format_u64(seq, num_buf, sizeof(num_buf));
         name.append(StringRef(num_buf, n2));
         if (dir == "." && path.find('/') == kInvalidIndex && path.find('\\') == kInvalidIndex) {
             return name;
@@ -1394,11 +1394,11 @@ Result<String> fs_create_temp_dir(StringRef prefix, Allocator* alloc) {
         String leaf(scratch.allocator());
         leaf.reserve(pfx.size() + 48);
         leaf.append(pfx);
-        leaf.append(format_u64_to(hex_buf, pid, 16, false));
+        leaf.append(format_u64_to(pid, 16, false, hex_buf));
         leaf.push_back('_');
-        leaf.append(format_u64_to(hex_buf, ns, 16, false));
+        leaf.append(format_u64_to(ns, 16, false, hex_buf));
         leaf.push_back('_');
-        leaf.append(format_u64_to(hex_buf, seq, 16, false));
+        leaf.append(format_u64_to(seq, 16, false, hex_buf));
         String cand = path_join(tmp_root.as_ref(), leaf.as_ref(), scratch.allocator());
         const Error err = fs_create_dir(cand.as_ref());
         if (err.is_ok()) {
@@ -1434,11 +1434,11 @@ Result<TempFile> fs_create_temp_file(StringRef prefix, Allocator* alloc) {
         String leaf(scratch.allocator());
         leaf.reserve(pfx.size() + 48u);
         leaf.append(pfx);
-        leaf.append(format_u64_to(hex_buf, pid, 16, false));
+        leaf.append(format_u64_to(pid, 16, false, hex_buf));
         leaf.push_back('_');
-        leaf.append(format_u64_to(hex_buf, ns, 16, false));
+        leaf.append(format_u64_to(ns, 16, false, hex_buf));
         leaf.push_back('_');
-        leaf.append(format_u64_to(hex_buf, seq, 16, false));
+        leaf.append(format_u64_to(seq, 16, false, hex_buf));
         String cand = path_join(tmp_root.as_ref(), leaf.as_ref(), scratch.allocator());
 
 #if defined(_WIN32)

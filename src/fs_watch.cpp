@@ -190,13 +190,19 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
     if (root_err.is_err()) return root_err;
 
     if (recursive) {
-        (void)fs_walk_dir(norm.as_ref(), [&](const DirEntry& ent) {
+        Error sub_err = Error::ok();
+        KEEL_TRY(fs_walk_dir(norm.as_ref(), [&](const DirEntry& ent) {
             if (ent.is_dir) {
                 String sub = path_normalize(ent.full_path, scratch.allocator());
-                (void)m_impl->add_single(sub.as_ref(), true);
+                const Error e = m_impl->add_single(sub.as_ref(), true);
+                if (e.is_err() && e.code != ErrorCode::NotFound && e.code != ErrorCode::PermissionDenied) {
+                    sub_err = e;
+                    return false;
+                }
             }
             return true;
-        });
+        }));
+        if (sub_err.is_err()) return sub_err;
     }
     return Error::ok();
 }
@@ -663,13 +669,19 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
     if (root_err.is_err()) return root_err;
 
     if (recursive) {
-        (void)fs_walk_dir(norm.as_ref(), [&](const DirEntry& ent) {
+        Error sub_err = Error::ok();
+        KEEL_TRY(fs_walk_dir(norm.as_ref(), [&](const DirEntry& ent) {
             if (ent.is_dir) {
                 String sub = path_normalize(ent.full_path, scratch.allocator());
-                (void)m_impl->add_single(sub.as_ref(), true);
+                const Error e = m_impl->add_single(sub.as_ref(), true);
+                if (e.is_err() && e.code != ErrorCode::NotFound && e.code != ErrorCode::PermissionDenied) {
+                    sub_err = e;
+                    return false;
+                }
             }
             return true;
-        });
+        }));
+        if (sub_err.is_err()) return sub_err;
     }
     return Error::ok();
 }

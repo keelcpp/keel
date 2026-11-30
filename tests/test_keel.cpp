@@ -433,7 +433,7 @@ void test_text_utf8_and_numbers() {
 
     for (f64 d : test_doubles) {
         char buf[64];
-        const usize len = format_f64(buf, sizeof(buf), d);
+        const usize len = format_f64(d, buf, sizeof(buf));
         TEST_CHECK(len > 0);
         auto parsed = parse_f64(StringRef(buf, len));
         TEST_CHECK(parsed.is_ok());
@@ -3040,7 +3040,7 @@ void test_string_icase_math_and_algo() {
 
         Array<i32> b;
         b.resize(5);
-        keel::transform(ca, b, [](i32 x) { return x + 1; });
+        keel::transform(ca, [](i32 x) { return x + 1; }, b);
         TEST_CHECK(b[0] == 3 && b[4] == 11);
 
         TEST_CHECK(keel::all_of(b, [](i32 x) { return (x % 2) == 1; }));
@@ -3075,16 +3075,16 @@ void test_string_icase_math_and_algo() {
         src[0] = 1.5; src[1] = 2.5; src[2] = 3.5; src[3] = 4.5;
         Array<f64> dst;
         dst.resize(4);
-        keel::copy(dst, src);
+        keel::copy(src, dst);
         TEST_CHECK(keel::equal_n(dst.data(), src.data(), 4));
-        keel::move_n(dst.data() + 1, dst.data(), 3);
+        keel::move_n(dst.data(), 3, dst.data() + 1);
         TEST_CHECK(dst[0] == 1.5 && dst[1] == 1.5 && dst[2] == 2.5 && dst[3] == 3.5);
         keel::zero(dst);
         TEST_CHECK(dst[0] == 0.0 && dst[3] == 0.0);
 
         // Guard bytes == 0 with nullptr (must not UB)
-        keel::copy_n<f64>(nullptr, nullptr, 0);
-        keel::move_n<f64>(nullptr, nullptr, 0);
+        keel::copy_n<f64>(nullptr, 0, nullptr);
+        keel::move_n<f64>(nullptr, 0, nullptr);
         keel::zero_n<f64>(nullptr, 0);
         TEST_CHECK(keel::equal_n<f64>(nullptr, nullptr, 0));
 
@@ -3302,18 +3302,18 @@ void test_extended_algorithms() {
     // MutStringRef buffer formatters (number.h + format.h)
     {
         char cbuf[64];
-        TEST_CHECK(keel::format_i64_to(cbuf, -42) == "-42");
-        TEST_CHECK(keel::format_i64_to(cbuf, 255, 16, true) == "FF");
-        TEST_CHECK(keel::format_u64_to(cbuf, 255u, 16, false) == "ff");
-        TEST_CHECK(keel::format_f64_to(cbuf, 3.5) == "3.5");
-        TEST_CHECK(keel::format_f32_to(cbuf, 1.25f) == "1.25");
-        TEST_CHECK(keel::format_f64_fixed_to(cbuf, 3.14159, 2) == "3.14");
-        TEST_CHECK(keel::format_f64_general_to(cbuf, 1234.5, 5) == "1234.5");
-        TEST_CHECK(keel::format_f64_scientific_to(cbuf, 100.0, 2, true) == "1.00E+02");
+        TEST_CHECK(keel::format_i64_to(-42, cbuf) == "-42");
+        TEST_CHECK(keel::format_i64_to(255, 16, true, cbuf) == "FF");
+        TEST_CHECK(keel::format_u64_to(255u, 16, false, cbuf) == "ff");
+        TEST_CHECK(keel::format_f64_to(3.5, cbuf) == "3.5");
+        TEST_CHECK(keel::format_f32_to(1.25f, cbuf) == "1.25");
+        TEST_CHECK(keel::format_f64_fixed_to(3.14159, 2, cbuf) == "3.14");
+        TEST_CHECK(keel::format_f64_general_to(1234.5, 5, cbuf) == "1234.5");
+        TEST_CHECK(keel::format_f64_scientific_to(100.0, 2, true, cbuf) == "1.00E+02");
 
         // Works with StaticArray<char, N>, Array<char>, and MutStringRef slices
         keel::StaticArray<char, 32> sbuf{};
-        TEST_CHECK(keel::format_i64_to(sbuf, 123456) == "123456");
+        TEST_CHECK(keel::format_i64_to(123456, sbuf) == "123456");
         TEST_CHECK(keel::format_buf(sbuf, "v={}", 7) == "v=7");
 
         keel::Array<char> abuf(32, '\0');

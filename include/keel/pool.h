@@ -21,7 +21,8 @@ template <typename T> class Pool {
     static_assert(IsNothrowDestructible<T>, "Pool<T> requires noexcept destructor");
 
 public:
-    explicit Pool(Allocator* alloc = nullptr) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
+    Pool() noexcept : m_alloc(default_allocator()) {}
+    explicit Pool(Allocator* alloc) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
 
     ~Pool() noexcept {
         clear();

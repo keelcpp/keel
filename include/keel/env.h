@@ -18,10 +18,10 @@ namespace keel {
 
 // Sets environment variable `name` to `value` (overwriting any existing value).
 // Rejects empty names or names containing '=' or '\0' with ErrorCode::InvalidArgument.
-Error env_set(StringRef name, StringRef value) noexcept;
+[[nodiscard]] Error env_set(StringRef name, StringRef value) noexcept;
 
 // Removes environment variable `name` (returns Ok if already unset).
 // Rejects empty names or names containing '=' or '\0' with ErrorCode::InvalidArgument.
-Error env_unset(StringRef name) noexcept;
+[[nodiscard]] Error env_unset(StringRef name) noexcept;
 
 } // namespace keel
