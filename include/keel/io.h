@@ -44,29 +44,29 @@ public:
     [[nodiscard]] explicit operator bool() const noexcept { return is_open() && m_sticky_error.is_ok(); }
 
     // Reads up to `buf.size()` bytes; returns actual bytes read (0 on EOF).
-    [[nodiscard]] Result<usize> read(MutArrayRef<u8> buf) noexcept;
+    [[nodiscard]] Result<usize> read(MutByteRef buf) noexcept;
 
     // Positional read at `offset` bytes from start of file.
     // Note: POSIX leaves the seek cursor unchanged; Win32 synchronous handles update the file pointer.
-    [[nodiscard]] Result<usize> pread(MutArrayRef<u8> buf, i64 offset) const noexcept;
+    [[nodiscard]] Result<usize> pread(u64 offset, MutByteRef buf) const noexcept;
 
     // Sequential write with sticky error: if an error occurred earlier, subsequent writes are no-ops.
-    void write(ArrayRef<u8> data) noexcept;
+    void write(ByteRef data) noexcept;
     void write_str(StringRef str) noexcept {
-        write(ArrayRef<u8>(reinterpret_cast<const u8*>(str.data()), str.size()));
+        write(ByteRef(reinterpret_cast<const u8*>(str.data()), str.size()));
     }
 
     // Positional write at `offset` bytes from start of file; returns bytes written.
     // Note: POSIX leaves the seek cursor unchanged; Win32 synchronous handles update the file pointer.
-    [[nodiscard]] Result<usize> pwrite(ArrayRef<u8> data, i64 offset) noexcept;
+    [[nodiscard]] Result<usize> pwrite(u64 offset, ByteRef data) noexcept;
 
     // Advisory whole-file lock (`flock` on POSIX, `LockFileEx` on Win32).
     // `try_lock` returns ErrorCode::WouldBlock if another holder conflicts.
-    Error lock(FileLockMode mode = FileLockMode::Exclusive) noexcept;
-    Error try_lock(FileLockMode mode = FileLockMode::Exclusive) noexcept;
-    Error unlock() noexcept;
+    [[nodiscard]] Error lock(FileLockMode mode = FileLockMode::Exclusive) noexcept;
+    [[nodiscard]] Error try_lock(FileLockMode mode = FileLockMode::Exclusive) noexcept;
+    [[nodiscard]] Error unlock() noexcept;
 
-    Error flush() noexcept;
+    [[nodiscard]] Error flush() noexcept;
     [[nodiscard]] Result<i64> seek(i64 offset, SeekOrigin origin = SeekOrigin::Begin) noexcept;
     [[nodiscard]] Result<i64> tell() const noexcept;
     [[nodiscard]] Result<i64> size() const noexcept;
@@ -74,7 +74,7 @@ public:
     [[nodiscard]] Error sticky_error() const noexcept { return m_sticky_error; }
 
     // Flushes and closes the file, returning any sticky write error or close error.
-    Error close() noexcept;
+    [[nodiscard]] Error close() noexcept;
 
 private:
     friend File file_from_native_handle_internal(i64 handle) noexcept;
@@ -94,13 +94,13 @@ public:
 
     // Reads up to `buf.size()` bytes starting at `offset`; returns actual bytes read (0 on EOF).
     // Loops across short reads so returning fewer than `buf.size()` bytes indicates EOF.
-    [[nodiscard]] virtual Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept = 0;
+    [[nodiscard]] virtual Result<usize> read_at(u64 offset, MutByteRef buf) const noexcept = 0;
 
     // Optional zero-copy view when the entire backing store is already contiguous in memory.
-    [[nodiscard]] virtual ArrayRef<u8> contiguous_view() const noexcept { return {}; }
+    [[nodiscard]] virtual ByteRef contiguous_view() const noexcept { return {}; }
 
     // Reads exactly `buf.size()` bytes at `offset`, returning EndOfFile if fewer bytes remain.
-    [[nodiscard]] Error read_exact(u64 offset, MutArrayRef<u8> buf) const noexcept {
+    [[nodiscard]] Error read_exact(u64 offset, MutByteRef buf) const noexcept {
         if (buf.empty()) return Error::ok();
         auto res = read_at(offset, buf);
         if (res.is_err()) return res.error();
@@ -117,7 +117,7 @@ public:
 
     [[nodiscard]] u64 size() const noexcept override { return as<u64>(m_bytes.size()); }
 
-    [[nodiscard]] Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept override {
+    [[nodiscard]] Result<usize> read_at(u64 offset, MutByteRef buf) const noexcept override {
         if (buf.empty() || offset >= as<u64>(m_bytes.size())) return usize{0};
         const usize off = as<usize>(offset);
         const usize avail = m_bytes.size() - off;
@@ -126,10 +126,10 @@ public:
         return n;
     }
 
-    [[nodiscard]] ArrayRef<u8> contiguous_view() const noexcept override { return m_bytes; }
+    [[nodiscard]] ByteRef contiguous_view() const noexcept override { return m_bytes; }
 
 private:
-    ArrayRef<u8> m_bytes{};
+    ByteRef m_bytes{};
 };
 
 // Owning ByteReader backed by a keel::File using positional pread().
@@ -156,7 +156,7 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return m_file.is_open(); }
     [[nodiscard]] u64 size() const noexcept override { return m_size; }
-    [[nodiscard]] Result<usize> read_at(u64 offset, MutArrayRef<u8> buf) const noexcept override;
+    [[nodiscard]] Result<usize> read_at(u64 offset, MutByteRef buf) const noexcept override;
 
 private:
     File m_file;
@@ -174,7 +174,7 @@ struct TerminalSize {
     u32 rows = 0;
 };
 
-[[nodiscard]] Result<usize> stdin_read(MutArrayRef<u8> buf) noexcept;
+[[nodiscard]] Result<usize> stdin_read(MutByteRef buf) noexcept;
 void stdout_write(StringRef str) noexcept;
 void stderr_write(StringRef str) noexcept;
 void stdout_flush() noexcept;

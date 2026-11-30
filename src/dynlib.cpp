@@ -11,12 +11,11 @@ Result<String> dynlib_path_from_address(const void* /*addr*/, Allocator* /*alloc
     return Error{ErrorCode::NotSupported, 0};
 }
 
-Result<DynLib> DynLib::open(StringRef /*path*/, DynLibFlags /*flags*/, String* err_msg) noexcept {
-    if (err_msg) err_msg->assign("DynLib is not supported on WebAssembly/Emscripten");
+Result<DynLib> DynLib::open(StringRef /*path*/, DynLibFlags /*flags*/) {
     return Error{ErrorCode::NotSupported, 0};
 }
 
-void* DynLib::symbol_raw(StringRef /*name*/) const noexcept { return nullptr; }
+void* DynLib::symbol_raw(StringRef /*name*/) const { return nullptr; }
 
 void DynLib::close() noexcept { m_handle = nullptr; }
 
@@ -32,54 +31,31 @@ namespace detail {
 Error win32_error_to_keel(DWORD err) noexcept;
 bool utf8_path_to_win32_wide(StringRef utf8_path, SmallArray<wchar_t, 260>& out);
 void win32_wide_to_utf8_path(const wchar_t* wstr, usize wlen, String& out);
-
-static void format_win32_error_utf8(DWORD err, String& out) {
-    out.clear();
-    wchar_t wbuf[512];
-    const DWORD wlen = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                      nullptr, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-                                      wbuf, static_cast<DWORD>(sizeof(wbuf) / sizeof(wbuf[0])), nullptr);
-    if (wlen == 0) {
-        out.assign("LoadLibraryW failed");
-        return;
-    }
-    usize trimmed = as<usize>(wlen);
-    while (trimmed > 0 && (wbuf[trimmed - 1] == L'\r' || wbuf[trimmed - 1] == L'\n')) {
-        --trimmed;
-    }
-    if (trimmed == 0) return;
-    const int u8len =
-        WideCharToMultiByte(CP_UTF8, 0, wbuf, as<int>(trimmed), nullptr, 0, nullptr, nullptr);
-    if (u8len <= 0) return;
-    out.resize(as<usize>(u8len));
-    WideCharToMultiByte(CP_UTF8, 0, wbuf, as<int>(trimmed), out.data(), u8len, nullptr, nullptr);
-}
 } // namespace detail
 
-Result<DynLib> DynLib::open(StringRef path, DynLibFlags /*flags*/, String* err_msg) noexcept {
+Result<DynLib> DynLib::open(StringRef path, DynLibFlags /*flags*/) {
     if (path.empty()) {
-        if (err_msg) err_msg->assign("DynLib::open: empty library path");
         return Error{ErrorCode::InvalidArgument, 0};
     }
 
-    SmallArray<wchar_t, 260> wpath;
+    ArenaTemp scratch = get_scratch();
+    SmallArray<wchar_t, 260> wpath(scratch.allocator());
     if (!detail::utf8_path_to_win32_wide(path, wpath)) {
-        if (err_msg) err_msg->assign("DynLib::open: invalid UTF-8 path");
         return Error{ErrorCode::InvalidData, 0};
     }
 
     HMODULE h = LoadLibraryW(wpath.data());
     if (!h) {
-        const DWORD err = GetLastError();
-        if (err_msg) detail::format_win32_error_utf8(err, *err_msg);
-        return detail::win32_error_to_keel(err);
+        return detail::win32_error_to_keel(GetLastError());
     }
     return DynLib(static_cast<void*>(h));
 }
 
-void* DynLib::symbol_raw(StringRef name) const noexcept {
+void* DynLib::symbol_raw(StringRef name) const {
     if (!m_handle || name.empty()) return nullptr;
-    SmallString<128> sym(name);
+    ArenaTemp scratch = get_scratch();
+    SmallString<128> sym(scratch.allocator());
+    sym.assign(name);
     FARPROC proc = GetProcAddress(static_cast<HMODULE>(m_handle), sym.c_str());
     void* out = nullptr;
     if (proc) mem_copy(&out, &proc, sizeof(out));
@@ -126,31 +102,31 @@ Result<String> dynlib_path_from_address(const void* addr, Allocator* alloc) {
 
 namespace keel {
 
-Result<DynLib> DynLib::open(StringRef path, DynLibFlags flags, String* err_msg) noexcept {
+Result<DynLib> DynLib::open(StringRef path, DynLibFlags flags) {
     if (path.empty()) {
-        if (err_msg) err_msg->assign("DynLib::open: empty library path");
         return Error{ErrorCode::InvalidArgument, 0};
     }
 
-    SmallString<256> cpath(path);
+    ArenaTemp scratch = get_scratch();
+    SmallString<256> cpath(scratch.allocator());
+    cpath.assign(path);
     int mode = has_flag(flags, DynLibFlags::Lazy) ? RTLD_LAZY : RTLD_NOW;
     mode |= has_flag(flags, DynLibFlags::Global) ? RTLD_GLOBAL : RTLD_LOCAL;
 
     (void)::dlerror(); // Clear any prior error on this thread
     void* h = ::dlopen(cpath.c_str(), mode);
     if (!h) {
-        const char* dl_err = ::dlerror();
-        if (err_msg) {
-            err_msg->assign(dl_err ? StringRef(dl_err) : StringRef("dlopen failed"));
-        }
+        (void)::dlerror();
         return Error{ErrorCode::NotFound, 0};
     }
     return DynLib(h);
 }
 
-void* DynLib::symbol_raw(StringRef name) const noexcept {
+void* DynLib::symbol_raw(StringRef name) const {
     if (!m_handle || name.empty()) return nullptr;
-    SmallString<128> sym(name);
+    ArenaTemp scratch = get_scratch();
+    SmallString<128> sym(scratch.allocator());
+    sym.assign(name);
     return ::dlsym(m_handle, sym.c_str());
 }
 

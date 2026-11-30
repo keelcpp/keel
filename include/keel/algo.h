@@ -892,17 +892,18 @@ constexpr void stable_sort_impl(T* first, T* last, T* buf, LessFn& less) {
 }
 
 template <typename T, typename LessFn>
-inline void stable_sort_runtime(T* data, usize count, LessFn& less) {
+inline void stable_sort_runtime(T* data, usize count, LessFn& less, Allocator* scratch_alloc) {
     const usize half = count >> 1;
-    Allocator* alloc = default_allocator();
+    Allocator* alloc = scratch_alloc ? scratch_alloc : default_allocator();
     T* buf = alloc ? alloc->try_alloc_array<T>(half) : nullptr;
     struct FreeGuard {
         Allocator* a;
         T* p;
         usize n;
         ~FreeGuard() {
-            if (a && p) a->free_array<T>(p, n);
+            if (a && p) a->free_array<T>(p, half_n());
         }
+        usize half_n() const noexcept { return n; }
     } free_guard{alloc, buf, half};
     stable_sort_impl(data, data + count, buf, less);
 }
@@ -910,28 +911,31 @@ inline void stable_sort_runtime(T* data, usize count, LessFn& less) {
 } // namespace detail
 
 template <typename T, typename LessFn = DefaultLess>
-constexpr void stable_sort(T* data, usize count, LessFn less = LessFn{}) {
+constexpr void stable_sort(T* data, usize count, LessFn less = LessFn{},
+                           Allocator* scratch_alloc = nullptr) {
     if (count <= 1) return;
     if (count <= 16) {
         detail::insertion_sort_range(data, count, less);
         return;
     }
     if (!__builtin_is_constant_evaluated()) {
-        detail::stable_sort_runtime(data, count, less);
+        detail::stable_sort_runtime(data, count, less, scratch_alloc);
     } else {
         detail::stable_sort_impl(data, data + count, static_cast<T*>(nullptr), less);
     }
 }
 
 template <typename T, typename LessFn = DefaultLess>
-constexpr void stable_sort(T* first, T* last, LessFn less = LessFn{}) {
+constexpr void stable_sort(T* first, T* last, LessFn less = LessFn{},
+                           Allocator* scratch_alloc = nullptr) {
     if (first >= last) return;
-    keel::stable_sort(first, as<usize>(last - first), keel::move(less));
+    keel::stable_sort(first, as<usize>(last - first), keel::move(less), scratch_alloc);
 }
 
 template <typename T, typename LessFn = DefaultLess>
-constexpr void stable_sort(MutArrayRef<T> slice, LessFn less = LessFn{}) {
-    keel::stable_sort(slice.data(), slice.size(), keel::move(less));
+constexpr void stable_sort(MutArrayRef<T> slice, LessFn less = LessFn{},
+                           Allocator* scratch_alloc = nullptr) {
+    keel::stable_sort(slice.data(), slice.size(), keel::move(less), scratch_alloc);
 }
 
 template <typename R, typename LessFn = DefaultLess>
@@ -939,8 +943,8 @@ template <typename R, typename LessFn = DefaultLess>
         r.data();
         r.size();
     }
-constexpr void stable_sort(R& range, LessFn less = LessFn{}) {
-    keel::stable_sort(range.data(), as<usize>(range.size()), keel::move(less));
+constexpr void stable_sort(R& range, LessFn less = LessFn{}, Allocator* scratch_alloc = nullptr) {
+    keel::stable_sort(range.data(), as<usize>(range.size()), keel::move(less), scratch_alloc);
 }
 
 // ============================================================================

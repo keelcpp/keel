@@ -2,6 +2,7 @@
 
 #include "keel/core.h"
 #include "keel/math.h"
+#include "keel/optional.h"
 
 namespace keel {
 
@@ -173,88 +174,84 @@ template <typename T = u64>
 
 template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
-[[nodiscard]] constexpr bool checked_add(T a, T b, RemoveCv<T>& out) noexcept {
-#if defined(__clang__) || defined(__GNUC__)
-    return !__builtin_add_overflow(a, b, &out);
-#else
+[[nodiscard]] constexpr Optional<RemoveCv<T>> checked_add(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
+#if defined(__clang__) || defined(__GNUC__)
+    CleanT out{};
+    if (__builtin_add_overflow(a, b, &out)) return kNullOpt;
+    return out;
+#else
     if constexpr (IsUnsigned<CleanT>) {
         if (as<u64>(a) > as<u64>(Limits<CleanT>::kMax) - as<u64>(b)) {
-            return false;
+            return kNullOpt;
         }
-        out = static_cast<CleanT>(as<u64>(a) + as<u64>(b));
-        return true;
+        return static_cast<CleanT>(as<u64>(a) + as<u64>(b));
     } else {
-        if (b > static_cast<CleanT>(0) && a > static_cast<CleanT>(Limits<CleanT>::kMax - b)) return false;
-        if (b < static_cast<CleanT>(0) && a < static_cast<CleanT>(Limits<CleanT>::kMin - b)) return false;
-        out = static_cast<CleanT>(as<u64>(a) + as<u64>(b));
-        return true;
+        if (b > static_cast<CleanT>(0) && a > static_cast<CleanT>(Limits<CleanT>::kMax - b)) return kNullOpt;
+        if (b < static_cast<CleanT>(0) && a < static_cast<CleanT>(Limits<CleanT>::kMin - b)) return kNullOpt;
+        return static_cast<CleanT>(as<u64>(a) + as<u64>(b));
     }
 #endif
 }
 
 template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
-[[nodiscard]] constexpr bool checked_sub(T a, T b, RemoveCv<T>& out) noexcept {
-#if defined(__clang__) || defined(__GNUC__)
-    return !__builtin_sub_overflow(a, b, &out);
-#else
+[[nodiscard]] constexpr Optional<RemoveCv<T>> checked_sub(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
+#if defined(__clang__) || defined(__GNUC__)
+    CleanT out{};
+    if (__builtin_sub_overflow(a, b, &out)) return kNullOpt;
+    return out;
+#else
     if constexpr (IsUnsigned<CleanT>) {
-        if (a < b) return false;
-        out = static_cast<CleanT>(a - b);
-        return true;
+        if (a < b) return kNullOpt;
+        return static_cast<CleanT>(a - b);
     } else {
-        if (b < static_cast<CleanT>(0) && a > static_cast<CleanT>(Limits<CleanT>::kMax + b)) return false;
-        if (b > static_cast<CleanT>(0) && a < static_cast<CleanT>(Limits<CleanT>::kMin + b)) return false;
-        out = static_cast<CleanT>(as<u64>(a) - as<u64>(b));
-        return true;
+        if (b < static_cast<CleanT>(0) && a > static_cast<CleanT>(Limits<CleanT>::kMax + b)) return kNullOpt;
+        if (b > static_cast<CleanT>(0) && a < static_cast<CleanT>(Limits<CleanT>::kMin + b)) return kNullOpt;
+        return static_cast<CleanT>(as<u64>(a) - as<u64>(b));
     }
 #endif
 }
 
 template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
-[[nodiscard]] constexpr bool checked_mul(T a, T b, RemoveCv<T>& out) noexcept {
-#if defined(__clang__) || defined(__GNUC__)
-    return !__builtin_mul_overflow(a, b, &out);
-#else
+[[nodiscard]] constexpr Optional<RemoveCv<T>> checked_mul(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
+#if defined(__clang__) || defined(__GNUC__)
+    CleanT out{};
+    if (__builtin_mul_overflow(a, b, &out)) return kNullOpt;
+    return out;
+#else
     if constexpr (sizeof(CleanT) < 8) {
         if constexpr (IsUnsigned<CleanT>) {
             const u64 prod = as<u64>(a) * as<u64>(b);
-            if (prod > as<u64>(Limits<CleanT>::kMax)) return false;
-            out = static_cast<CleanT>(prod);
-            return true;
+            if (prod > as<u64>(Limits<CleanT>::kMax)) return kNullOpt;
+            return static_cast<CleanT>(prod);
         } else {
             const i64 prod = as<i64>(a) * as<i64>(b);
             if (prod < as<i64>(Limits<CleanT>::kMin) || prod > as<i64>(Limits<CleanT>::kMax)) {
-                return false;
+                return kNullOpt;
             }
-            out = static_cast<CleanT>(prod);
-            return true;
+            return static_cast<CleanT>(prod);
         }
     } else if constexpr (IsUnsigned<CleanT>) {
         if (a == 0 || b == 0) {
-            out = 0;
-            return true;
+            return static_cast<CleanT>(0);
         }
-        if (as<u64>(a) > Limits<u64>::kMax / as<u64>(b)) return false;
-        out = static_cast<CleanT>(as<u64>(a) * as<u64>(b));
-        return true;
+        if (as<u64>(a) > Limits<u64>::kMax / as<u64>(b)) return kNullOpt;
+        return static_cast<CleanT>(as<u64>(a) * as<u64>(b));
     } else {
         if (a == 0 || b == 0) {
-            out = 0;
-            return true;
+            return static_cast<CleanT>(0);
         }
         const bool neg = (a < 0) != (b < 0);
         const u64 ua = (a < 0) ? (0ULL - as<u64>(a)) : as<u64>(a);
         const u64 ub = (b < 0) ? (0ULL - as<u64>(b)) : as<u64>(b);
         const u64 max_mag = neg ? (as<u64>(Limits<i64>::kMax) + 1ULL) : as<u64>(Limits<i64>::kMax);
-        if (ua > max_mag / ub) return false;
+        if (ua > max_mag / ub) return kNullOpt;
         const u64 prod = ua * ub;
-        out = neg ? static_cast<CleanT>(0ULL - prod) : static_cast<CleanT>(prod);
-        return true;
+        return neg ? static_cast<CleanT>(0ULL - prod) : static_cast<CleanT>(prod);
     }
 #endif
 }
@@ -263,8 +260,7 @@ template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
 [[nodiscard]] constexpr RemoveCv<T> sat_add(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
-    CleanT res{};
-    if (checked_add(a, b, res)) return res;
+    if (const auto res = checked_add(a, b)) return *res;
     if constexpr (IsUnsigned<CleanT>) {
         return Limits<CleanT>::kMax;
     } else {
@@ -276,8 +272,7 @@ template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
 [[nodiscard]] constexpr RemoveCv<T> sat_sub(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
-    CleanT res{};
-    if (checked_sub(a, b, res)) return res;
+    if (const auto res = checked_sub(a, b)) return *res;
     if constexpr (IsUnsigned<CleanT>) {
         return Limits<CleanT>::kMin;
     } else {
@@ -289,8 +284,7 @@ template <typename T>
     requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
 [[nodiscard]] constexpr RemoveCv<T> sat_mul(T a, T b) noexcept {
     using CleanT = RemoveCv<T>;
-    CleanT res{};
-    if (checked_mul(a, b, res)) return res;
+    if (const auto res = checked_mul(a, b)) return *res;
     if constexpr (IsUnsigned<CleanT>) {
         return Limits<CleanT>::kMax;
     } else {

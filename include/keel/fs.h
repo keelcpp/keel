@@ -85,9 +85,9 @@ template <usize N> void path_append(SmallString<N>& base, StringRef seg) {
     detail::path_append_small(base, seg);
 }
 
-void path_join_into(String& out, StringRef a, StringRef b);
+void path_join_into(StringRef a, StringRef b, String& out);
 
-template <usize N> void path_join_into(SmallString<N>& out, StringRef a, StringRef b) {
+template <usize N> void path_join_into(StringRef a, StringRef b, SmallString<N>& out) {
     if (b.empty()) {
         out.append(a);
     } else if (a.empty() || path_is_absolute(b)) {
@@ -115,7 +115,7 @@ template <usize N> void path_join_into(SmallString<N>& out, StringRef a, StringR
 [[nodiscard]] String path_join(StringRef a, StringRef b, StringRef c, StringRef d, Allocator* alloc = nullptr);
 [[nodiscard]] String path_join_parts(ArrayRef<StringRef> parts, Allocator* alloc = nullptr);
 
-void path_normalize_into(String& out, StringRef path);
+void path_normalize_into(StringRef path, String& out);
 [[nodiscard]] String path_normalize(StringRef path, Allocator* alloc = nullptr);
 
 struct FileStat {
@@ -139,24 +139,24 @@ struct DirEntry {
 
 [[nodiscard]] Result<Array<u8>> fs_read_file(StringRef path, Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_read_text(StringRef path, Allocator* alloc = nullptr);
-Error fs_write_file(StringRef path, ArrayRef<u8> data) noexcept;
-Error fs_write_text(StringRef path, StringRef text) noexcept;
+[[nodiscard]] Error fs_write_file(StringRef path, ByteRef data) noexcept;
+[[nodiscard]] Error fs_write_text(StringRef path, StringRef text) noexcept;
 
 // Atomically replaces `path` by writing to a unique sibling temp file, flushing to disk (`fsync`/
 // `FlushFileBuffers`), and atomically renaming into place. Cleans up the temp file on failure.
-Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept;
-Error fs_write_text_atomic(StringRef path, StringRef text) noexcept;
+[[nodiscard]] Error fs_write_file_atomic(StringRef path, ByteRef data) noexcept;
+[[nodiscard]] Error fs_write_text_atomic(StringRef path, StringRef text) noexcept;
 
-Error fs_create_dir(StringRef path) noexcept;
-Error fs_create_dirs(StringRef path) noexcept;
-Error fs_remove(StringRef path) noexcept;
-Error fs_remove_all(StringRef path) noexcept;
-Error fs_rename(StringRef from, StringRef to) noexcept;
-Error fs_copy_file(StringRef from, StringRef to) noexcept;
-Error fs_set_mtime_now(StringRef path) noexcept;
+[[nodiscard]] Error fs_create_dir(StringRef path) noexcept;
+[[nodiscard]] Error fs_create_dirs(StringRef path) noexcept;
+[[nodiscard]] Error fs_remove(StringRef path) noexcept;
+[[nodiscard]] Error fs_remove_all(StringRef path) noexcept;
+[[nodiscard]] Error fs_rename(StringRef from, StringRef to) noexcept;
+[[nodiscard]] Error fs_copy_file(StringRef from, StringRef to) noexcept;
+[[nodiscard]] Error fs_set_mtime_now(StringRef path) noexcept;
 
 [[nodiscard]] Result<String> fs_current_dir(Allocator* alloc = nullptr);
-Error fs_set_current_dir(StringRef path) noexcept;
+[[nodiscard]] Error fs_set_current_dir(StringRef path) noexcept;
 [[nodiscard]] Result<String> fs_temp_dir(Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_create_temp_dir(StringRef prefix = "keel_", Allocator* alloc = nullptr);
 
@@ -177,7 +177,7 @@ struct DiskSpace {
 
 // Symbolic link inspection, creation, and resolution.
 [[nodiscard]] bool fs_is_symlink(StringRef path) noexcept;
-Error fs_create_symlink(StringRef target, StringRef link_path) noexcept;
+[[nodiscard]] Error fs_create_symlink(StringRef target, StringRef link_path) noexcept;
 [[nodiscard]] Result<String> fs_read_symlink(StringRef link_path, Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_home_dir(Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_config_dir(Allocator* alloc = nullptr);
@@ -189,9 +189,9 @@ Error fs_create_symlink(StringRef target, StringRef link_path) noexcept;
 [[nodiscard]] Result<String> fs_realpath(StringRef path, Allocator* alloc = nullptr);
 
 // Iterates immediate entries in `dir_path` (excluding `.` and `..`). Return false from `callback` to stop early.
-Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
+[[nodiscard]] Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
 
 // Recursively walks `dir_path` (without following directory symlinks/reparse points). Return false to stop early.
-Error fs_walk_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
+[[nodiscard]] Error fs_walk_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
 
 } // namespace keel

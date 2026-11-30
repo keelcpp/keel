@@ -402,17 +402,17 @@ void stderr_write(StringRef str) noexcept {
 void stdout_flush() noexcept { (void)std::fflush(stdout); }
 void stderr_flush() noexcept { (void)std::fflush(stderr); }
 
-Result<usize> File::pread(MutArrayRef<u8> buf, i64 offset) const noexcept {
-    if (!is_open() || offset < 0) return Error{ErrorCode::InvalidArgument, 0};
+Result<usize> File::pread(u64 offset, MutByteRef buf) const noexcept {
+    if (!is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (offset > as<u64>(Limits<i64>::kMax)) return Error{ErrorCode::OutOfRange, 0};
     if (buf.empty()) return usize{0};
 
 #if defined(_WIN32)
     HANDLE h = reinterpret_cast<HANDLE>(static_cast<isize>(m_handle));
     const DWORD to_read = (buf.size() > 0x7FFFFFFFu) ? 0x7FFFFFFFu : static_cast<DWORD>(buf.size());
     OVERLAPPED ov{};
-    const u64 uoff = static_cast<u64>(offset);
-    ov.Offset = static_cast<DWORD>(uoff & 0xFFFFFFFFULL);
-    ov.OffsetHigh = static_cast<DWORD>(uoff >> 32);
+    ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFFULL);
+    ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
     DWORD bytes_read = 0;
     if (!ReadFile(h, buf.data(), to_read, &bytes_read, &ov)) {
         const DWORD e = GetLastError();
@@ -433,8 +433,9 @@ Result<usize> File::pread(MutArrayRef<u8> buf, i64 offset) const noexcept {
 #endif
 }
 
-Result<usize> File::pwrite(ArrayRef<u8> data, i64 offset) noexcept {
-    if (!is_open() || offset < 0) return Error{ErrorCode::InvalidArgument, 0};
+Result<usize> File::pwrite(u64 offset, ByteRef data) noexcept {
+    if (!is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (offset > as<u64>(Limits<i64>::kMax)) return Error{ErrorCode::OutOfRange, 0};
     if (data.empty()) return usize{0};
 
 #if defined(_WIN32)
@@ -444,7 +445,7 @@ Result<usize> File::pwrite(ArrayRef<u8> data, i64 offset) noexcept {
         const usize rem = data.size() - total;
         const DWORD chunk = (rem > 0x7FFFFFFFu) ? 0x7FFFFFFFu : static_cast<DWORD>(rem);
         OVERLAPPED ov{};
-        const u64 uoff = static_cast<u64>(offset) + static_cast<u64>(total);
+        const u64 uoff = offset + static_cast<u64>(total);
         ov.Offset = static_cast<DWORD>(uoff & 0xFFFFFFFFULL);
         ov.OffsetHigh = static_cast<DWORD>(uoff >> 32);
         DWORD written = 0;
@@ -460,7 +461,7 @@ Result<usize> File::pwrite(ArrayRef<u8> data, i64 offset) noexcept {
     usize total = 0;
     while (total < data.size()) {
         const ssize_t n =
-            ::pwrite(fd, data.data() + total, data.size() - total, static_cast<off_t>(offset + as<i64>(total)));
+            ::pwrite(fd, data.data() + total, data.size() - total, static_cast<off_t>(offset + as<u64>(total)));
         if (n < 0) {
             if (errno == EINTR) continue;
             return detail::errno_to_keel(errno);
@@ -658,7 +659,7 @@ Result<usize> FileReader::read_at(u64 offset, MutArrayRef<u8> buf) const noexcep
         const u64 rem_file = m_size - cur;
         const usize rem_buf = buf.size() - total;
         const usize to_read = (as<u64>(rem_buf) < rem_file) ? rem_buf : as<usize>(rem_file);
-        auto res = m_file.pread(MutArrayRef<u8>(buf.data() + total, to_read), as<i64>(cur));
+        auto res = m_file.pread(cur, MutByteRef(buf.data() + total, to_read));
         if (res.is_err()) return res.error();
         if (res.value() == 0) break;
         total += res.value();

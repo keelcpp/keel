@@ -1,8 +1,18 @@
 #pragma once
 
+#include "keel/optional.h"
 #include "keel/ref.h"
 
 namespace keel {
+
+struct Utf8ByteRange {
+    usize start = 0;
+    usize end = 0;
+
+    [[nodiscard]] constexpr usize len() const noexcept { return end - start; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return start == end; }
+    [[nodiscard]] constexpr bool operator==(const Utf8ByteRange&) const noexcept = default;
+};
 
 inline constexpr u32 kReplacementChar = 0xFFFDu;
 
@@ -70,8 +80,8 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
 // Returns the byte index of the next word boundary after `index` (for Ctrl+Right / Ctrl+Delete).
 [[nodiscard]] usize utf8_next_word_boundary(StringRef str, usize index) noexcept;
 
-// Computes the `[out_start, out_end)` byte range of the word or token at `index` (for double-click selection).
-void utf8_word_bounds_at(StringRef str, usize index, usize& out_start, usize& out_end) noexcept;
+// Computes the `[start, end)` byte range of the word or token at `index` (for double-click selection).
+[[nodiscard]] Utf8ByteRange utf8_word_bounds_at(StringRef str, usize index) noexcept;
 
 // Unicode case folding for ASCII, Latin-1 Supplement, and Cyrillic codepoints.
 [[nodiscard]] constexpr u32 utf8_to_lower(u32 cp) noexcept {
@@ -90,10 +100,9 @@ void utf8_word_bounds_at(StringRef str, usize index, usize& out_start, usize& ou
     return cp;
 }
 
-// Finds the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`.
-// Returns true and populates `[out_byte_pos, out_byte_pos + out_byte_len)` when found.
-[[nodiscard]] bool utf8_find_case_insensitive(
-    StringRef haystack, StringRef needle, usize& out_byte_pos, usize& out_byte_len) noexcept;
+// Finds the `[start, end)` byte range of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`.
+[[nodiscard]] Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
+    StringRef haystack, StringRef needle) noexcept;
 
 // Returns the starting byte offset of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`,
 // or `kInvalidIndex` (`npos`) if not found.

@@ -176,7 +176,7 @@ public:
                                                          LockScope scope = LockScope::User) noexcept;
 
     [[nodiscard]] bool is_locked() const noexcept { return m_handle != 0; }
-    explicit operator bool() const noexcept { return is_locked(); }
+    [[nodiscard]] explicit operator bool() const noexcept { return is_locked(); }
 
     void release() noexcept;
 

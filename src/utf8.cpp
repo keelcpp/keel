@@ -249,11 +249,9 @@ usize utf8_next_word_boundary(StringRef str, usize index) noexcept {
     return pos;
 }
 
-void utf8_word_bounds_at(StringRef str, usize index, usize& out_start, usize& out_end) noexcept {
+Utf8ByteRange utf8_word_bounds_at(StringRef str, usize index) noexcept {
     if (str.empty()) {
-        out_start = 0;
-        out_end = 0;
-        return;
+        return Utf8ByteRange{0, 0};
     }
     const usize n = str.size();
     usize pos = keel::min(index, n);
@@ -280,19 +278,16 @@ void utf8_word_bounds_at(StringRef str, usize index, usize& out_start, usize& ou
         end = utf8_next_boundary(str, end);
     }
 
-    out_start = start;
-    out_end = end;
+    return Utf8ByteRange{start, end};
 }
 
-bool utf8_find_case_insensitive(
-    StringRef haystack, StringRef needle, usize& out_byte_pos, usize& out_byte_len) noexcept {
-    out_byte_pos = 0;
-    out_byte_len = 0;
+Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
+    StringRef haystack, StringRef needle) noexcept {
     if (needle.empty()) {
-        return true;
+        return Utf8ByteRange{0, 0};
     }
     if (haystack.empty()) {
-        return false;
+        return kNullOpt;
     }
 
     usize h_start = 0;
@@ -314,19 +309,16 @@ bool utf8_find_case_insensitive(
             }
         }
         if (matched) {
-            out_byte_pos = match_start;
-            out_byte_len = h_cursor - match_start;
-            return true;
+            return Utf8ByteRange{match_start, h_cursor};
         }
         (void)utf8_decode_next(haystack, h_start);
     }
-    return false;
+    return kNullOpt;
 }
 
 usize utf8_find_case_insensitive(StringRef haystack, StringRef needle) noexcept {
-    usize pos = 0;
-    usize len = 0;
-    return utf8_find_case_insensitive(haystack, needle, pos, len) ? pos : kInvalidIndex;
+    const auto r = utf8_find_case_insensitive_range(haystack, needle);
+    return r ? r->start : kInvalidIndex;
 }
 
 } // namespace keel

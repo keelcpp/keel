@@ -69,17 +69,16 @@ public:
         return *this;
     }
 
-    // Loads a shared library from UTF-8 `path`. If `err_msg` is non-null, writes OS diagnostic text on failure.
+    // Loads a shared library from UTF-8 `path`.
     [[nodiscard]] static Result<DynLib> open(StringRef path,
-                                             DynLibFlags flags = DynLibFlags::Local,
-                                             String* err_msg = nullptr) noexcept;
+                                             DynLibFlags flags = DynLibFlags::Local);
 
     // Resolves a symbol by name (`dlsym` / `GetProcAddress`). Returns nullptr if not found or closed.
-    [[nodiscard]] void* symbol_raw(StringRef name) const noexcept;
+    [[nodiscard]] void* symbol_raw(StringRef name) const;
 
     // Typed symbol lookup helper (strict-aliasing & `-Wpedantic` safe for function and object pointers).
     template <typename T>
-    [[nodiscard]] T symbol(StringRef name) const noexcept {
+    [[nodiscard]] T symbol(StringRef name) const {
         static_assert(sizeof(T) == sizeof(void*), "DynLib::symbol<T> requires pointer-sized T");
         void* p = symbol_raw(name);
         T out = nullptr;

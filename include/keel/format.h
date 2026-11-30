@@ -75,12 +75,12 @@ struct FormatArg {
 
 // Low-level type-erased printf/brace formatter (`%d`, `%u`, `%x`, `%X`, `%f`, `%.2f`, `%g`, `%s`, `%S`, `%c`, `%p`, `{}`)
 void vformat_into(String& out, StringRef fmt, ArrayRef<FormatArg> args);
-usize vformat_buf(char* buf, usize cap, StringRef fmt, ArrayRef<FormatArg> args) noexcept;
+[[nodiscard]] usize vformat_buf(char* buf, usize cap, StringRef fmt, ArrayRef<FormatArg> args) noexcept;
 [[nodiscard]] inline StringRef vformat_buf(MutStringRef buf, StringRef fmt, ArrayRef<FormatArg> args) noexcept {
     const usize len = vformat_buf(buf.data(), buf.size(), fmt, args);
     return StringRef(buf.data(), len);
 }
-StringRef vformat_arena(Arena& arena, StringRef fmt, ArrayRef<FormatArg> args);
+[[nodiscard]] StringRef vformat_arena(Arena& arena, StringRef fmt, ArrayRef<FormatArg> args);
 
 template <typename... Args> void format_into(String& out, StringRef fmt, const Args&... args) {
     if constexpr (sizeof...(Args) == 0) {
@@ -104,7 +104,8 @@ template <typename... Args>
     return out;
 }
 
-template <typename... Args> usize format_buf(char* buf, usize cap, StringRef fmt, const Args&... args) noexcept {
+template <typename... Args>
+[[nodiscard]] usize format_buf(char* buf, usize cap, StringRef fmt, const Args&... args) noexcept {
     if constexpr (sizeof...(Args) == 0) {
         return vformat_buf(buf, cap, fmt, ArrayRef<FormatArg>{});
     } else {

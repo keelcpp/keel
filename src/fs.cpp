@@ -154,7 +154,7 @@ void path_append(String& base, StringRef seg) {
     }
 }
 
-void path_join_into(String& out, StringRef a, StringRef b) {
+void path_join_into(StringRef a, StringRef b, String& out) {
     if (b.empty()) {
         out.append(a);
     } else if (a.empty() || path_is_absolute(b)) {
@@ -178,7 +178,7 @@ void path_join_into(String& out, StringRef a, StringRef b) {
 
 String path_join(StringRef a, StringRef b, Allocator* alloc) {
     String out(alloc);
-    path_join_into(out, a, b);
+    path_join_into(a, b, out);
     return out;
 }
 
@@ -205,7 +205,7 @@ String path_join_parts(ArrayRef<StringRef> parts, Allocator* alloc) {
     return out;
 }
 
-void path_normalize_into(String& out, StringRef path) {
+void path_normalize_into(StringRef path, String& out) {
     if (path.empty()) {
         out.append(".");
         return;
@@ -277,7 +277,7 @@ void path_normalize_into(String& out, StringRef path) {
 
 String path_normalize(StringRef path, Allocator* alloc) {
     String out(alloc);
-    path_normalize_into(out, path);
+    path_normalize_into(path, out);
     return out;
 }
 
@@ -678,7 +678,7 @@ Error fs_remove_all(StringRef path) noexcept {
     if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
             PathBuf pattern;
-            path_join_into(pattern, path, "*");
+            path_join_into(path, "*", pattern);
             SmallArray<wchar_t, 260> wpattern;
             if (!detail::utf8_path_to_win32_wide(pattern, wpattern)) {
                 return Error{ErrorCode::InvalidArgument, 0};
@@ -697,7 +697,7 @@ Error fs_remove_all(StringRef path) noexcept {
                     while (fdata.cFileName[wlen] != L'\0') ++wlen;
                     detail::win32_wide_to_utf8_path(fdata.cFileName, wlen, name_str);
                     PathBuf child;
-                    path_join_into(child, path, name_str);
+                    path_join_into(path, name_str, child);
                     const Error child_err = fs_remove_all(child);
                     if (child_err.is_err()) {
                         FindClose(hFind);
@@ -753,7 +753,7 @@ Error fs_remove_all(StringRef path) noexcept {
         const StringRef name(ent->d_name);
         if (name == "." || name == "..") continue;
         PathBuf child;
-        path_join_into(child, path, name);
+        path_join_into(path, name, child);
         const Error err = fs_remove_all(child);
         if (err.is_err()) {
             ::closedir(dir);
@@ -1064,7 +1064,7 @@ Result<String> fs_absolute(StringRef path, Allocator* alloc) {
     ArenaTemp scratch = get_scratch(alloc);
     KEEL_TRY_ASSIGN(String cwd, fs_current_dir(scratch.allocator()));
     PathBuf joined(scratch.allocator());
-    path_join_into(joined, cwd, path);
+    path_join_into(cwd, path, joined);
     return path_normalize(joined, alloc);
 #endif
 }
@@ -1157,7 +1157,7 @@ Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callbac
         usize wlen = 0;
         while (fdata.cFileName[wlen] != L'\0') ++wlen;
         detail::win32_wide_to_utf8_path(fdata.cFileName, wlen, name_str);
-        path_join_into(full_str, dir_path, name_str);
+        path_join_into(dir_path, name_str, full_str);
 
         DirEntry entry{};
         entry.name = name_str.as_ref();
@@ -1186,7 +1186,7 @@ Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callbac
 
         ArenaTemp iter_scratch = scratch.arena().begin_temp();
         String full_str(iter_scratch.allocator());
-        path_join_into(full_str, dir_path, name);
+        path_join_into(dir_path, name, full_str);
 
         DirEntry entry{};
         entry.name = name;
@@ -1219,7 +1219,7 @@ namespace {
 Error walk_dir_impl(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback, bool& keep_going) {
 #if defined(_WIN32)
     PathBuf pattern;
-    path_join_into(pattern, dir_path, "*");
+    path_join_into(dir_path, "*", pattern);
     SmallArray<wchar_t, 260> wpattern;
     if (!detail::utf8_path_to_win32_wide(pattern, wpattern)) {
         return Error{ErrorCode::InvalidArgument, 0};
@@ -1245,7 +1245,7 @@ Error walk_dir_impl(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callb
         detail::win32_wide_to_utf8_path(fdata.cFileName, wlen, name_str);
 
         PathBuf full_str;
-        path_join_into(full_str, dir_path, name_str);
+        path_join_into(dir_path, name_str, full_str);
 
         const bool is_dir = (fdata.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
         const bool is_reparse = (fdata.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
@@ -1283,7 +1283,7 @@ Error walk_dir_impl(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callb
         if (name == "." || name == "..") continue;
 
         PathBuf full_str;
-        path_join_into(full_str, dir_path, name);
+        path_join_into(dir_path, name, full_str);
 
         bool recurse_subdir = false;
         DirEntry entry{};

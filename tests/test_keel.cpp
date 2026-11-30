@@ -711,12 +711,11 @@ void test_algo_and_rtree() {
     TEST_CHECK(utf8_next_boundary(text, 0) == 2);
     TEST_CHECK(utf8_prev_boundary(text, 2) == 0);
     TEST_CHECK(utf8_next_word_boundary(text, 0) == 12); // "Привет" = 6 Cyrillic chars = 12 bytes
-    usize w_start = 0, w_end = 0;
-    utf8_word_bounds_at(text, 4, w_start, w_end);
-    TEST_CHECK(w_start == 0 && w_end == 12);
-    usize m_pos = 0, m_len = 0;
-    TEST_CHECK(utf8_find_case_insensitive(text, "МИР", m_pos, m_len));
-    TEST_CHECK(m_pos == 14 && m_len == 6);
+    const Utf8ByteRange wb = utf8_word_bounds_at(text, 4);
+    TEST_CHECK(wb.start == 0 && wb.end == 12);
+    const auto mr_ci = utf8_find_case_insensitive_range(text, "МИР");
+    TEST_CHECK(mr_ci.has_value());
+    TEST_CHECK(mr_ci->start == 14 && mr_ci->len() == 6);
 
     // Brace-style {} and zero-padded formatting + FNV-1a
     const auto fmt1 = format_fixed<64>("{:04d}-{:02d}-{:02d} {:.1f}", 2026, 11, 7, 12.34f);
@@ -1646,18 +1645,18 @@ void test_step0_memory_and_arena_spillover() {
 }
 
 constexpr bool verify_constexpr_checked_and_sat() {
-    i32 sum32 = 0;
-    if (!checked_add<i32>(100, 200, sum32) || sum32 != 300) return false;
-    if (checked_add<i32>(Limits<i32>::kMax, 1, sum32)) return false;
-    if (checked_add<i32>(Limits<i32>::kMin, -1, sum32)) return false;
+    const auto sum32 = checked_add<i32>(100, 200);
+    if (!sum32 || *sum32 != 300) return false;
+    if (checked_add<i32>(Limits<i32>::kMax, 1)) return false;
+    if (checked_add<i32>(Limits<i32>::kMin, -1)) return false;
 
-    u32 diff_u32 = 0;
-    if (checked_sub<u32>(5u, 6u, diff_u32)) return false;
-    if (!checked_sub<u32>(10u, 4u, diff_u32) || diff_u32 != 6u) return false;
+    if (checked_sub<u32>(5u, 6u)) return false;
+    const auto diff_u32 = checked_sub<u32>(10u, 4u);
+    if (!diff_u32 || *diff_u32 != 6u) return false;
 
-    i64 prod64 = 0;
-    if (checked_mul<i64>(Limits<i64>::kMin, -1, prod64)) return false;
-    if (!checked_mul<i64>(-123456, 789, prod64) || prod64 != -123456LL * 789LL) return false;
+    if (checked_mul<i64>(Limits<i64>::kMin, -1)) return false;
+    const auto prod64 = checked_mul<i64>(-123456, 789);
+    if (!prod64 || *prod64 != -123456LL * 789LL) return false;
 
     if (sat_add<u8>(250, 20) != 255) return false;
     if (sat_sub<u8>(5, 20) != 0) return false;
@@ -1686,9 +1685,9 @@ void test_step0_checked_sat_and_endian() {
     static_assert(verify_constexpr_checked_and_sat());
     TEST_CHECK(verify_constexpr_checked_and_sat());
 
-    usize prod_sz = 0;
-    TEST_CHECK(!checked_mul<usize>(~usize{0}, 2, prod_sz));
-    TEST_CHECK(checked_mul<usize>(1024, 2048, prod_sz) && prod_sz == 2097152);
+    TEST_CHECK(!checked_mul<usize>(~usize{0}, 2).has_value());
+    const auto prod_sz = checked_mul<usize>(1024, 2048);
+    TEST_CHECK(prod_sz.has_value() && *prod_sz == 2097152);
 
     // Unaligned little-endian and big-endian load/store
     u8 buf[16]{};
@@ -1978,14 +1977,11 @@ void test_env_process_and_dynlib() {
     // 3. DynLib (dlopen / LoadLibraryW wrapper)
     TEST_CHECK(!dynlib_extension().empty());
     {
-        String err_msg;
-        Result<DynLib> empty_res = DynLib::open("", DynLibFlags::Local, &err_msg);
+        Result<DynLib> empty_res = DynLib::open("", DynLibFlags::Local);
         TEST_CHECK(empty_res.is_err() && empty_res.error().code == ErrorCode::InvalidArgument);
-        TEST_CHECK(!err_msg.empty());
 
-        err_msg.clear();
-        Result<DynLib> bad_res = DynLib::open("/nonexistent/keel_missing_lib_987654.so", DynLibFlags::Local, &err_msg);
-        TEST_CHECK(bad_res.is_err() && !err_msg.empty());
+        Result<DynLib> bad_res = DynLib::open("/nonexistent/keel_missing_lib_987654.so", DynLibFlags::Local);
+        TEST_CHECK(bad_res.is_err());
 
 #if defined(__linux__)
         Result<DynLib> libm = DynLib::open("libm.so.6", DynLibFlags::Local | DynLibFlags::Lazy);
@@ -2795,12 +2791,12 @@ void test_tier2_platform_primitives() {
         if (tf.is_ok()) {
             const u8 a[5] = {'h', 'e', 'l', 'l', 'o'};
             const u8 b[5] = {'w', 'o', 'r', 'l', 'd'};
-            auto pw1 = tf->file.pwrite(ArrayRef<u8>(a, 5), 0);
-            auto pw2 = tf->file.pwrite(ArrayRef<u8>(b, 5), 5);
+            auto pw1 = tf->file.pwrite(0, ByteRef(a, 5));
+            auto pw2 = tf->file.pwrite(5, ByteRef(b, 5));
             TEST_CHECK(pw1.is_ok() && *pw1 == 5 && pw2.is_ok() && *pw2 == 5);
 
             u8 rbuf[5]{};
-            auto pr = tf->file.pread(MutArrayRef<u8>(rbuf, 5), 5);
+            auto pr = tf->file.pread(5, MutByteRef(rbuf, 5));
             TEST_CHECK(pr.is_ok() && *pr == 5 && StringRef(reinterpret_cast<const char*>(rbuf), 5) == "world");
 
             // ByteReader: MemoryReader + FileReader (read_at, read_exact, EOF, contiguous_view)

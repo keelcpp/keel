@@ -83,7 +83,7 @@ public:
     }
 
     [[nodiscard]] bool is_active() const noexcept { return m_slot != kInvalidSlot; }
-    explicit operator bool() const noexcept { return is_active(); }
+    [[nodiscard]] explicit operator bool() const noexcept { return is_active(); }
 
     void reset() noexcept;
 
