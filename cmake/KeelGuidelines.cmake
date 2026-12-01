@@ -2,11 +2,13 @@
 # KeelGuidelines.cmake
 # Opt-in CMake enforcement of keel ecosystem coding guidelines for libraries
 # and downstream applications:
-#   - Zero-STL & zero-<cstdint>/<cstddef> discipline (`keel::*` types & containers)
+#   - Zero-STL & zero-C-stdlib include discipline (`keel::*` types, containers, math & memory)
 #   - Fixed/pointer-sized integer discipline (`BAN_RAW_INTS ON|ALL|HEADERS_ONLY|OFF`)
 #   - Fixed-width float discipline (`BAN_RAW_FLOATS ON|ALL|HEADERS_ONLY|OFF`)
+#   - Explicit numeric conversion discipline (`BAN_ARITHMETIC_STATIC_CAST ON|ALL|HEADERS_ONLY|OFF`)
+#   - Private header & inactive source scanning (`SCAN_DIRS`)
 #   - First-class C++ exception support (`<exception>` / `keel::Exception` allowed;
-#     never forces `-fno-exceptions`; `<stdexcept>` allowed in `.cpp` by default)
+#     never forces `-fno-exceptions`; `<stdexcept>` controlled by `ALLOW_STDEXCEPT`)
 #   - Angle-bracket project includes via `ALLOWED_ANGLE_PREFIXES` (`keel/` by default)
 #   - Fine-grained escape hatches (`// keel-lint: ignore`, `EXCLUDE_FILES`, `ALLOW_HEADERS`)
 #   - Per-file mtime-cached pre-compile build check + optional standalone CTest header audit
@@ -107,6 +109,7 @@ function(keel_enforce_guidelines TARGET_NAME)
         BAN_STL
         BAN_RAW_INTS
         BAN_RAW_FLOATS
+        BAN_ARITHMETIC_STATIC_CAST
         ALLOW_STDEXCEPT
         ALLOW_STDEXCEPT_IN_HEADERS
         STANDALONE_HEADERS
@@ -116,6 +119,7 @@ function(keel_enforce_guidelines TARGET_NAME)
     )
     set(MULTI_VALUE_ARGS
         HEADERS_DIR
+        SCAN_DIRS
         ALLOW_HEADERS
         FORBID_HEADERS
         EXCLUDE_FILES
@@ -163,6 +167,21 @@ function(keel_enforce_guidelines TARGET_NAME)
             set(KG_BAN_RAW_FLOATS "OFF")
         else()
             message(FATAL_ERROR "keel_enforce_guidelines(${TARGET_NAME}): BAN_RAW_FLOATS must be ON/ALL, HEADERS_ONLY, or OFF (got '${KG_BAN_RAW_FLOATS}').")
+        endif()
+    endif()
+
+    if(NOT DEFINED KG_BAN_ARITHMETIC_STATIC_CAST)
+        set(KG_BAN_ARITHMETIC_STATIC_CAST "ALL")
+    else()
+        string(TOUPPER "${KG_BAN_ARITHMETIC_STATIC_CAST}" _ARITH_CAST_UPPER)
+        if(_ARITH_CAST_UPPER STREQUAL "ON" OR _ARITH_CAST_UPPER STREQUAL "TRUE" OR _ARITH_CAST_UPPER STREQUAL "1" OR _ARITH_CAST_UPPER STREQUAL "ALL")
+            set(KG_BAN_ARITHMETIC_STATIC_CAST "ALL")
+        elseif(_ARITH_CAST_UPPER STREQUAL "HEADERS_ONLY")
+            set(KG_BAN_ARITHMETIC_STATIC_CAST "HEADERS_ONLY")
+        elseif(_ARITH_CAST_UPPER STREQUAL "OFF" OR _ARITH_CAST_UPPER STREQUAL "FALSE" OR _ARITH_CAST_UPPER STREQUAL "0")
+            set(KG_BAN_ARITHMETIC_STATIC_CAST "OFF")
+        else()
+            message(FATAL_ERROR "keel_enforce_guidelines(${TARGET_NAME}): BAN_ARITHMETIC_STATIC_CAST must be ON/ALL, HEADERS_ONLY, or OFF (got '${KG_BAN_ARITHMETIC_STATIC_CAST}').")
         endif()
     endif()
 
@@ -219,6 +238,18 @@ function(keel_enforce_guidelines TARGET_NAME)
             list(APPEND _ABS_HEADER_DIRS "${_ABS_HDIR}")
             file(GLOB_RECURSE _HDR_FILES "${_ABS_HDIR}/*.h" "${_ABS_HDIR}/*.hpp" "${_ABS_HDIR}/*.hh" "${_ABS_HDIR}/*.hxx")
             list(APPEND _CANDIDATE_FILES ${_HDR_FILES})
+        endif()
+    endforeach()
+
+    foreach(SDIR IN LISTS KG_SCAN_DIRS)
+        get_filename_component(_ABS_SDIR "${SDIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        if(EXISTS "${_ABS_SDIR}")
+            file(TO_CMAKE_PATH "${_ABS_SDIR}" _ABS_SDIR)
+            file(GLOB_RECURSE _SCAN_FILES
+                "${_ABS_SDIR}/*.h" "${_ABS_SDIR}/*.hpp" "${_ABS_SDIR}/*.hh" "${_ABS_SDIR}/*.hxx"
+                "${_ABS_SDIR}/*.c" "${_ABS_SDIR}/*.cc" "${_ABS_SDIR}/*.cpp" "${_ABS_SDIR}/*.cxx"
+            )
+            list(APPEND _CANDIDATE_FILES ${_SCAN_FILES})
         endif()
     endforeach()
 
@@ -313,6 +344,7 @@ function(keel_enforce_guidelines TARGET_NAME)
     string(APPEND _CFG_CONTENT "set(KG_BAN_STL ${KG_BAN_STL})\n")
     string(APPEND _CFG_CONTENT "set(KG_BAN_RAW_INTS \"${KG_BAN_RAW_INTS}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_BAN_RAW_FLOATS \"${KG_BAN_RAW_FLOATS}\")\n")
+    string(APPEND _CFG_CONTENT "set(KG_BAN_ARITHMETIC_STATIC_CAST \"${KG_BAN_ARITHMETIC_STATIC_CAST}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_ALLOW_STDEXCEPT ${KG_ALLOW_STDEXCEPT})\n")
     string(APPEND _CFG_CONTENT "set(KG_ALLOW_STDEXCEPT_IN_HEADERS ${KG_ALLOW_STDEXCEPT_IN_HEADERS})\n")
     string(APPEND _CFG_CONTENT "set(KG_SOURCE_ROOT \"${_NORM_SRC_ROOT}\")\n")

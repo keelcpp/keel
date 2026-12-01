@@ -38,7 +38,7 @@ u64 arg_as_u64(const FormatArg& arg) noexcept {
     }
 }
 
-void append_aligned_text(const detail::FormatSink& out, StringRef text, int width, char align, char fill) {
+void append_aligned_text(const detail::FormatSink& out, StringRef text, i32 width, char align, char fill) {
     const usize total_len = text.size();
     const usize pad_count =
         (width > 0 && as<usize>(width) > total_len) ? (as<usize>(width) - total_len) : 0;
@@ -67,7 +67,7 @@ void append_padded_num(
     const detail::FormatSink& out,
     const char* num_buf,
     usize n,
-    int width,
+    i32 width,
     bool zero_pad,
     bool plus_sign,
     char align = '\0',
@@ -113,10 +113,10 @@ void append_padded_num(
 void format_arg_into(
     const detail::FormatSink& out,
     char spec,
-    int width,
+    i32 width,
     bool zero_pad,
     bool plus_sign,
-    int precision,
+    i32 precision,
     const FormatArg& arg,
     char align = '\0',
     char fill = ' '
@@ -296,10 +296,10 @@ struct BraceSpec {
     char spec = '\0';
     char align = '\0';
     char fill = ' ';
-    int width = 0;
+    i32 width = 0;
     bool zero_pad = false;
     bool plus_sign = false;
-    int precision = -1;
+    i32 precision = -1;
 };
 
 bool parse_brace_placeholder(StringRef fmt, usize open_pos, usize& out_close_pos, BraceSpec& out_spec) noexcept {
@@ -498,7 +498,7 @@ void vformat_sink(const FormatSink& out, StringRef fmt, ArrayRef<FormatArg> args
             ++p;
         }
 
-        int width = 0;
+        i32 width = 0;
         bool has_dyn_width = false;
         if (p < len && fmt[p] == '*') {
             has_dyn_width = true;
@@ -510,7 +510,7 @@ void vformat_sink(const FormatSink& out, StringRef fmt, ArrayRef<FormatArg> args
             }
         }
 
-        int precision = -1;
+        i32 precision = -1;
         bool has_dyn_prec = false;
         if (p < len && fmt[p] == '.') {
             ++p;
@@ -538,15 +538,15 @@ void vformat_sink(const FormatSink& out, StringRef fmt, ArrayRef<FormatArg> args
                 const i64 wv = (wa.kind == FormatArg::Kind::Unsigned) ? as<i64>(wa.u_val) : wa.i_val;
                 if (wv < 0) {
                     left_align = true;
-                    width = as<int>(-wv);
+                    width = as<i32>(-wv);
                 } else {
-                    width = as<int>(wv);
+                    width = as<i32>(wv);
                 }
             }
             if (has_dyn_prec && arg_idx < args.size()) {
                 const FormatArg& pa = args[arg_idx++];
                 const i64 pv = (pa.kind == FormatArg::Kind::Unsigned) ? as<i64>(pa.u_val) : pa.i_val;
-                precision = (pv >= 0) ? as<int>(pv) : -1;
+                precision = (pv >= 0) ? as<i32>(pv) : -1;
             }
             if (arg_idx < args.size()) {
                 const char align = left_align ? '<' : ((spec == 's' || spec == 'S' || spec == 'c') ? '>' : '\0');

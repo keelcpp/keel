@@ -4,11 +4,8 @@
 #include "keel/interop_std.h"
 #endif
 
-#include <charconv>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <charconv> // keel-lint: ignore
+#include <cstdlib> // keel-lint: ignore
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <unistd.h>
 #endif
@@ -17,13 +14,13 @@ using namespace keel;
 
 namespace {
 
-int g_tests_passed = 0;
-int g_tests_failed = 0;
+i32 g_tests_passed = 0;
+i32 g_tests_failed = 0;
 
 #define TEST_CHECK(cond)                                                                                               \
     do {                                                                                                               \
         if (!::keel::detail::eval_assert_cond(static_cast<bool>(cond))) {                                              \
-            std::fprintf(stderr, "FAIL: %s (%s:%d)\n", #cond, __FILE__, __LINE__);                                     \
+            eprintln("FAIL: %s (%s:%d)", #cond, __FILE__, __LINE__);                                     \
             ++g_tests_failed;                                                                                          \
         } else {                                                                                                       \
             ++g_tests_passed;                                                                                          \
@@ -31,11 +28,11 @@ int g_tests_failed = 0;
     } while (0)
 
 struct TrackedObj {
-    int value = 0;
-    inline static int live_count = 0;
+    i32 value = 0;
+    inline static i32 live_count = 0;
 
     TrackedObj() noexcept : value(0) { ++live_count; }
-    explicit TrackedObj(int v) noexcept : value(v) { ++live_count; }
+    explicit TrackedObj(i32 v) noexcept : value(v) { ++live_count; }
     TrackedObj(const TrackedObj& o) noexcept : value(o.value) { ++live_count; }
     TrackedObj(TrackedObj&& o) noexcept : value(o.value) {
         o.value = -1;
@@ -100,8 +97,8 @@ void test_arena_and_memory() {
 
     {
         ArenaTemp temp = arena.begin_temp();
-        Array<int> temp_arr(temp.allocator());
-        for (int i = 0; i < 1000; ++i) temp_arr.push_back(i);
+        Array<i32> temp_arr(temp.allocator());
+        for (i32 i = 0; i < 1000; ++i) temp_arr.push_back(i);
         TEST_CHECK(arena.used() > 256);
     }
     TEST_CHECK(arena.used() == 256);
@@ -132,24 +129,24 @@ void test_arena_and_memory() {
     TEST_CHECK(TrackedObj::live_count == 0);
 }
 
-Result<int> helper_try(int x) {
+Result<i32> helper_try(i32 x) {
     if (x < 0) return ErrorCode::InvalidArgument;
     return x * 2;
 }
 
-Result<int> helper_try_chain(int x) {
-    KEEL_TRY_ASSIGN(int a, helper_try(x));
-    KEEL_TRY_ASSIGN(int b, helper_try(a + 1));
+Result<i32> helper_try_chain(i32 x) {
+    KEEL_TRY_ASSIGN(i32 a, helper_try(x));
+    KEEL_TRY_ASSIGN(i32 b, helper_try(a + 1));
     return a + b;
 }
 
 void test_vocabulary() {
     // Optional triviality and sentinel zero-size-overhead guarantees
-    static_assert(IsTriviallyCopyable<Optional<int>>);
-    static_assert(IsTriviallyDestructible<Optional<int>>);
+    static_assert(IsTriviallyCopyable<Optional<i32>>);
+    static_assert(IsTriviallyDestructible<Optional<i32>>);
     static_assert(sizeof(SentinelOptional<i32, -1>) == sizeof(i32));
 
-    Optional<int> opt;
+    Optional<i32> opt;
     TEST_CHECK(!opt.has_value());
     TEST_CHECK(opt.value_or(10) == 10);
     opt = 25;
@@ -158,15 +155,15 @@ void test_vocabulary() {
     TEST_CHECK(!opt.has_value());
 
     // Optional<T&> lvalue reference specialization (rebind on assign, non-owning, zero overhead, rvalue blocked)
-    static_assert(sizeof(Optional<int&>) == sizeof(int*));
-    static_assert(sizeof(Optional<const int&>) == sizeof(const int*));
-    static_assert(IsTriviallyCopyable<Optional<int&>>);
-    static_assert(IsTriviallyDestructible<Optional<int&>>);
-    static_assert(!IsConstructible<Optional<const int&>, int&&>);
+    static_assert(sizeof(Optional<i32&>) == sizeof(i32*));
+    static_assert(sizeof(Optional<const i32&>) == sizeof(const i32*));
+    static_assert(IsTriviallyCopyable<Optional<i32&>>);
+    static_assert(IsTriviallyDestructible<Optional<i32&>>);
+    static_assert(!IsConstructible<Optional<const i32&>, i32&&>);
 
-    int x = 10;
-    int y = 20;
-    Optional<int&> refOpt;
+    i32 x = 10;
+    i32 y = 20;
+    Optional<i32&> refOpt;
     TEST_CHECK(!refOpt.has_value());
     TEST_CHECK(refOpt == kNullOpt);
     TEST_CHECK(refOpt.value_or(99) == 99);
@@ -182,7 +179,7 @@ void test_vocabulary() {
     TEST_CHECK(x == 15);
     TEST_CHECK(&(*refOpt) == &y);
 
-    Optional<const int&> crefOpt = refOpt; // converting Optional<int&> -> Optional<const int&>
+    Optional<const i32&> crefOpt = refOpt; // converting Optional<int&> -> Optional<const int&>
     TEST_CHECK(crefOpt.has_value() && &(*crefOpt) == &y);
     crefOpt = x;
     TEST_CHECK(&(*crefOpt) == &x);
@@ -232,7 +229,7 @@ void test_vocabulary() {
 
         FixedString<64> s_fixed(StringRef("Dynamic Value"));
         TEST_CHECK(s_fixed == "Dynamic Value");
-        TEST_CHECK(std::strcmp(s_fixed.c_str(), "Dynamic Value") == 0);
+        TEST_CHECK(StringRef(s_fixed.c_str()) == "Dynamic Value");
 
         // Rule of Zero copy must not alias source inline buffer
         FixedString<64> s_copy = s_fixed;
@@ -269,15 +266,15 @@ void test_vocabulary() {
     }
 
     // FunctionRef & FixedFunction<Sig, N>
-    int multiplier = 3;
-    auto lam = [&](int v) { return v * multiplier; };
-    FunctionRef<int(int)> fref(lam);
+    i32 multiplier = 3;
+    auto lam = [&](i32 v) { return v * multiplier; };
+    FunctionRef<i32(i32)> fref(lam);
     TEST_CHECK(fref(7) == 21);
 
-    FixedFunction<int(int), 32> fn([multiplier](int v) noexcept { return v + multiplier; });
+    FixedFunction<i32(i32), 32> fn([multiplier](i32 v) noexcept { return v + multiplier; });
     TEST_CHECK(static_cast<bool>(fn));
     TEST_CHECK(fn(10) == 13);
-    FixedFunction<int(int), 32> fn_moved = keel::move(fn);
+    FixedFunction<i32(i32), 32> fn_moved = keel::move(fn);
     TEST_CHECK(!static_cast<bool>(fn));
     TEST_CHECK(fn_moved(10) == 13);
 }
@@ -286,7 +283,7 @@ void test_containers() {
     TrackedObj::live_count = 0;
     {
         Array<TrackedObj> arr;
-        for (int i = 0; i < 20; ++i) arr.emplace_back(i);
+        for (i32 i = 0; i < 20; ++i) arr.emplace_back(i);
         TEST_CHECK(arr.size() == 20);
         TEST_CHECK(TrackedObj::live_count == 20);
 
@@ -306,17 +303,17 @@ void test_containers() {
     TEST_CHECK(TrackedObj::live_count == 0);
 
     // SmallArray & FixedArray
-    SmallArray<int, 4> small;
-    for (int i = 0; i < 4; ++i) small.push_back(i * 10);
+    SmallArray<i32, 4> small;
+    for (i32 i = 0; i < 4; ++i) small.push_back(i * 10);
     TEST_CHECK(small.is_inline());
     // Self-aliasing push_back across inline-to-heap boundary
     small.push_back(small[0]);
     TEST_CHECK(!small.is_inline());
     TEST_CHECK(small.size() == 5 && small[4] == 0);
-    SmallArray<int, 4> small_copy = small.clone();
+    SmallArray<i32, 4> small_copy = small.clone();
     TEST_CHECK(small_copy.size() == 5 && small_copy[3] == 30);
 
-    FixedArray<int, 4> fixed_arr;
+    FixedArray<i32, 4> fixed_arr;
     TEST_CHECK(fixed_arr.try_push_back(10) && fixed_arr.try_push_back(20));
     fixed_arr.push_back(30);
     fixed_arr.push_back(40);
@@ -324,48 +321,48 @@ void test_containers() {
     TEST_CHECK(fixed_arr.front() == 10 && fixed_arr.back() == 40);
 
     // HashMap & HashSet with heterogeneous StringRef lookup
-    HashMap<String, int> map;
+    HashMap<String, i32> map;
     TEST_CHECK(map.put(String::from("alpha"), 1));
     TEST_CHECK(map.put(String::from("beta"), 2));
     TEST_CHECK(!map.put(String::from("alpha"), 10)); // Overwrite existing
 
     // Lookup using StringRef without allocating a String!
-    int* p_alpha = map.get(StringRef("alpha"));
+    i32* p_alpha = map.get(StringRef("alpha"));
     TEST_CHECK(p_alpha != nullptr && *p_alpha == 10);
     TEST_CHECK(map.contains("beta"));
     TEST_CHECK(!map.contains("gamma"));
 
-    int& gamma_ref = map.get_or_insert(String::from("gamma"), 30);
+    i32& gamma_ref = map.get_or_insert(String::from("gamma"), 30);
     TEST_CHECK(gamma_ref == 30);
     gamma_ref = 33;
     TEST_CHECK(*map.get("gamma") == 33);
 
-    HashMap<String, int> map_clone = map.clone();
+    HashMap<String, i32> map_clone = map.clone();
     TEST_CHECK(map_clone.size() == 3 && *map_clone.get("gamma") == 33);
 
     TEST_CHECK(map.remove("beta"));
     TEST_CHECK(!map.contains("beta") && map.size() == 2);
 
-    HashSet<int> set;
-    for (int i = 0; i < 100; ++i) TEST_CHECK(set.insert(i));
-    for (int i = 0; i < 100; ++i) TEST_CHECK(!set.insert(i));
-    for (int i = 0; i < 50; ++i) TEST_CHECK(set.remove(i));
+    HashSet<i32> set;
+    for (i32 i = 0; i < 100; ++i) TEST_CHECK(set.insert(i));
+    for (i32 i = 0; i < 100; ++i) TEST_CHECK(!set.insert(i));
+    for (i32 i = 0; i < 50; ++i) TEST_CHECK(set.remove(i));
     TEST_CHECK(set.size() == 50);
-    for (int i = 50; i < 100; ++i) TEST_CHECK(set.contains(i));
+    for (i32 i = 50; i < 100; ++i) TEST_CHECK(set.contains(i));
 
     // ArenaArray<T> triviality & in-place try_extend growth
-    static_assert(IsTriviallyDestructible<ArenaArray<int>>);
+    static_assert(IsTriviallyDestructible<ArenaArray<i32>>);
     static_assert(!IsTriviallyDestructible<ArenaArray<TrackedObj>>);
     {
         Arena arena(1024 * 1024);
-        ArenaArray<int> aarr(arena, 8);
-        const int* init_ptr = aarr.data();
-        for (int i = 0; i < 64; ++i) aarr.push_back(i * 3);
+        ArenaArray<i32> aarr(arena, 8);
+        const i32* init_ptr = aarr.data();
+        for (i32 i = 0; i < 64; ++i) aarr.push_back(i * 3);
         TEST_CHECK(aarr.size() == 64 && aarr.data() == init_ptr && aarr[20] == 60);
     }
 
     // LruCache<K, V, Capacity>
-    LruCache<int, int, 3> lru;
+    LruCache<i32, i32, 3> lru;
     lru.put(1, 10);
     lru.put(2, 20);
     lru.put(3, 30);
@@ -380,7 +377,7 @@ void test_containers() {
 
 void test_text_utf8_and_numbers() {
     String s = String::from("keel");
-    TEST_CHECK(s.size() == 4 && std::strcmp(s.c_str(), "keel") == 0);
+    TEST_CHECK(s.size() == 4 && StringRef(s.c_str()) == "keel");
     s.append(" library");
     TEST_CHECK(s == "keel library");
     // Self-aliasing append
@@ -439,17 +436,17 @@ void test_text_utf8_and_numbers() {
         TEST_CHECK(parsed.is_ok());
         if (parsed.is_ok()) {
             u64 b1 = 0, b2 = 0;
-            std::memcpy(&b1, &d, 8);
+            mem_copy(&b1, &d, 8);
             f64 pv = *parsed;
-            std::memcpy(&b2, &pv, 8);
+            mem_copy(&b2, &pv, 8);
             TEST_CHECK(b1 == b2);
 
             // Also verify that std::from_chars parses our shortest output back to exact same double!
             f64 std_parsed = 0.0;
-            auto [ptr, ec] = std::from_chars(buf, buf + len, std_parsed);
+            auto [ptr, ec] = std::from_chars(buf, buf + len, std_parsed); // keel-lint: ignore
             TEST_CHECK(ec == std::errc{} && ptr == buf + len);
             u64 b_std = 0;
-            std::memcpy(&b_std, &std_parsed, 8);
+            mem_copy(&b_std, &std_parsed, 8);
             TEST_CHECK(b1 == b_std);
         }
     }
@@ -487,12 +484,12 @@ void test_fs_and_io() {
     TEST_CHECK(fs_exists(file_path));
 
     auto stat_res = fs_stat(file_path);
-    TEST_CHECK(stat_res.is_ok() && stat_res->is_file && stat_res->size == static_cast<u64>(payload.size()));
+    TEST_CHECK(stat_res.is_ok() && stat_res->is_file && stat_res->size == as<u64>(payload.size()));
 
     auto read_res = fs_read_text(file_path);
     TEST_CHECK(read_res.is_ok() && *read_res == payload);
 
-    int dir_entries = 0;
+    i32 dir_entries = 0;
     Error dir_err = fs_read_dir(test_dir, [&](const DirEntry& ent) {
         if (ent.name == "тест_файл.txt" && ent.is_file) {
             ++dir_entries;
@@ -508,62 +505,62 @@ void test_fs_and_io() {
 
 void test_std_interop() {
 #if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
-    std::string std_s = "from std::string";
+    std::string std_s = "from std::string"; // keel-lint: ignore
     StringRef ref_from_std = std_s; // Zero-cost implicit conversion without interop_std.h
-    TEST_CHECK(ref_from_std == "from std::string");
+    TEST_CHECK(ref_from_std == "from std::string"); // keel-lint: ignore
 
-    std::string_view sv_from_ref = ref_from_std; // Zero-header implicit conversion to std::string_view
-    TEST_CHECK(sv_from_ref == "from std::string");
+    std::string_view sv_from_ref = ref_from_std; // Zero-header implicit conversion to std::string_view // keel-lint: ignore
+    TEST_CHECK(sv_from_ref == "from std::string"); // keel-lint: ignore
 
     String k_str = String::from("keel::String");
-    std::string_view sv_from_str = k_str;
+    std::string_view sv_from_str = k_str; // keel-lint: ignore
     TEST_CHECK(sv_from_str == "keel::String");
 
     FixedString<32> k_inp("keel::FixedString");
-    std::string_view sv_from_inp = k_inp;
+    std::string_view sv_from_inp = k_inp; // keel-lint: ignore
     TEST_CHECK(sv_from_inp == "keel::FixedString");
 
     SmallString<32> k_sm("keel::SmallString");
-    std::string_view sv_from_sm = k_sm;
+    std::string_view sv_from_sm = k_sm; // keel-lint: ignore
     TEST_CHECK(sv_from_sm == "keel::SmallString");
 
-    std::string roundtrip = to_std_string(ref_from_std);
+    std::string roundtrip = to_std_string(ref_from_std); // keel-lint: ignore
     TEST_CHECK(roundtrip == std_s);
 
     // Ensure niebloid `keel::swap` never causes ADL ambiguity with `using std::swap; swap(a, b);`
     static_assert(std::is_swappable_v<c64>);
-    static_assert(std::is_swappable_v<Array<int>>);
-    static_assert(std::is_swappable_v<std::pair<c64, usize>>);
+    static_assert(std::is_swappable_v<Array<i32>>);
+    static_assert(std::is_swappable_v<std::pair<c64, usize>>); // keel-lint: ignore
     {
-        std::pair<c64, usize> pa{c64(1.0, 2.0), 10u}, pb{c64(3.0, 4.0), 20u};
-        using std::swap;
+        std::pair<c64, usize> pa{c64(1.0, 2.0), 10u}, pb{c64(3.0, 4.0), 20u}; // keel-lint: ignore
+        using std::swap; // keel-lint: ignore
         swap(pa, pb);
         TEST_CHECK(pa.first == c64(3.0, 4.0) && pa.second == 20u);
         TEST_CHECK(pb.first == c64(1.0, 2.0) && pb.second == 10u);
     }
 
-    std::vector<int> std_vec = {10, 20, 30, 40};
-    ArrayRef<int> arr_ref = std_vec;
+    std::vector<i32> std_vec = {10, 20, 30, 40}; // keel-lint: ignore
+    ArrayRef<i32> arr_ref = std_vec;
     TEST_CHECK(arr_ref.size() == 4 && arr_ref[2] == 30);
 
-    std::span<const int> span_from_ref = arr_ref;
+    std::span<const i32> span_from_ref = arr_ref; // keel-lint: ignore
     TEST_CHECK(span_from_ref.size() == 4 && span_from_ref[2] == 30);
 
-    SmallArray<int, 4> small_arr;
+    SmallArray<i32, 4> small_arr;
     small_arr.push_back(7);
     small_arr.push_back(8);
-    std::span<const int> span_from_small = small_arr;
-    std::span<int> mut_span_from_small = small_arr;
+    std::span<const i32> span_from_small = small_arr; // keel-lint: ignore
+    std::span<i32> mut_span_from_small = small_arr; // keel-lint: ignore
     TEST_CHECK(span_from_small.size() == 2 && mut_span_from_small[1] == 8);
 
 #if KEEL_INTEROP_HAS_PMR
     {
         u8 stack_buf[4096];
-        std::pmr::monotonic_buffer_resource mono(stack_buf, sizeof(stack_buf), std::pmr::null_memory_resource());
+        std::pmr::monotonic_buffer_resource mono(stack_buf, sizeof(stack_buf), std::pmr::null_memory_resource()); // keel-lint: ignore
         PmrAllocatorBridge bridge(&mono);
 
-        Array<int> k_arr(bridge.allocator());
-        for (int i = 0; i < 64; ++i) k_arr.push_back(i * 3);
+        Array<i32> k_arr(bridge.allocator());
+        for (i32 i = 0; i < 64; ++i) k_arr.push_back(i * 3);
         TEST_CHECK(k_arr.size() == 64 && k_arr[20] == 60);
 
         // Exhaust null-backed monotonic_buffer_resource -> try_alloc_bytes returns nullptr without throwing
@@ -574,8 +571,8 @@ void test_std_interop() {
         Arena pmr_arena(1024 * 1024);
         AllocatorMemoryResource mr(pmr_arena.allocator());
         {
-            std::pmr::vector<int> pvec(&mr);
-            for (int i = 0; i < 100; ++i) pvec.push_back(i + 1);
+            std::pmr::vector<i32> pvec(&mr); // keel-lint: ignore
+            for (i32 i = 0; i < 100; ++i) pvec.push_back(i + 1);
             TEST_CHECK(pvec.size() == 100 && pvec[99] == 100);
             TEST_CHECK(pmr_arena.used() > 0);
         }
@@ -600,24 +597,24 @@ void test_std_interop() {
 }
 
 void test_algo_and_rtree() {
-    Array<int> nums;
-    for (int i = 100; i >= 1; --i) {
+    Array<i32> nums;
+    for (i32 i = 100; i >= 1; --i) {
         nums.push_back((i * 37) % 101);
     }
     keel::sort(nums);
     for (usize i = 1; i < nums.size(); ++i) {
         TEST_CHECK(nums[i - 1] <= nums[i]);
     }
-    TEST_CHECK(keel::binary_search(ArrayRef<int>(nums), nums[42]));
-    TEST_CHECK(!keel::binary_search(ArrayRef<int>(nums), 999999));
+    TEST_CHECK(keel::binary_search(ArrayRef<i32>(nums), nums[42]));
+    TEST_CHECK(!keel::binary_search(ArrayRef<i32>(nums), 999999));
 
     RTree<u32, f32, 2, 4> tree;
     Array<RTreeItem<u32, f32, 2>> items;
     for (u32 y = 0; y < 10; ++y) {
         for (u32 x = 0; x < 10; ++x) {
             const u32 id = y * 10 + x;
-            const f32 fx = static_cast<f32>(x * 10);
-            const f32 fy = static_cast<f32>(y * 10);
+            const f32 fx = as<f32>(x * 10);
+            const f32 fy = as<f32>(y * 10);
             items.push_back(RTreeItem<u32, f32, 2>{
                 .id = id,
                 .box = RTreeBox<f32, 2>::from_xywh(fx, fy, 8.0f, 8.0f)
@@ -637,7 +634,7 @@ void test_algo_and_rtree() {
         TEST_CHECK(hits[0] == 21 && hits[1] == 22 && hits[2] == 31 && hits[3] == 32);
     }
 
-    int point_hits = 0;
+    i32 point_hits = 0;
     u32 hit_id = 999;
     tree.query_point(44.0f, 54.0f, [&](u32 id) {
         ++point_hits;
@@ -655,9 +652,9 @@ void test_algo_and_rtree() {
                 items3d.push_back(RTreeItem<u32, f32, 3>{
                     .id = id,
                     .box = RTreeBox<f32, 3>::from_xyzwhd(
-                        static_cast<f32>(x * 10),
-                        static_cast<f32>(y * 10),
-                        static_cast<f32>(z * 10),
+                        as<f32>(x * 10),
+                        as<f32>(y * 10),
+                        as<f32>(z * 10),
                         6.0f, 6.0f, 6.0f
                     )
                 });
@@ -668,7 +665,7 @@ void test_algo_and_rtree() {
     TEST_CHECK(tree3d.item_count() == 64);
 
     u32 hit3d = 999;
-    int count3d = 0;
+    i32 count3d = 0;
     tree3d.query_point(12.0f, 22.0f, 32.0f, [&](u32 id) {
         ++count3d;
         hit3d = id;
@@ -676,12 +673,12 @@ void test_algo_and_rtree() {
     TEST_CHECK(count3d == 1 && hit3d == (3 * 16 + 2 * 4 + 1));
 
     // Ring, SmallRing, FixedRing
-    Ring<int> rb;
-    for (int i = 0; i < 20; ++i) {
+    Ring<i32> rb;
+    for (i32 i = 0; i < 20; ++i) {
         rb.push_back(i * 10);
     }
     TEST_CHECK(rb.size() == 20 && rb.front() == 0 && rb.back() == 190);
-    for (int i = 0; i < 5; ++i) {
+    for (i32 i = 0; i < 5; ++i) {
         rb.pop_front();
     }
     TEST_CHECK(rb.size() == 15 && rb.front() == 50);
@@ -689,7 +686,7 @@ void test_algo_and_rtree() {
     rb.push_front(30);
     TEST_CHECK(rb.size() == 17 && rb.front() == 30 && rb[1] == 40 && rb[2] == 50);
 
-    FixedRing<int, 3> fring;
+    FixedRing<i32, 3> fring;
     fring.push_back_overwrite(1);
     fring.push_back_overwrite(2);
     fring.push_back_overwrite(3);
@@ -697,8 +694,8 @@ void test_algo_and_rtree() {
     fring.push_back_overwrite(4);
     TEST_CHECK(fring.full() && fring.front() == 2 && fring[1] == 3 && fring.back() == 4);
 
-    SmallRing<int, 4> sring;
-    for (int i = 0; i < 4; ++i) sring.push_back(i + 1);
+    SmallRing<i32, 4> sring;
+    for (i32 i = 0; i < 4; ++i) sring.push_back(i + 1);
     TEST_CHECK(sring.is_inline() && sring.size() == 4);
     sring.pop_front();
     sring.push_back(5);
@@ -797,8 +794,8 @@ void test_review_regressions() {
 
     // 4. Self-aliasing on reallocation across Array, SmallArray, Ring, SmallRing, HashMap, Pool
     {
-        Array<int> arr;
-        for (int i = 0; i < 8; ++i) arr.push_back(i + 10);
+        Array<i32> arr;
+        for (i32 i = 0; i < 8; ++i) arr.push_back(i + 10);
         arr.emplace_back(arr[0]); // triggers capacity 8 -> 16 reallocation while reading arr[0]
         TEST_CHECK(arr.size() == 9 && arr[8] == 10);
         arr.append(arr); // self-append across reallocation
@@ -806,39 +803,39 @@ void test_review_regressions() {
         arr.resize(40, arr[2]);
         TEST_CHECK(arr.size() == 40 && arr[39] == 12);
 
-        SmallArray<int, 4> sarr;
-        for (int i = 0; i < 4; ++i) sarr.push_back(i + 1);
+        SmallArray<i32, 4> sarr;
+        for (i32 i = 0; i < 4; ++i) sarr.push_back(i + 1);
         sarr.append(sarr); // inline -> heap self-append
         TEST_CHECK(sarr.size() == 8 && sarr[0] == 1 && sarr[4] == 1 && sarr[7] == 4);
         sarr.resize(20, sarr[3]);
         TEST_CHECK(sarr.size() == 20 && sarr[19] == 4);
 
-        SmallRing<int, 2> sring;
+        SmallRing<i32, 2> sring;
         sring.push_back(11);
         sring.push_back(22);
         sring.emplace_back(sring[0]); // inline -> heap self-aliasing emplace_back
         sring.emplace_front(sring.back());
         TEST_CHECK(sring.size() == 4 && sring.front() == 11 && sring.back() == 11);
 
-        Ring<int> ring;
-        for (int i = 0; i < 8; ++i) ring.push_back(i + 100);
+        Ring<i32> ring;
+        for (i32 i = 0; i < 8; ++i) ring.push_back(i + 100);
         ring.emplace_back(ring[0]); // 8 -> 16 grow reading ring[0]
         TEST_CHECK(ring.size() == 9 && ring.back() == 100);
 
-        Pool<int> pool;
-        Handle<int> first_h{};
-        for (int i = 0; i < 8; ++i) {
-            Handle<int> h = pool.emplace(i + 50);
+        Pool<i32> pool;
+        Handle<i32> first_h{};
+        for (i32 i = 0; i < 8; ++i) {
+            Handle<i32> h = pool.emplace(i + 50);
             if (i == 0) first_h = h;
         }
-        Handle<int> aliased_h = pool.emplace(*pool.get(first_h)); // 8 -> 16 grow reading slot 0
+        Handle<i32> aliased_h = pool.emplace(*pool.get(first_h)); // 8 -> 16 grow reading slot 0
         TEST_CHECK(pool.get(aliased_h) != nullptr && *pool.get(aliased_h) == 50);
     }
 
     // 5. HashMap::clone with 0-arg .clone() value (FixedArray), move-only keel::sort, and move-only LruCache
     {
-        HashMap<int, FixedArray<int, 4>> fmap;
-        FixedArray<int, 4> fa;
+        HashMap<i32, FixedArray<i32, 4>> fmap;
+        FixedArray<i32, 4> fa;
         fa.push_back(7);
         fa.push_back(9);
         fmap.put(1, keel::move(fa));
@@ -853,7 +850,7 @@ void test_review_regressions() {
         keel::sort(words, [](const String& a, const String& b) { return a.as_ref() < b.as_ref(); });
         TEST_CHECK(words[0] == "alpha" && words[1] == "bravo" && words[words.size() - 1] == "romeo");
 
-        LruCache<String, int, 3> lru;
+        LruCache<String, i32, 3> lru;
         lru.put(String::from("one"), 1);
         lru.put(String::from("two"), 2);
         lru.put(String::from("three"), 3);
@@ -871,8 +868,8 @@ void test_review_regressions() {
         items.push_back({100u, RTreeBox<f32, 2>::from_xywh(5.0f, 5.0f, 0.0f, 0.0f)});
         items.push_back({101u, RTreeBox<f32, 2>::from_xywh(0.0f, 10.0f, 10.0f, 0.0f)});
         for (u32 i = 0; i < 600; ++i) {
-            const f32 x = static_cast<f32>(i % 30);
-            const f32 y = static_cast<f32>(i / 30);
+            const f32 x = as<f32>(i % 30);
+            const f32 y = as<f32>(i / 30);
             items.push_back({i + 1000u, RTreeBox<f32, 2>::from_xywh(x, y, 0.5f, 0.5f)});
         }
         rtree.build(items);
@@ -901,50 +898,50 @@ void test_review_regressions() {
 
         char cbuf[64];
         const StringRef mName("October_extra", 7);
-        const StringRef titleStr = format_buf(cbuf, "%.*s %04d", static_cast<int>(mName.size()), mName.data(), 2026);
+        const StringRef titleStr = format_buf(cbuf, "%.*s %04d", as<i32>(mName.size()), mName.data(), 2026);
         TEST_CHECK(titleStr == "October 2026");
         TEST_CHECK(format("%*d", 5, 42) == "   42");
     }
 }
 
-constexpr int constexpr_triple(int x) noexcept { return x * 3; }
+constexpr i32 constexpr_triple(i32 x) noexcept { return x * 3; }
 
-int plain_increment(int x) { return x + 1; }
+i32 plain_increment(i32 x) { return x + 1; }
 
 void test_four_tier_symmetry_and_purity() {
     // 1. Move-only invariants on ArenaArray<T>, Optional<String>, and Result<String>
-    static_assert(IsTriviallyDestructible<ArenaArray<int>>);
-    static_assert(!IsConstructible<ArenaArray<int>, const ArenaArray<int>&>);
+    static_assert(IsTriviallyDestructible<ArenaArray<i32>>);
+    static_assert(!IsConstructible<ArenaArray<i32>, const ArenaArray<i32>&>);
     static_assert(!IsConstructible<Optional<String>, const Optional<String>&>);
     static_assert(!IsConstructible<Result<String>, const Result<String>&>);
-    static_assert(IsTriviallyCopyable<Optional<int>>);
-    static_assert(IsTriviallyCopyable<Result<int>>);
+    static_assert(IsTriviallyCopyable<Optional<i32>>);
+    static_assert(IsTriviallyCopyable<Result<i32>>);
 
     // 2. Complete 4-tier Function family: FunctionRef, FixedFunction, SmallFunction, Function
     {
-        constexpr FunctionRef<int(int)> c_ref(&constexpr_triple);
+        constexpr FunctionRef<i32(i32)> c_ref(&constexpr_triple);
         static_assert(c_ref(7) == 21);
         TEST_CHECK(c_ref(9) == 27);
 
         // Free function & noexcept function pointer by lvalue (must not dangle or warn under -Wpedantic)
-        auto make_fn_ref = [](int (*fp)(int) noexcept) -> FunctionRef<int(int)> {
-            return FunctionRef<int(int)>(fp);
+        auto make_fn_ref = [](i32 (*fp)(i32) noexcept) -> FunctionRef<i32(i32)> {
+            return FunctionRef<i32(i32)>(fp);
         };
-        FunctionRef<int(int)> nx_ref = make_fn_ref(&constexpr_triple);
+        FunctionRef<i32(i32)> nx_ref = make_fn_ref(&constexpr_triple);
         TEST_CHECK(nx_ref && nx_ref(5) == 15);
-        FunctionRef<int(int)> null_fp_ref = make_fn_ref(nullptr);
+        FunctionRef<i32(i32)> null_fp_ref = make_fn_ref(nullptr);
         TEST_CHECK(!null_fp_ref && null_fp_ref == nullptr);
 
-        FunctionRef<int(int)> direct_free_ref(plain_increment);
+        FunctionRef<i32(i32)> direct_free_ref(plain_increment);
         TEST_CHECK(direct_free_ref(41) == 42);
 
         // Empty owning Functions passed to FunctionRef become empty FunctionRef
-        Function<int(int)> empty_dyn;
-        SmallFunction<int(int), 16> empty_small;
-        FixedFunction<int(int), 16> empty_fixed;
-        TEST_CHECK(FunctionRef<int(int)>(empty_dyn).empty());
-        TEST_CHECK(FunctionRef<int(int)>(empty_small).empty());
-        TEST_CHECK(FunctionRef<int(int)>(empty_fixed).empty());
+        Function<i32(i32)> empty_dyn;
+        SmallFunction<i32(i32), 16> empty_small;
+        FixedFunction<i32(i32), 16> empty_fixed;
+        TEST_CHECK(FunctionRef<i32(i32)>(empty_dyn).empty());
+        TEST_CHECK(FunctionRef<i32(i32)>(empty_small).empty());
+        TEST_CHECK(FunctionRef<i32(i32)>(empty_fixed).empty());
 
         // Move-only String capture in FixedFunction, SmallFunction, and Function
         FixedFunction<usize(), 64> f_fixed([s = String("fixed_move_only")]() noexcept { return s.size(); });
@@ -952,30 +949,30 @@ void test_four_tier_symmetry_and_purity() {
 
         Arena fn_arena(256 * 1024);
         const usize mark0 = fn_arena.used();
-        SmallFunction<int(int), 16> f_small([bias = 10](int x) noexcept { return x + bias; }, fn_arena.allocator());
+        SmallFunction<i32(i32), 16> f_small([bias = 10](i32 x) noexcept { return x + bias; }, fn_arena.allocator());
         TEST_CHECK(f_small.is_inline() && fn_arena.used() == mark0);
         TEST_CHECK(f_small(5) == 15);
 
         // Spill SmallFunction (> 16 bytes) into fn_arena, preserving custom allocator across assignment!
         struct BigCapture {
             u64 a = 10, b = 20, c = 30, d = 40;
-            int operator()(int x) const noexcept { return static_cast<int>(a + b + c + d) + x; }
+            i32 operator()(i32 x) const noexcept { return as<i32>(a + b + c + d) + x; }
         };
         f_small = BigCapture{};
         TEST_CHECK(!f_small.is_inline() && fn_arena.used() > mark0);
         TEST_CHECK(f_small(7) == 107);
-        SmallFunction<int(int), 16> f_small_moved = keel::move(f_small);
+        SmallFunction<i32(i32), 16> f_small_moved = keel::move(f_small);
         TEST_CHECK(f_small.empty() && !f_small_moved.is_inline() && f_small_moved(3) == 103);
 
         // Over-aligned capture in SmallFunction automatically spills with proper alignment
         struct alignas(64) OverAlignedCallable {
-            int v = 99;
+            i32 v = 99;
             char pad[60]{};
-            int operator()() const noexcept {
+            i32 operator()() const noexcept {
                 return ((reinterpret_cast<usize>(this) & 63u) == 0) ? v : -1;
             }
         };
-        SmallFunction<int(), 64> f_aligned(OverAlignedCallable{}, fn_arena.allocator());
+        SmallFunction<i32(), 64> f_aligned(OverAlignedCallable{}, fn_arena.allocator());
         TEST_CHECK(!f_aligned.is_inline() && f_aligned() == 99);
 
         // Pure 3-pointer Function<Sig> backed by Arena
@@ -1046,8 +1043,8 @@ void test_four_tier_symmetry_and_purity() {
         s_names.shrink_to_fit();
         TEST_CHECK(s_names.is_inline() && s_names.size() == 2 && s_names[1] == "two");
 
-        const int init_vals[] = {10, 20, 30};
-        FixedArray<int, 4> fa = FixedArray<int, 4>::from(init_vals);
+        const i32 init_vals[] = {10, 20, 30};
+        FixedArray<i32, 4> fa = FixedArray<i32, 4>::from(init_vals);
         TEST_CHECK(fa.size() == 3 && !fa.try_append(init_vals) && fa.try_emplace_back(40) && fa.full());
 
         SmallRing<String, 2> sr;
@@ -1077,25 +1074,25 @@ void test_four_tier_symmetry_and_purity() {
 }
 
 struct PolyBase {
-    inline static int destroyed = 0;
+    inline static i32 destroyed = 0;
     virtual ~PolyBase() noexcept { ++destroyed; }
-    virtual int kind() const noexcept = 0;
+    virtual i32 kind() const noexcept = 0;
 };
 
 struct PolyDerived final : PolyBase {
-    int payload = 0;
-    double extra = 0.0; // Larger sizeof than PolyBase to verify exact Derived deallocation size
-    explicit PolyDerived(int p) noexcept : payload(p), extra(static_cast<double>(p) * 2.0) {}
-    int kind() const noexcept override { return payload; }
+    i32 payload = 0;
+    f64 extra = 0.0; // Larger sizeof than PolyBase to verify exact Derived deallocation size
+    explicit PolyDerived(i32 p) noexcept : payload(p), extra(as<f64>(p) * 2.0) {}
+    i32 kind() const noexcept override { return payload; }
 };
 
 enum class SampleByteEnum : u8 { Alpha = 1, Beta = 2 };
 
 SourceLocation capture_loc(SourceLocation loc = SourceLocation::current()) noexcept { return loc; }
 
-int sum_array_ref(ArrayRef<int> vals) noexcept {
-    int total = 0;
-    for (int v : vals) total += v;
+i32 sum_array_ref(ArrayRef<i32> vals) noexcept {
+    i32 total = 0;
+    for (i32 v : vals) total += v;
     return total;
 }
 
@@ -1106,24 +1103,24 @@ void test_stage1_primitives() {
     static_assert(IsSame<UnderlyingType<SampleByteEnum>, u8>);
     static_assert(IsBaseOf<PolyBase, PolyDerived> && !IsBaseOf<PolyDerived, PolyBase>);
     static_assert(IsConvertible<PolyDerived*, PolyBase*> && !IsConvertible<PolyBase*, PolyDerived*>);
-    static_assert(IsConvertible<int, double> && IsTriviallyCopyable<Optional<int>>);
+    static_assert(IsConvertible<i32, f64> && IsTriviallyCopyable<Optional<i32>>);
 
     const SourceLocation loc_a = capture_loc();
     const SourceLocation loc_b = capture_loc();
     TEST_CHECK(loc_a.line() > 0 && loc_b.line() > loc_a.line());
     TEST_CHECK(!StringRef(loc_a.file_name()).empty());
 
-    TEST_CHECK(type_id<int>() == type_id<const int&>());
-    TEST_CHECK(type_id<int>() != type_id<u32>());
-    HashMap<TypeId, int> tid_map;
+    TEST_CHECK(type_id<i32>() == type_id<const i32&>());
+    TEST_CHECK(type_id<i32>() != type_id<u32>());
+    HashMap<TypeId, i32> tid_map;
     tid_map.put(type_id<PolyBase>(), 11);
     tid_map.put(type_id<PolyDerived>(), 22);
     TEST_CHECK(*tid_map.get(type_id<PolyBase>()) == 11);
     TEST_CHECK(*tid_map.get(type_id<PolyDerived>()) == 22);
 
     // 2. StaticArray<T, N> & ArrayRef(initializer_list)
-    constexpr StaticArray<int, 4> kStatic = {10, 20, 30, 40};
-    static_assert(kStatic.size() == 4 && kStatic[2] == 30 && IsTriviallyCopyable<StaticArray<int, 4>>);
+    constexpr StaticArray<i32, 4> kStatic = {10, 20, 30, 40};
+    static_assert(kStatic.size() == 4 && kStatic[2] == 30 && IsTriviallyCopyable<StaticArray<i32, 4>>);
     TEST_CHECK(sum_array_ref(kStatic) == 100);
     TEST_CHECK(sum_array_ref({1, 2, 3, 4, 5}) == 15);
     TEST_CHECK(sum_array_ref({}) == 0);
@@ -1136,11 +1133,11 @@ void test_stage1_primitives() {
     Optional<f32> opt_f = 12;
     TEST_CHECK(opt_f.has_value() && *opt_f == 12.0f);
 #if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
-    std::optional<int> std_opt = 77;
+    std::optional<i32> std_opt = 77; // keel-lint: ignore
     Optional<f32> from_std = std_opt;
     TEST_CHECK(from_std.has_value() && *from_std == 77.0f);
-    std::optional<int> std_empty = std::nullopt;
-    Optional<int> from_std_empty = std_empty;
+    std::optional<i32> std_empty = std::nullopt; // keel-lint: ignore
+    Optional<i32> from_std_empty = std_empty;
     TEST_CHECK(!from_std_empty.has_value());
 #endif
 
@@ -1193,7 +1190,7 @@ void test_stage1_primitives() {
         TEST_CHECK(dyn.empty());
 
 #if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
-        std::string std_s = "std_before";
+        std::string std_s = "std_before"; // keel-lint: ignore
         StringSink s_std(std_s);
         TEST_CHECK(s_std.as_ref() == "std_before");
         s_std.assign("std_after");
@@ -1264,7 +1261,7 @@ void test_complex() {
     static_assert(prod == c64(11.0, -2.0));
     static_assert(conj(a) == c64(3.0, -4.0));
     static_assert(norm_sq(a) == 25.0);
-    TEST_CHECK(std::fabs(quot.re - a.re) < 1e-15 && std::fabs(quot.im - a.im) < 1e-15);
+    TEST_CHECK(keel::abs(quot.re - a.re) < 1e-15 && keel::abs(quot.im - a.im) < 1e-15);
 
     // Scalar mixed operations & equality
     TEST_CHECK((a + 2.0) == c64(5.0, 4.0));
@@ -1274,7 +1271,7 @@ void test_complex() {
     TEST_CHECK((0.5 * a) == c64(1.5, 2.0));
     TEST_CHECK((a / 2.0) == c64(1.5, 2.0));
     const c64 inv_i = 1.0 / c64(0.0, 1.0);
-    TEST_CHECK(std::fabs(inv_i.re) < 1e-15 && std::fabs(inv_i.im + 1.0) < 1e-15);
+    TEST_CHECK(keel::abs(inv_i.re) < 1e-15 && keel::abs(inv_i.im + 1.0) < 1e-15);
     const f64 dyn_two = 2.0;
     const c64 pure_real_div = a / c64(dyn_two, 0.0);
     const c64 pure_imag_div = a / c64(0.0, dyn_two);
@@ -1286,7 +1283,7 @@ void test_complex() {
     const c64 huge1(3.0e200, 4.0e200);
     const c64 huge2(1.0e200, -2.0e200);
     const c64 huge_q = huge1 / huge2; // (3+4i)/(1-2i) = (3-8 + (6+4)i)/5 = -1 + 2i
-    TEST_CHECK(std::fabs(huge_q.re - (-1.0)) < 1e-14 && std::fabs(huge_q.im - 2.0) < 1e-14);
+    TEST_CHECK(keel::abs(huge_q.re - (-1.0)) < 1e-14 && keel::abs(huge_q.im - 2.0) < 1e-14);
 
     // Widening c32 -> c64 (implicit) and narrowing c64 -> c32 (explicit)
     const c32 z32(1.5f, -2.5f);
@@ -1298,34 +1295,34 @@ void test_complex() {
     static_assert(!IsConvertible<c64, c32>);
 
     // Transcendentals: abs, arg, polar
-    TEST_CHECK(std::fabs(keel::abs(a) - 5.0) < 1e-15);
-    TEST_CHECK(std::fabs(keel::abs(c32(3.0f, 4.0f)) - 5.0f) < 1e-6f);
-    const c64 p = polar(2.0, std::atan2(4.0, 3.0));
-    TEST_CHECK(std::fabs(keel::abs(p) - 2.0) < 1e-15);
-    TEST_CHECK(std::fabs(keel::arg(p) - keel::arg(a)) < 1e-15);
+    TEST_CHECK(keel::abs(keel::abs(a) - 5.0) < 1e-15);
+    TEST_CHECK(keel::abs(keel::abs(c32(3.0f, 4.0f)) - 5.0f) < 1e-6f);
+    const c64 p = polar(2.0, keel::atan2(4.0, 3.0));
+    TEST_CHECK(keel::abs(keel::abs(p) - 2.0) < 1e-15);
+    TEST_CHECK(keel::abs(keel::arg(p) - keel::arg(a)) < 1e-15);
 
     // HashMap & -0.0 normalization
-    HashMap<c64, int> cmap;
+    HashMap<c64, i32> cmap;
     cmap.put(c64(0.0, -0.0), 77);
-    const int* cfound = cmap.get(c64(-0.0, 0.0));
+    const i32* cfound = cmap.get(c64(-0.0, 0.0));
     TEST_CHECK(cfound != nullptr && *cfound == 77);
 
 #if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
     // Implicit std::complex conversion & zero-copy span/ref interop
-    std::complex<double> sc(2.25, -4.5);
+    std::complex<f64> sc(2.25, -4.5); // keel-lint: ignore
     c64 kc = sc;
-    std::complex<double> sc2 = kc;
+    std::complex<f64> sc2 = kc; // keel-lint: ignore
     TEST_CHECK(kc == c64(2.25, -4.5) && sc2 == sc);
 
-    std::vector<std::complex<double>> svec = {{1.0, 2.0}, {3.0, 4.0}};
-    MutArrayRef<c64> mref = as_mut_complex_ref(std::span<std::complex<double>>(svec));
+    std::vector<std::complex<f64>> svec = {{1.0, 2.0}, {3.0, 4.0}}; // keel-lint: ignore
+    MutArrayRef<c64> mref = as_mut_complex_ref(std::span<std::complex<f64>>(svec)); // keel-lint: ignore
     TEST_CHECK(mref.size() == 2 && mref[0] == c64(1.0, 2.0));
     mref[1] = c64(9.0, -1.0);
-    TEST_CHECK(svec[1] == std::complex<double>(9.0, -1.0));
+    TEST_CHECK(svec[1] == std::complex<f64>(9.0, -1.0)); // keel-lint: ignore
 
-    ArrayRef<c64> cref = as_complex_ref(std::span<const std::complex<double>>(svec));
+    ArrayRef<c64> cref = as_complex_ref(std::span<const std::complex<f64>>(svec)); // keel-lint: ignore
     auto cspan = to_std_complex_span(cref);
-    TEST_CHECK(cspan.size() == 2 && cspan[1] == std::complex<double>(9.0, -1.0));
+    TEST_CHECK(cspan.size() == 2 && cspan[1] == std::complex<f64>(9.0, -1.0)); // keel-lint: ignore
 
     // Verify all complex elementary & inverse trig/hyperbolic functions against std::complex<double>
     const c64 samples[] = {
@@ -1334,34 +1331,34 @@ void test_complex() {
         c64(-0.8, -1.7),
         c64(2.1, -0.6),
     };
-    auto close_c64 = [](c64 k, std::complex<double> s) {
-        return std::fabs(k.re - s.real()) < 1e-13 && std::fabs(k.im - s.imag()) < 1e-13;
+    auto close_c64 = [](c64 k, std::complex<f64> s) { // keel-lint: ignore
+        return keel::abs(k.re - s.real()) < 1e-13 && keel::abs(k.im - s.imag()) < 1e-13;
     };
     for (c64 z : samples) {
-        const std::complex<double> sz = z;
-        TEST_CHECK(close_c64(keel::exp(z), std::exp(sz)));
-        TEST_CHECK(close_c64(keel::log(z), std::log(sz)));
-        TEST_CHECK(close_c64(keel::log10(z), std::log10(sz)));
-        TEST_CHECK(close_c64(keel::sqrt(z), std::sqrt(sz)));
-        TEST_CHECK(close_c64(keel::pow(z, c64(0.5, -0.25)), std::pow(sz, std::complex<double>(0.5, -0.25))));
-        TEST_CHECK(close_c64(keel::pow(z, 1.5), std::pow(sz, 1.5)));
-        TEST_CHECK(close_c64(keel::pow(2.5, z), std::pow(2.5, sz)));
-        TEST_CHECK(close_c64(keel::sin(z), std::sin(sz)));
-        TEST_CHECK(close_c64(keel::cos(z), std::cos(sz)));
-        TEST_CHECK(close_c64(keel::tan(z), std::tan(sz)));
-        TEST_CHECK(close_c64(keel::sinh(z), std::sinh(sz)));
-        TEST_CHECK(close_c64(keel::cosh(z), std::cosh(sz)));
-        TEST_CHECK(close_c64(keel::tanh(z), std::tanh(sz)));
-        TEST_CHECK(close_c64(keel::asin(z), std::asin(sz)));
-        TEST_CHECK(close_c64(keel::acos(z), std::acos(sz)));
-        TEST_CHECK(close_c64(keel::atan(z), std::atan(sz)));
-        TEST_CHECK(close_c64(keel::asinh(z), std::asinh(sz)));
-        TEST_CHECK(close_c64(keel::acosh(z), std::acosh(sz)));
-        TEST_CHECK(close_c64(keel::atanh(z), std::atanh(sz)));
+        const std::complex<f64> sz = z; // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::exp(z), std::exp(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::log(z), std::log(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::log10(z), std::log10(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::sqrt(z), std::sqrt(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::pow(z, c64(0.5, -0.25)), std::pow(sz, std::complex<f64>(0.5, -0.25)))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::pow(z, 1.5), std::pow(sz, 1.5))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::pow(2.5, z), std::pow(2.5, sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::sin(z), std::sin(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::cos(z), std::cos(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::tan(z), std::tan(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::sinh(z), std::sinh(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::cosh(z), std::cosh(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::tanh(z), std::tanh(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::asin(z), std::asin(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::acos(z), std::acos(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::atan(z), std::atan(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::asinh(z), std::asinh(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::acosh(z), std::acosh(sz))); // keel-lint: ignore
+        TEST_CHECK(close_c64(keel::atanh(z), std::atanh(sz))); // keel-lint: ignore
     }
     // Overflow-safe sqrt for extreme magnitude 3e300 + 4e300i -> sqrt(4e300) + i*sqrt(1e300) = 2e150 + 1e150i
     const c64 extreme_root = keel::sqrt(c64(3.0e300, 4.0e300));
-    TEST_CHECK(std::fabs(extreme_root.re - 2.0e150) < 1.0e136 && std::fabs(extreme_root.im - 1.0e150) < 1.0e136);
+    TEST_CHECK(keel::abs(extreme_root.re - 2.0e150) < 1.0e136 && keel::abs(extreme_root.im - 1.0e150) < 1.0e136);
 #endif
 }
 
@@ -1551,7 +1548,7 @@ void test_step0_memory_and_arena_spillover() {
     TEST_CHECK(fail_alloc.try_realloc_bytes(nullptr, 0, 128, kSimdAlign) == nullptr);
     TEST_CHECK(fail_alloc.try_alloc_array<f64>(16) == nullptr);
     TEST_CHECK(fail_alloc.try_alloc_aligned_array<f64>(16) == nullptr);
-    TEST_CHECK(fail_alloc.try_alloc_array<u64>((~usize{0}) / sizeof(u64) + 1) == nullptr);
+    TEST_CHECK(fail_alloc.try_alloc_array<u64>((Limits<usize>::kMax) / sizeof(u64) + 1) == nullptr);
     TEST_CHECK(!oom_called);
 
     f64* simd_buf = default_allocator()->alloc_aligned_array<f64>(64, kSimdAlign);
@@ -1691,7 +1688,7 @@ void test_step0_checked_sat_and_endian() {
     static_assert(verify_constexpr_checked_and_sat());
     TEST_CHECK(verify_constexpr_checked_and_sat());
 
-    TEST_CHECK(!checked_mul<usize>(~usize{0}, 2).has_value());
+    TEST_CHECK(!checked_mul<usize>(Limits<usize>::kMax, 2).has_value());
     const auto prod_sz = checked_mul<usize>(1024, 2048);
     TEST_CHECK(prod_sz.has_value() && *prod_sz == 2097152);
 
@@ -1813,11 +1810,11 @@ void test_stage0_fs_thread_pool_and_array_init() {
 
         pool.run(kN, [&](usize b, usize e) {
             for (usize i = b; i < e; ++i) {
-                out[i] = static_cast<u64>(i) * 3ULL + 1ULL;
+                out[i] = as<u64>(i) * 3ULL + 1ULL;
             }
         });
         for (usize i = 0; i < kN; ++i) {
-            if (out[i] != static_cast<u64>(i) * 3ULL + 1ULL) {
+            if (out[i] != as<u64>(i) * 3ULL + 1ULL) {
                 TEST_CHECK(false);
                 break;
             }
@@ -1876,7 +1873,7 @@ void test_stage0_fs_thread_pool_and_array_init() {
     TEST_CHECK(pf_buf[0] == 1u && pf_buf[4095] == 1u);
 
     parallel_for(pf_buf.size(), 64, [&](usize b, usize e) {
-        for (usize i = b; i < e; ++i) pf_buf[i] = static_cast<u32>(i * 2);
+        for (usize i = b; i < e; ++i) pf_buf[i] = as<u32>(i * 2);
     }, 4);
     TEST_CHECK(pf_buf[0] == 0u && pf_buf[4095] == 8190u);
 }
@@ -1992,7 +1989,7 @@ void test_env_process_and_dynlib() {
 #if defined(__linux__)
         Result<DynLib> libm = DynLib::open("libm.so.6", DynLibFlags::Local | DynLibFlags::Lazy);
         TEST_CHECK(libm.is_ok() && libm->is_open());
-        using CosFn = double (*)(double);
+        using CosFn = f64 (*)(f64);
         CosFn cos_fn = libm->symbol<CosFn>("cos");
         TEST_CHECK(cos_fn != nullptr);
         if (cos_fn) {
@@ -2078,7 +2075,7 @@ void test_md_ref_layouts() {
         for (usize p = 0; p < 4; ++p) {
             for (usize c = 0; c < 3; ++c) {
                 for (usize r = 0; r < 2; ++r) {
-                    mv(r, c, p) = static_cast<i32>(p * 100 + c * 10 + r);
+                    mv(r, c, p) = as<i32>(p * 100 + c * 10 + r);
                 }
             }
         }
@@ -2514,7 +2511,7 @@ void test_tier1_platform_primitives() {
             TEST_CHECK(rw_map.is_ok() && rw_map->is_open() && rw_map->mutable_data() != nullptr);
             if (rw_map.is_ok()) {
                 u8* p = rw_map->mutable_data();
-                p[0] = static_cast<u8>('V');
+                p[0] = as<u8>('V');
                 TEST_CHECK(rw_map->flush().is_ok());
             }
         }
@@ -2528,7 +2525,7 @@ void test_tier1_platform_primitives() {
             if (cow_map.is_ok()) {
                 u8* p = cow_map->mutable_data();
                 TEST_CHECK(p != nullptr && cow_map->mutable_bytes().size() == cow_map->size());
-                p[0] = static_cast<u8>('X');
+                p[0] = as<u8>('X');
                 TEST_CHECK(cow_map->text().starts_with("Xersion=2"));
                 TEST_CHECK(cow_map->flush().is_ok()); // no-op for CopyOnWrite
             }
@@ -2544,7 +2541,7 @@ void test_tier1_platform_primitives() {
             if (cmap.is_ok()) {
                 MutArrayRef<u8> dst = cmap->mutable_bytes();
                 for (usize i = 0; i < dst.size(); ++i) {
-                    dst[i] = static_cast<u8>(0x30u + i);
+                    dst[i] = as<u8>(0x30u + i);
                 }
                 TEST_CHECK(cmap->flush().is_ok());
             }
@@ -2789,11 +2786,11 @@ void test_tier2_platform_primitives() {
         TEST_CHECK(aenum.exchange(AtomState::Running) == AtomState::Idle);
         TEST_CHECK(aenum.load() == AtomState::Running);
 
-        int arr[4] = {10, 20, 30, 40};
+        i32 arr[4] = {10, 20, 30, 40};
         static_assert(Atomic<u32>::is_always_lock_free);
-        static constinit Atomic<int*> g_constinit_null_ptr{nullptr};
+        static constinit Atomic<i32*> g_constinit_null_ptr{nullptr};
         TEST_CHECK(g_constinit_null_ptr.load() == nullptr);
-        Atomic<int*> aptr{&arr[0]};
+        Atomic<i32*> aptr{&arr[0]};
         TEST_CHECK(aptr.fetch_add(2) == &arr[0] && aptr.load() == &arr[2]);
         TEST_CHECK(aptr.fetch_sub(1) == &arr[2] && *aptr.load() == 20);
         atomic_thread_fence(MemoryOrder::SeqCst);
@@ -3718,7 +3715,7 @@ int main(int argc, char** argv) {
             };
             (void)os_crash_install_handler(opts);
             if (arg == "--crash-test-abort") {
-                std::abort();
+                std::abort(); // keel-lint: ignore
             } else {
                 volatile i32* bad = nullptr;
                 *bad = 42;
@@ -3756,6 +3753,6 @@ int main(int argc, char** argv) {
     test_os_signal(self_exe);
     test_v1_1_guikit_improvements();
 
-    std::printf("keel tests finished: %d passed, %d failed\n", g_tests_passed, g_tests_failed);
+    println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

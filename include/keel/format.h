@@ -30,21 +30,21 @@ struct FormatArg {
     usize str_len = 0;
 
     constexpr FormatArg(bool v) noexcept : kind(Kind::Bool), u_val(v ? 1 : 0) {}
-    constexpr FormatArg(char v) noexcept : kind(Kind::Char), i_val(as<unsigned char>(v)) {}
-    constexpr FormatArg(signed char v) noexcept : kind(Kind::Signed), i_val(v) {}
-    constexpr FormatArg(short v) noexcept : kind(Kind::Signed), i_val(v) {}
-    constexpr FormatArg(int v) noexcept : kind(Kind::Signed), i_val(v) {}
-    constexpr FormatArg(long v) noexcept : kind(Kind::Signed), i_val(v) {}
-    constexpr FormatArg(long long v) noexcept : kind(Kind::Signed), i_val(v) {}
+    constexpr FormatArg(char v) noexcept : kind(Kind::Char), i_val(as<u8>(v)) {}
+    constexpr FormatArg(signed char v) noexcept : kind(Kind::Signed), i_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(short v) noexcept : kind(Kind::Signed), i_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(int v) noexcept : kind(Kind::Signed), i_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(long v) noexcept : kind(Kind::Signed), i_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(long long v) noexcept : kind(Kind::Signed), i_val(v) {} // keel-lint: ignore
 
-    constexpr FormatArg(unsigned char v) noexcept : kind(Kind::Unsigned), u_val(v) {}
-    constexpr FormatArg(unsigned short v) noexcept : kind(Kind::Unsigned), u_val(v) {}
-    constexpr FormatArg(unsigned int v) noexcept : kind(Kind::Unsigned), u_val(v) {}
-    constexpr FormatArg(unsigned long v) noexcept : kind(Kind::Unsigned), u_val(v) {}
-    constexpr FormatArg(unsigned long long v) noexcept : kind(Kind::Unsigned), u_val(v) {}
+    constexpr FormatArg(unsigned char v) noexcept : kind(Kind::Unsigned), u_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(unsigned short v) noexcept : kind(Kind::Unsigned), u_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(unsigned int v) noexcept : kind(Kind::Unsigned), u_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(unsigned long v) noexcept : kind(Kind::Unsigned), u_val(v) {} // keel-lint: ignore
+    constexpr FormatArg(unsigned long long v) noexcept : kind(Kind::Unsigned), u_val(v) {} // keel-lint: ignore
 
-    constexpr FormatArg(float v) noexcept : kind(Kind::Float), f_val(as<f64>(v)) {}
-    constexpr FormatArg(double v) noexcept : kind(Kind::Double), f_val(v) {}
+    constexpr FormatArg(float v) noexcept : kind(Kind::Float), f_val(as<f64>(v)) {} // keel-lint: ignore
+    constexpr FormatArg(double v) noexcept : kind(Kind::Double), f_val(v) {} // keel-lint: ignore
 
     constexpr FormatArg(const char* s) noexcept : kind(Kind::CString), cstr_val(s ? s : "(null)") {}
     constexpr FormatArg(char* s) noexcept : kind(Kind::CString), cstr_val(s ? s : "(null)") {}

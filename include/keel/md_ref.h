@@ -1092,10 +1092,10 @@ public:
         usize r0 = 0;
         usize c0 = 0;
         if (offset >= 0) {
-            c0 = static_cast<usize>(offset);
+            c0 = as<usize>(offset);
             if (c0 >= n) return {};
         } else {
-            r0 = static_cast<usize>(-(offset + 1)) + 1;
+            r0 = as<usize>(-(offset + 1)) + 1;
             if (r0 >= m) return {};
         }
         const usize rem_r = m - r0;
@@ -1408,10 +1408,10 @@ public:
         usize r0 = 0;
         usize c0 = 0;
         if (offset >= 0) {
-            c0 = static_cast<usize>(offset);
+            c0 = as<usize>(offset);
             if (c0 >= n) return {};
         } else {
-            r0 = static_cast<usize>(-(offset + 1)) + 1;
+            r0 = as<usize>(-(offset + 1)) + 1;
             if (r0 >= m) return {};
         }
         const usize rem_r = m - r0;

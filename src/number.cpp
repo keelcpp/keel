@@ -7,7 +7,7 @@ namespace keel {
 
 namespace {
 
-constexpr int char_to_digit(char c) noexcept {
+constexpr i32 char_to_digit(char c) noexcept {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'z') return 10 + (c - 'a');
     if (c >= 'A' && c <= 'Z') return 10 + (c - 'A');
@@ -125,7 +125,7 @@ f64 mantissa_exp10_to_f64(u64 mantissa, i32 exp10, bool negative, bool truncated
     }
 
     // Normalize 64-bit mantissa so MSB is bit 63
-    const int lz = countl_zero(mantissa);
+    const i32 lz = countl_zero(mantissa);
     const u64 norm_m = mantissa << lz;
     const Fp128 m_fp{norm_m, truncated ? 1ULL : 0ULL, 63 - lz};
     const Fp128 p10 = compute_pow10(exp10);
@@ -203,7 +203,7 @@ Result<i64, ParseError> parse_i64(StringRef str, i32 base) noexcept {
 
     u64 acc = 0;
     for (; i < str.size(); ++i) {
-        const int d = char_to_digit(str[i]);
+        const i32 d = char_to_digit(str[i]);
         if (d < 0 || d >= base) return ParseError{ErrorCode::InvalidData, i};
         const u64 ud = as<u64>(d);
         if (acc > cutoff || (acc == cutoff && ud > cutlim)) {
@@ -237,7 +237,7 @@ Result<u64, ParseError> parse_u64(StringRef str, i32 base) noexcept {
 
     u64 acc = 0;
     for (; i < str.size(); ++i) {
-        const int d = char_to_digit(str[i]);
+        const i32 d = char_to_digit(str[i]);
         if (d < 0 || d >= base) return ParseError{ErrorCode::InvalidData, i};
         const u64 ud = as<u64>(d);
         if (acc > cutoff || (acc == cutoff && ud > cutlim)) {
@@ -271,7 +271,7 @@ Result<f64, ParseError> parse_f64(StringRef str) noexcept {
 
     u64 mantissa = 0;
     i32 exp10 = 0;
-    int sig_digits = 0;
+    i32 sig_digits = 0;
     bool any_digits = false;
     bool seen_dot = false;
     bool truncated = false;
@@ -377,8 +377,8 @@ usize format_i64(i64 value, i32 base, bool uppercase, char* buf, usize cap) noex
 
 namespace {
 
-int count_decimal_digits(u64 v) noexcept {
-    int n = 1;
+i32 count_decimal_digits(u64 v) noexcept {
+    i32 n = 1;
     while (v >= 10ULL) {
         v /= 10ULL;
         ++n;
@@ -386,10 +386,10 @@ int count_decimal_digits(u64 v) noexcept {
     return n;
 }
 
-usize emit_decimal_sci_or_fixed(char* buf, usize cap, bool negative, u64 digits_val, int num_digits,
-                                i32 exp10, int max_fixed_exp = 16, bool uppercase = false) noexcept {
+usize emit_decimal_sci_or_fixed(char* buf, usize cap, bool negative, u64 digits_val, i32 num_digits,
+                                i32 exp10, i32 max_fixed_exp = 16, bool uppercase = false) noexcept {
     char dig[24];
-    for (int i = num_digits - 1; i >= 0; --i) {
+    for (i32 i = num_digits - 1; i >= 0; --i) {
         dig[i] = as<char>('0' + (digits_val % 10ULL));
         digits_val /= 10ULL;
     }
@@ -408,24 +408,24 @@ usize emit_decimal_sci_or_fixed(char* buf, usize cap, bool negative, u64 digits_
     // Choose fixed vs scientific notation (matching std::to_chars shortest general format)
     if (sci_exp >= -4 && sci_exp < max_fixed_exp) {
         if (exp10 >= 0) {
-            for (int i = 0; i < num_digits; ++i) out[pos++] = dig[i];
-            for (int i = 0; i < exp10; ++i) out[pos++] = '0';
+            for (i32 i = 0; i < num_digits; ++i) out[pos++] = dig[i];
+            for (i32 i = 0; i < exp10; ++i) out[pos++] = '0';
         } else if (sci_exp >= 0) {
-            const int int_digits = sci_exp + 1;
-            for (int i = 0; i < int_digits; ++i) out[pos++] = dig[i];
+            const i32 int_digits = sci_exp + 1;
+            for (i32 i = 0; i < int_digits; ++i) out[pos++] = dig[i];
             out[pos++] = '.';
-            for (int i = int_digits; i < num_digits; ++i) out[pos++] = dig[i];
+            for (i32 i = int_digits; i < num_digits; ++i) out[pos++] = dig[i];
         } else {
             out[pos++] = '0';
             out[pos++] = '.';
-            for (int i = 0; i < -sci_exp - 1; ++i) out[pos++] = '0';
-            for (int i = 0; i < num_digits; ++i) out[pos++] = dig[i];
+            for (i32 i = 0; i < -sci_exp - 1; ++i) out[pos++] = '0';
+            for (i32 i = 0; i < num_digits; ++i) out[pos++] = dig[i];
         }
     } else {
         out[pos++] = dig[0];
         if (num_digits > 1) {
             out[pos++] = '.';
-            for (int i = 1; i < num_digits; ++i) out[pos++] = dig[i];
+            for (i32 i = 1; i < num_digits; ++i) out[pos++] = dig[i];
         }
         out[pos++] = uppercase ? 'E' : 'e';
         if (sci_exp >= 0) {
@@ -452,7 +452,7 @@ usize emit_decimal_sci_or_fixed(char* buf, usize cap, bool negative, u64 digits_
 void decompose_f64_shortest(f64 abs_val, u64 ieee_exp, u64 ieee_mant, u64& out_dec, i32& out_exp10) noexcept {
     i32 bin_exp = (ieee_exp == 0) ? -1022 : (as<i32>(ieee_exp) - 1023);
     u64 sig = (ieee_exp == 0) ? ieee_mant : ((1ULL << 52) | ieee_mant);
-    const int lz = countl_zero(sig);
+    const i32 lz = countl_zero(sig);
     bin_exp -= (lz - 11);
 
     const i32 approx_log10 = ((bin_exp * 78913) >> 18);
@@ -464,7 +464,7 @@ void decompose_f64_shortest(f64 abs_val, u64 ieee_exp, u64 ieee_mant, u64& out_d
 
     u64 dec = 0;
     if (scaled.exp2 >= 0 && scaled.exp2 <= 63) {
-        const int shift = 63 - scaled.exp2;
+        const i32 shift = 63 - scaled.exp2;
         dec = (shift == 0) ? scaled.hi : (scaled.hi >> shift);
         if (shift > 0 && ((scaled.hi >> (shift - 1)) & 1ULL) != 0) {
             ++dec;
@@ -473,7 +473,7 @@ void decompose_f64_shortest(f64 abs_val, u64 ieee_exp, u64 ieee_mant, u64& out_d
 
     const u64 target_bits = f64_to_bits(abs_val);
     if (f64_to_bits(mantissa_exp10_to_f64(dec, exp10, false, false)) != target_bits) {
-        for (int delta = 1; delta <= 4; ++delta) {
+        for (i32 delta = 1; delta <= 4; ++delta) {
             if (dec >= as<u64>(delta) &&
                 f64_to_bits(mantissa_exp10_to_f64(dec - delta, exp10, false, false)) == target_bits) {
                 dec -= as<u64>(delta);
@@ -536,7 +536,7 @@ usize format_f64(f64 value, char* buf, usize cap) noexcept {
     u64 dec = 0;
     i32 exp10 = 0;
     decompose_f64_shortest(abs_val, ieee_exp, ieee_mant, dec, exp10);
-    const int num_digits = count_decimal_digits(dec);
+    const i32 num_digits = count_decimal_digits(dec);
     return emit_decimal_sci_or_fixed(buf, cap, negative, dec, num_digits, exp10);
 }
 
@@ -567,7 +567,7 @@ usize format_f32(f32 value, char* buf, usize cap) noexcept {
 
     i32 bin_exp = (ieee_exp == 0) ? -126 : (as<i32>(ieee_exp) - 127);
     u64 sig = (ieee_exp == 0) ? ieee_mant : ((1ULL << 23) | ieee_mant);
-    const int lz = countl_zero(sig);
+    const i32 lz = countl_zero(sig);
     bin_exp -= (lz - 40);
 
     const i32 approx_log10 = ((bin_exp * 78913) >> 18);
@@ -579,7 +579,7 @@ usize format_f32(f32 value, char* buf, usize cap) noexcept {
 
     u64 dec = 0;
     if (scaled.exp2 >= 0 && scaled.exp2 <= 63) {
-        const int shift = 63 - scaled.exp2;
+        const i32 shift = 63 - scaled.exp2;
         dec = (shift == 0) ? scaled.hi : (scaled.hi >> shift);
         if (shift > 0 && ((scaled.hi >> (shift - 1)) & 1ULL) != 0) {
             ++dec;
@@ -592,7 +592,7 @@ usize format_f32(f32 value, char* buf, usize cap) noexcept {
     };
 
     if (!round_trips_f32(dec, exp10)) {
-        for (int delta = 1; delta <= 4; ++delta) {
+        for (i32 delta = 1; delta <= 4; ++delta) {
             if (dec >= as<u64>(delta) && round_trips_f32(dec - delta, exp10)) {
                 dec -= as<u64>(delta);
                 break;
@@ -622,7 +622,7 @@ usize format_f32(f32 value, char* buf, usize cap) noexcept {
         break;
     }
 
-    const int num_digits = count_decimal_digits(dec);
+    const i32 num_digits = count_decimal_digits(dec);
     return emit_decimal_sci_or_fixed(buf, cap, negative, dec, num_digits, exp10);
 }
 
@@ -651,7 +651,7 @@ usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept 
         tmp[pos++] = '0';
         if (precision > 0) {
             tmp[pos++] = '.';
-            for (int i = 0; i < precision; ++i) tmp[pos++] = '0';
+            for (i32 i = 0; i < precision; ++i) tmp[pos++] = '0';
         }
         const usize copy_len = min(pos, cap);
         mem_copy(buf, tmp, copy_len);
@@ -667,16 +667,16 @@ usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept 
     i32 exp10 = 0;
     decompose_f64_shortest(abs_val, ieee_exp, ieee_mant, dec, exp10);
 
-    int num_digits = count_decimal_digits(dec);
+    i32 num_digits = count_decimal_digits(dec);
     i32 shift = exp10 + precision;
     if (shift < 0) {
-        const int drop = -shift;
+        const i32 drop = -shift;
         if (drop > num_digits) {
             dec = 0;
             num_digits = 0;
         } else {
             u64 div = 1ULL;
-            for (int i = 0; i < drop; ++i) div *= 10ULL;
+            for (i32 i = 0; i < drop; ++i) div *= 10ULL;
             const u64 q = dec / div;
             const u64 rem = dec % div;
             const u64 half = div / 2ULL;
@@ -760,11 +760,11 @@ usize format_f64_general(f64 value, i32 precision, bool uppercase, char* buf, us
     i32 exp10 = 0;
     decompose_f64_shortest(abs_val, ieee_exp, ieee_mant, dec, exp10);
 
-    int num_digits = count_decimal_digits(dec);
+    i32 num_digits = count_decimal_digits(dec);
     if (num_digits > precision) {
-        const int drop = num_digits - precision;
+        const i32 drop = num_digits - precision;
         u64 div = 1ULL;
-        for (int i = 0; i < drop; ++i) div *= 10ULL;
+        for (i32 i = 0; i < drop; ++i) div *= 10ULL;
         const u64 q = dec / div;
         const u64 r = dec % div;
         const u64 half = div / 2ULL;
@@ -803,7 +803,7 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
         out[pos++] = '0';
         if (precision > 0) {
             out[pos++] = '.';
-            for (int i = 0; i < precision; ++i) out[pos++] = '0';
+            for (i32 i = 0; i < precision; ++i) out[pos++] = '0';
         }
         out[pos++] = uppercase ? 'E' : 'e';
         out[pos++] = '+';
@@ -821,12 +821,12 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
     i32 exp10 = 0;
     decompose_f64_shortest(abs_val, ieee_exp, ieee_mant, dec, exp10);
 
-    const int sig_digits = precision + 1;
-    int num_digits = count_decimal_digits(dec);
+    const i32 sig_digits = precision + 1;
+    i32 num_digits = count_decimal_digits(dec);
     if (num_digits > sig_digits) {
-        const int drop = num_digits - sig_digits;
+        const i32 drop = num_digits - sig_digits;
         u64 div = 1ULL;
-        for (int i = 0; i < drop; ++i) div *= 10ULL;
+        for (i32 i = 0; i < drop; ++i) div *= 10ULL;
         const u64 q = dec / div;
         const u64 r = dec % div;
         const u64 half = div / 2ULL;
@@ -842,7 +842,7 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
 
     char dig[24];
     u64 tmp_dec = dec;
-    for (int i = num_digits - 1; i >= 0; --i) {
+    for (i32 i = num_digits - 1; i >= 0; --i) {
         dig[i] = as<char>('0' + (tmp_dec % 10ULL));
         tmp_dec /= 10ULL;
     }
@@ -851,7 +851,7 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
     out[pos++] = dig[0];
     if (precision > 0) {
         out[pos++] = '.';
-        for (int i = 1; i <= precision; ++i) {
+        for (i32 i = 1; i <= precision; ++i) {
             out[pos++] = (i < num_digits) ? dig[i] : '0';
         }
     }

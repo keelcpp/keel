@@ -2,12 +2,11 @@
 #include "keel/arena.h"
 #include "keel/env.h"
 #include "keel/io.h"
+#include "keel/atomic.h"
 #include "keel/number.h"
 #include "keel/process.h"
 #include "keel/small_array.h"
 #include "keel/time.h"
-
-#include <atomic>
 
 #if defined(_WIN32)
 #include "win32_compat.h"
@@ -444,7 +443,7 @@ Error fs_write_text(StringRef path, StringRef text) noexcept {
 Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
     if (path.empty()) return Error{ErrorCode::InvalidArgument, 0};
 
-    static std::atomic<u64> s_atomic_seq{0};
+    static Atomic<u64> s_atomic_seq{0};
     const u64 pid = process_id();
     const StringRef dir = path_dirname(path);
     const StringRef base = path_basename(path);
@@ -479,7 +478,7 @@ Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
     HANDLE h = INVALID_HANDLE_VALUE;
     SmallArray<wchar_t, 260> wtmp(scratch.allocator());
     for (u32 attempt = 0; attempt < 64u; ++attempt) {
-        const u64 seq = s_atomic_seq.fetch_add(1u, std::memory_order_relaxed);
+        const u64 seq = s_atomic_seq.fetch_add(1u, MemoryOrder::Relaxed);
         const String tmp_path = build_tmp_path(seq);
         wtmp.clear();
         if (!detail::utf8_path_to_win32_wide(tmp_path, wtmp)) {
@@ -559,7 +558,7 @@ Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
     int fd = -1;
     String ctmp(scratch.allocator());
     for (u32 attempt = 0; attempt < 64u; ++attempt) {
-        const u64 seq = s_atomic_seq.fetch_add(1u, std::memory_order_relaxed);
+        const u64 seq = s_atomic_seq.fetch_add(1u, MemoryOrder::Relaxed);
         ctmp = build_tmp_path(seq);
         const mode_t create_mode = had_existing ? (existing_st.st_mode & 0777u) : static_cast<mode_t>(0666);
         int open_flags = O_WRONLY | O_CREAT | O_EXCL;
@@ -1435,10 +1434,10 @@ Result<String> fs_create_temp_dir(StringRef prefix, Allocator* alloc) {
     }
     return path_normalize(tmpl.as_ref(), alloc);
 #else
-    static std::atomic<u64> s_temp_dir_seq{0};
+    static Atomic<u64> s_temp_dir_seq{0};
     const u64 pid = process_id();
     for (u32 attempt = 0; attempt < 64u; ++attempt) {
-        const u64 seq = s_temp_dir_seq.fetch_add(1, std::memory_order_relaxed);
+        const u64 seq = s_temp_dir_seq.fetch_add(1, MemoryOrder::Relaxed);
         const u64 ns = monotonic_ns();
         char hex_buf[32];
         String leaf(scratch.allocator());
@@ -1474,11 +1473,11 @@ Result<TempFile> fs_create_temp_file(StringRef prefix, Allocator* alloc) {
     ArenaTemp scratch = get_scratch(alloc);
     KEEL_TRY_ASSIGN(String tmp_root, fs_temp_dir(scratch.allocator()));
 
-    static std::atomic<u64> s_temp_file_seq{0};
+    static Atomic<u64> s_temp_file_seq{0};
     const u64 pid = process_id();
 
     for (u32 attempt = 0; attempt < 64u; ++attempt) {
-        const u64 seq = s_temp_file_seq.fetch_add(1u, std::memory_order_relaxed);
+        const u64 seq = s_temp_file_seq.fetch_add(1u, MemoryOrder::Relaxed);
         const u64 ns = monotonic_ns();
         char hex_buf[32]{};
         String leaf(scratch.allocator());

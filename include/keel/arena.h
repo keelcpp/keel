@@ -75,7 +75,7 @@ public:
     [[nodiscard]] void* try_alloc(usize size, usize align = kDefaultAlign) noexcept;
     [[nodiscard]] void* try_realloc(void* ptr, usize old_size, usize new_size, usize align = kDefaultAlign) noexcept;
     [[nodiscard]] void* alloc(usize size, usize align = kDefaultAlign);
-    [[nodiscard]] void* realloc(void* ptr, usize old_size, usize new_size, usize align = kDefaultAlign);
+    [[nodiscard]] void* realloc(void* ptr, usize old_size, usize new_size, usize align = kDefaultAlign); // keel-lint: ignore
     [[nodiscard]] bool try_extend(void* ptr, usize old_size, usize new_size) noexcept;
 
     template <typename T> [[nodiscard]] T* try_alloc_array(usize count, usize align = alignof(T)) noexcept {

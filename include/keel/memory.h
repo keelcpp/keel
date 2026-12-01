@@ -28,13 +28,13 @@ struct Allocator {
                                           usize align = kDefaultAlign) noexcept {
         KEEL_ASSERT(align > 0 && (align & (align - 1)) == 0);
         if (new_size == 0) {
-            if (ptr) free(ctx, ptr, old_size, align);
+            if (ptr) this->free(ctx, ptr, old_size, align);
             return nullptr;
         }
         if (!ptr) {
             return alloc(ctx, new_size, align);
         }
-        return realloc(ctx, ptr, old_size, new_size, align);
+        return this->realloc(ctx, ptr, old_size, new_size, align);
     }
 
     [[nodiscard]] void* alloc_bytes(usize size, usize align = kDefaultAlign) {
@@ -50,13 +50,13 @@ struct Allocator {
     [[nodiscard]] void* realloc_bytes(void* ptr, usize old_size, usize new_size, usize align = kDefaultAlign) {
         KEEL_ASSERT(align > 0 && (align & (align - 1)) == 0);
         if (new_size == 0) {
-            if (ptr) free(ctx, ptr, old_size, align);
+            if (ptr) this->free(ctx, ptr, old_size, align);
             return nullptr;
         }
         if (!ptr) {
             return alloc_bytes(new_size, align);
         }
-        void* p = realloc(ctx, ptr, old_size, new_size, align);
+        void* p = this->realloc(ctx, ptr, old_size, new_size, align);
         if (!p) [[unlikely]] {
             handle_oom(new_size, align);
         }
@@ -65,7 +65,7 @@ struct Allocator {
 
     void free_bytes(void* ptr, usize size, usize align = kDefaultAlign) noexcept {
         if (ptr) {
-            free(ctx, ptr, size, align);
+            this->free(ctx, ptr, size, align);
         }
     }
 

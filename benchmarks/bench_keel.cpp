@@ -1,46 +1,41 @@
 #include "keel/keel.h"
 
-#include <chrono>
-#include <cstdio>
-#include <string>
-#include <unordered_map>
-#include <vector>
+#include <unordered_map> // keel-lint: ignore
+#include <vector>        // keel-lint: ignore
 
 using namespace keel;
 
 namespace {
 
-using Clock = std::chrono::high_resolution_clock;
-
-template <typename Fn> double measure_ms(Fn&& fn, int iterations = 1) {
-    const auto t0 = Clock::now();
-    for (int i = 0; i < iterations; ++i) {
+template <typename Fn> f64 measure_ms(Fn&& fn, i32 iterations = 1) {
+    const u64 t0 = monotonic_ns();
+    for (i32 i = 0; i < iterations; ++i) {
         fn();
     }
-    const auto t1 = Clock::now();
-    return std::chrono::duration<double, std::milli>(t1 - t0).count() / iterations;
+    const u64 t1 = monotonic_ns();
+    return as<f64>(t1 - t0) / (1.0e6 * as<f64>(iterations));
 }
 
 } // namespace
 
 int main() {
-    constexpr int kCount = 500000;
+    constexpr i32 kCount = 500000;
 
-    // 1. Array<int> vs std::vector<int> push_back
-    const double keel_arr_ms = measure_ms([&]() {
-        Array<int> arr;
-        for (int i = 0; i < kCount; ++i) arr.push_back(i);
-        KEEL_ASSERT(arr.size() == kCount);
+    // 1. Array<i32> vs std::vector<i32> push_back
+    const f64 keel_arr_ms = measure_ms([&]() {
+        Array<i32> arr;
+        for (i32 i = 0; i < kCount; ++i) arr.push_back(i);
+        KEEL_ASSERT(arr.size() == as<usize>(kCount));
     }, 5);
 
-    const double std_vec_ms = measure_ms([&]() {
-        std::vector<int> vec;
-        for (int i = 0; i < kCount; ++i) vec.push_back(i);
-        KEEL_ASSERT(static_cast<int>(vec.size()) == kCount);
+    const f64 std_vec_ms = measure_ms([&]() {
+        std::vector<i32> vec; // keel-lint: ignore
+        for (i32 i = 0; i < kCount; ++i) vec.push_back(i);
+        KEEL_ASSERT(as<i32>(vec.size()) == kCount);
     }, 5);
 
     // 2. HashMap<i64, i64> vs std::unordered_map<i64, i64> insert + lookup
-    const double keel_map_ms = measure_ms([&]() {
+    const f64 keel_map_ms = measure_ms([&]() {
         HashMap<i64, i64> map;
         for (i64 i = 0; i < 200000; ++i) {
             map.put(i * 2654435761LL, i);
@@ -52,8 +47,8 @@ int main() {
         KEEL_ASSERT(sum > 0);
     }, 3);
 
-    const double std_map_ms = measure_ms([&]() {
-        std::unordered_map<i64, i64> map;
+    const f64 std_map_ms = measure_ms([&]() {
+        std::unordered_map<i64, i64> map; // keel-lint: ignore
         for (i64 i = 0; i < 200000; ++i) {
             map[i * 2654435761LL] = i;
         }
@@ -65,9 +60,8 @@ int main() {
         KEEL_ASSERT(sum > 0);
     }, 3);
 
-    std::printf("=== keel vs std Benchmark ===\n");
-    std::printf("Array<int> push_back (500k)           : %6.2f ms (std::vector: %6.2f ms)\n", keel_arr_ms, std_vec_ms);
-    std::printf("HashMap<i64,i64> put+get (200k)       : %6.2f ms (std::unordered_map: %6.2f ms)\n", keel_map_ms,
-                std_map_ms);
+    println("=== keel vs std Benchmark ===");
+    println("Array<i32> push_back (500k)           : %6.2f ms (std::vector: %6.2f ms)", keel_arr_ms, std_vec_ms);
+    println("HashMap<i64,i64> put+get (200k)       : %6.2f ms (std::unordered_map: %6.2f ms)", keel_map_ms, std_map_ms);
     return 0;
 }

@@ -45,6 +45,20 @@ else()
     endif()
 endif()
 
+# Normalize KG_BAN_ARITHMETIC_STATIC_CAST to ALL / HEADERS_ONLY / OFF
+if(NOT DEFINED KG_BAN_ARITHMETIC_STATIC_CAST)
+    set(_BAN_ARITH_CAST_MODE "ALL")
+else()
+    string(TOUPPER "${KG_BAN_ARITHMETIC_STATIC_CAST}" _BAC_UPPER)
+    if(_BAC_UPPER STREQUAL "ON" OR _BAC_UPPER STREQUAL "TRUE" OR _BAC_UPPER STREQUAL "1" OR _BAC_UPPER STREQUAL "ALL")
+        set(_BAN_ARITH_CAST_MODE "ALL")
+    elseif(_BAC_UPPER STREQUAL "HEADERS_ONLY")
+        set(_BAN_ARITH_CAST_MODE "HEADERS_ONLY")
+    else()
+        set(_BAN_ARITH_CAST_MODE "OFF")
+    endif()
+endif()
+
 if(NOT DEFINED KG_ALLOWED_ANGLE_PREFIXES)
     set(KG_ALLOWED_ANGLE_PREFIXES "keel/")
 endif()
@@ -248,8 +262,6 @@ function(keel_is_allowed_angle_header INC_NAME OUT_ALLOWED)
 endfunction()
 
 set(ALLOWED_HEADER_STD_INCLUDES
-    "cassert"
-    "cstring"
     "exception"
     "initializer_list"
     "new"
@@ -265,63 +277,128 @@ set(FORBIDDEN_CPP_STD_INCLUDES
     "algorithm"
     "any"
     "array"
+    "assert.h"
     "atomic"
     "barrier"
+    "bit"
     "bitset"
+    "cassert"
     "cctype"
+    "cerrno"
+    "cfenv"
+    "cfloat"
     "charconv"
     "chrono"
+    "cinttypes"
     "climits"
+    "clocale"
     "cmath"
+    "codecvt"
     "compare"
     "complex"
+    "complex.h"
     "concepts"
     "condition_variable"
+    "coroutine"
+    "csetjmp"
     "csignal"
+    "cstdarg"
+    "cstdbool"
     "cstddef"
     "cstdint"
+    "cstdio"
+    "cstdlib"
+    "cstring"
     "ctime"
+    "ctype.h"
+    "cuchar"
+    "cwchar"
+    "cwctype"
     "deque"
+    "errno.h"
+    "execution"
+    "expected"
+    "fenv.h"
     "filesystem"
+    "flat_map"
+    "flat_set"
+    "float.h"
     "format"
     "forward_list"
     "fstream"
     "functional"
     "future"
+    "generator"
+    "inttypes.h"
+    "iomanip"
+    "ios"
+    "iosfwd"
     "iostream"
+    "istream"
     "iterator"
     "latch"
     "limits"
+    "limits.h"
     "list"
+    "locale"
     "map"
+    "math.h"
+    "mdspan"
     "memory"
     "memory_resource"
     "mutex"
     "numbers"
     "numeric"
     "optional"
+    "ostream"
+    "print"
     "queue"
     "random"
+    "ranges"
+    "ratio"
     "regex"
+    "scoped_allocator"
     "semaphore"
     "set"
+    "setjmp.h"
     "shared_mutex"
+    "signal.h"
     "source_location"
     "span"
+    "spanstream"
     "sstream"
     "stack"
+    "stdarg.h"
+    "stdbool.h"
+    "stddef.h"
+    "stdfloat"
+    "stdint.h"
+    "stdio.h"
+    "stdlib.h"
     "stop_token"
+    "streambuf"
     "string"
+    "string.h"
     "string_view"
+    "strstream"
+    "syncstream"
+    "system_error"
+    "tgmath.h"
     "thread"
+    "time.h"
     "tuple"
     "type_traits"
     "typeindex"
+    "typeinfo"
+    "uchar.h"
     "unordered_map"
     "unordered_set"
     "utility"
+    "valarray"
     "variant"
     "vector"
+    "wchar.h"
+    "wctype.h"
 )
 if(NOT KG_ALLOW_STDEXCEPT)
     list(APPEND FORBIDDEN_CPP_STD_INCLUDES "stdexcept")
@@ -331,7 +408,7 @@ if(KG_ALLOW_HEADERS)
 endif()
 
 set(FORBIDDEN_STD_TYPES_BASE
-    "string|wstring|u8string|string_view|vector|deque|span|optional|nullopt|array|function|unique_ptr|shared_ptr|weak_ptr|variant|monostate|unordered_map|unordered_set|map|set|source_location|type_index|chrono|complex|pmr|memory_resource|numeric_limits|bit_cast|memcpy|memmove|memset|memcmp|transform|floor|ceil|round|trunc|lround|llround|nearbyint|rint|fabs|fmin|fmax|fmod|remainder|fma|fdim|sqrt|cbrt|hypot|pow|exp|exp2|expm1|log|log2|log10|log1p|sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|asinh|acosh|atanh|erf|erfc|tgamma|lgamma|isnan|isinf|isfinite|signbit|copysign|nextafter|ldexp|frexp|modf|nan|nanf|mt19937|mt19937_64|minstd_rand|minstd_rand0|ranlux24|ranlux48|knuth_b|default_random_engine|random_device|seed_seq|shuffle|uniform_int_distribution|uniform_real_distribution|bernoulli_distribution|binomial_distribution|geometric_distribution|negative_binomial_distribution|poisson_distribution|exponential_distribution|gamma_distribution|weibull_distribution|extreme_value_distribution|normal_distribution|lognormal_distribution|chi_squared_distribution|cauchy_distribution|fisher_f_distribution|student_t_distribution|discrete_distribution|piecewise_constant_distribution|piecewise_linear_distribution|atomic|atomic_flag|atomic_ref|memory_order|memory_order_relaxed|memory_order_consume|memory_order_acquire|memory_order_release|memory_order_acq_rel|memory_order_seq_cst|thread|jthread|this_thread|mutex|recursive_mutex|timed_mutex|recursive_timed_mutex|shared_mutex|shared_timed_mutex|lock_guard|unique_lock|shared_lock|scoped_lock|condition_variable|condition_variable_any|once_flag|call_once|future|promise|packaged_task|async|latch|barrier|counting_semaphore|binary_semaphore|signal|raise|move|forward|swap|exchange|pair|make_pair|tuple|make_tuple|tie|forward_as_tuple|tuple_size|tuple_size_v|tuple_element|tuple_element_t|min|max|clamp|sort|stable_sort|nth_element|partial_sort|lower_bound|upper_bound|binary_search|reverse|rotate|fill|fill_n|iota|copy|copy_n|equal|find|find_if|count|count_if|min_element|max_element|minmax|minmax_element|unique|remove|remove_if|replace|replace_if|next_permutation|prev_permutation|push_heap|pop_heap|make_heap|sort_heap|accumulate|gcd|lcm|all_of|any_of|none_of|for_each|to_chars|from_chars|is_same|is_same_v|is_integral|is_integral_v|is_floating_point|is_floating_point_v|is_arithmetic|is_arithmetic_v|is_unsigned|is_unsigned_v|is_signed|is_signed_v|is_enum|is_enum_v|is_pointer|is_pointer_v|is_reference|is_reference_v|is_const|is_const_v|is_base_of|is_base_of_v|is_trivially_copyable|is_trivially_copyable_v|is_trivially_destructible|is_trivially_destructible_v|is_constructible|is_constructible_v|is_convertible|is_convertible_v|remove_cv|remove_cv_t|remove_const|remove_const_t|remove_reference|remove_reference_t|remove_cvref|remove_cvref_t|remove_pointer|remove_pointer_t|decay|decay_t|conditional|conditional_t|underlying_type|underlying_type_t|enable_if|enable_if_t|true_type|false_type"
+    "string|wstring|u8string|string_view|vector|deque|list|forward_list|queue|priority_queue|stack|bitset|span|optional|nullopt|array|function|unique_ptr|shared_ptr|weak_ptr|variant|monostate|any|expected|unordered_map|unordered_set|map|set|source_location|type_index|chrono|complex|pmr|memory_resource|numeric_limits|bit_cast|bit_width|bit_ceil|bit_floor|has_single_bit|countl_zero|countl_one|countr_zero|countr_one|popcount|rotl|rotr|byteswap|endian|malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|puts|putchar|fopen|fclose|fread|fwrite|fflush|remove|rename|cout|cerr|clog|cin|endl|ifstream|ofstream|fstream|stringstream|istringstream|ostringstream|ios|regex|smatch|cmatch|filesystem|format|format_to|ranges|views|hash|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|qsort|bsearch|exit|abort|_Exit|getenv|system|time|clock|size_t|ptrdiff_t|int8_t|int16_t|int32_t|int64_t|uint8_t|uint16_t|uint32_t|uint64_t|intptr_t|uintptr_t|intmax_t|uintmax_t|byte|nullptr_t|transform|abs|floor|floorf|ceil|ceilf|round|roundf|trunc|truncf|lround|llround|nearbyint|rint|fabs|fabsf|fmin|fminf|fmax|fmaxf|fmod|fmodf|remainder|fma|fmaf|fdim|sqrt|sqrtf|cbrt|cbrtf|hypot|hypotf|pow|powf|exp|expf|exp2|exp2f|expm1|expm1f|log|logf|log2|log2f|log10|log10f|log1p|log1pf|sin|sinf|cos|cosf|tan|tanf|asin|asinf|acos|acosf|atan|atanf|atan2|atan2f|sinh|sinhf|cosh|coshf|tanh|tanhf|asinh|asinhf|acosh|acoshf|atanh|atanhf|erf|erff|erfc|erfcf|tgamma|tgammaf|lgamma|lgammaf|isnan|isinf|isfinite|signbit|copysign|copysignf|nextafter|nextafterf|ldexp|ldexpf|frexp|frexpf|modf|modff|nan|nanf|mt19937|mt19937_64|minstd_rand|minstd_rand0|ranlux24|ranlux48|knuth_b|default_random_engine|random_device|seed_seq|shuffle|uniform_int_distribution|uniform_real_distribution|bernoulli_distribution|binomial_distribution|geometric_distribution|negative_binomial_distribution|poisson_distribution|exponential_distribution|gamma_distribution|weibull_distribution|extreme_value_distribution|normal_distribution|lognormal_distribution|chi_squared_distribution|cauchy_distribution|fisher_f_distribution|student_t_distribution|discrete_distribution|piecewise_constant_distribution|piecewise_linear_distribution|atomic|atomic_flag|atomic_ref|memory_order|memory_order_relaxed|memory_order_consume|memory_order_acquire|memory_order_release|memory_order_acq_rel|memory_order_seq_cst|thread|jthread|this_thread|mutex|recursive_mutex|timed_mutex|recursive_timed_mutex|shared_mutex|shared_timed_mutex|lock_guard|unique_lock|shared_lock|scoped_lock|condition_variable|condition_variable_any|once_flag|call_once|future|promise|packaged_task|async|latch|barrier|counting_semaphore|binary_semaphore|signal|raise|move|forward|swap|exchange|pair|make_pair|tuple|make_tuple|tie|forward_as_tuple|tuple_size|tuple_size_v|tuple_element|tuple_element_t|min|max|clamp|sort|stable_sort|nth_element|partial_sort|lower_bound|upper_bound|binary_search|reverse|rotate|fill|fill_n|iota|copy|copy_n|equal|find|find_if|count|count_if|min_element|max_element|minmax|minmax_element|unique|remove|remove_if|replace|replace_if|next_permutation|prev_permutation|push_heap|pop_heap|make_heap|sort_heap|accumulate|gcd|lcm|all_of|any_of|none_of|for_each|to_chars|from_chars|is_same|is_same_v|is_integral|is_integral_v|is_floating_point|is_floating_point_v|is_arithmetic|is_arithmetic_v|is_unsigned|is_unsigned_v|is_signed|is_signed_v|is_enum|is_enum_v|is_pointer|is_pointer_v|is_reference|is_reference_v|is_const|is_const_v|is_base_of|is_base_of_v|is_trivially_copyable|is_trivially_copyable_v|is_trivially_destructible|is_trivially_destructible_v|is_constructible|is_constructible_v|is_convertible|is_convertible_v|remove_cv|remove_cv_t|remove_const|remove_const_t|remove_reference|remove_reference_t|remove_cvref|remove_cvref_t|remove_pointer|remove_pointer_t|decay|decay_t|conditional|conditional_t|underlying_type|underlying_type_t|enable_if|enable_if_t|true_type|false_type"
 )
 set(FORBIDDEN_STD_REGEX_HDR
     "std::(${FORBIDDEN_STD_TYPES_BASE}|runtime_error|logic_error|invalid_argument|out_of_range)([^A-Za-z0-9_]|$)"
@@ -360,6 +437,15 @@ set(FORBIDDEN_MATH_MACRO_REGEX
 set(FORBIDDEN_TILDE_ZERO_REGEX
     "~[ \t]*(keel::)?(u8|u16|u32|u64|usize)[ \t]*[{(][ \t]*0[uUlL]*[ \t]*[})]"
 )
+set(FORBIDDEN_USING_NS_STD_REGEX
+    "(^|[^A-Za-z0-9_])using[ \t]+namespace[ \t]+(::[ \t]*)?std([^A-Za-z0-9_]|$)"
+)
+set(FORBIDDEN_C_STDLIB_CALL_REGEX
+    "(^|[^A-Za-z0-9_.:>])(::[ \t]*)?(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
+)
+set(FORBIDDEN_ARITH_STATIC_CAST_REGEX
+    "(^|[^A-Za-z0-9_])static_cast[ \t]*<[ \t]*(const[ \t]+)?(keel::)?(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64)[ \t]*>"
+)
 
 # Per-file incremental mtime/size cache (enabled when STAMP_FILE is provided and not running standalone headers)
 set(USE_FILE_CACHE FALSE)
@@ -387,7 +473,7 @@ set(CHECKED_COUNT 0)
 set(CACHED_COUNT 0)
 
 # Collect all violations inside a single file with exact 1-based line numbers
-function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
+function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
     set(_FILE_VIOLS "")
 
     # Preserve exact line numbers even if multiline /* ... */ comments exist
@@ -432,12 +518,15 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
             string(REGEX REPLACE "//[^\n]*" " " NO_CMT_INC "${NO_RAW_CONTENT}")
         endif()
 
-        string(REPLACE ";" "__KEEL_SEMI__" _INC_SAFE "${NO_CMT_INC}")
+        string(REPLACE "\\" "__KEEL_BS__" _INC_SAFE "${NO_CMT_INC}")
+        string(REPLACE ";" "__KEEL_SEMI__" _INC_SAFE "${_INC_SAFE}")
         string(REPLACE "\n" ";@" _INC_LINES "@${_INC_SAFE}")
         set(_LNO 0)
         foreach(_RL IN LISTS _INC_LINES)
             math(EXPR _LNO "${_LNO} + 1")
             string(SUBSTRING "${_RL}" 1 -1 _LINE)
+            string(REPLACE "__KEEL_SEMI__" ";" _LINE "${_LINE}")
+            string(REPLACE "__KEEL_BS__" "\\" _LINE "${_LINE}")
             if(_LINE MATCHES "^[ \t]*#[ \t]*include[ \t]*[<\"]([^>\"]+)[>\"]")
                 set(_INC_NAME "${CMAKE_MATCH_1}")
                 if(_INC_NAME IN_LIST KG_FORBID_HEADERS AND NOT _INC_NAME IN_LIST KG_ALLOW_HEADERS)
@@ -455,14 +544,16 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
         set(_ACTIVE_STD_RX "${FORBIDDEN_STD_REGEX_CPP}")
     endif()
 
-    # Split LINE_CLEAN into exact 1-based lines without collapsing empty lines or semicolons
-    string(REPLACE ";" "__KEEL_SEMI__" _SAFE_CLEAN "${LINE_CLEAN}")
+    # Split LINE_CLEAN into exact 1-based lines without collapsing empty lines, semicolons, or `\`-continuations
+    string(REPLACE "\\" "__KEEL_BS__" _SAFE_CLEAN "${LINE_CLEAN}")
+    string(REPLACE ";" "__KEEL_SEMI__" _SAFE_CLEAN "${_SAFE_CLEAN}")
     string(REPLACE "\n" ";@" _CODE_LINES "@${_SAFE_CLEAN}")
     set(_LNO 0)
     foreach(_RL IN LISTS _CODE_LINES)
         math(EXPR _LNO "${_LNO} + 1")
         string(SUBSTRING "${_RL}" 1 -1 _LINE)
         string(REPLACE "__KEEL_SEMI__" ";" _LINE "${_LINE}")
+        string(REPLACE "__KEEL_BS__" "\\" _LINE "${_LINE}")
 
         if(KG_BAN_STL)
             if(_LINE MATCHES "^[ \t]*#[ \t]*include[ \t]*<([^>]+)>")
@@ -480,19 +571,19 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
                             )
                         else()
                             list(APPEND _FILE_VIOLS
-                                "${REL_FILE}:${_LNO}: forbidden '#include <${_INC_NAME}>'. Allowed angle-bracket includes in headers: <cassert>, <cmath>, <cstring>, <exception>, <initializer_list>, <new>, or ALLOWED_ANGLE_PREFIXES."
+                                "${REL_FILE}:${_LNO}: forbidden '#include <${_INC_NAME}>'. Allowed angle-bracket includes in headers: <exception>, <initializer_list>, <new>, or ALLOWED_ANGLE_PREFIXES."
                             )
                         endif()
                     endif()
                 else()
                     if(_INC_NAME IN_LIST FORBIDDEN_CPP_STD_INCLUDES)
-                        if(_INC_NAME STREQUAL "cstdint" OR _INC_NAME STREQUAL "cstddef")
+                        if(_INC_NAME STREQUAL "cstdint" OR _INC_NAME STREQUAL "cstddef" OR _INC_NAME STREQUAL "stdint.h" OR _INC_NAME STREQUAL "stddef.h")
                             list(APPEND _FILE_VIOLS
                                 "${REL_FILE}:${_LNO}: forbidden '#include <${_INC_NAME}>'. Include \"keel/core.h\" and use keel::i8..i64 / keel::u8..u64 / keel::isize / keel::usize."
                             )
                         else()
                             list(APPEND _FILE_VIOLS
-                                "${REL_FILE}:${_LNO}: forbidden STL header '#include <${_INC_NAME}>'. Use keel equivalents (\"keel/array.h\", \"keel/string.h\", \"keel/hash_map.h\", \"keel/math.h\", \"keel/random.h\", \"keel/exception.h\", etc.)."
+                                "${REL_FILE}:${_LNO}: forbidden STL/C stdlib header '#include <${_INC_NAME}>'. Use keel equivalents (\"keel/array.h\", \"keel/string.h\", \"keel/format.h\", \"keel/memory.h\", \"keel/math.h\", \"keel/random.h\", \"keel/exception.h\", etc.)."
                             )
                         endif()
                     endif()
@@ -504,6 +595,20 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
                 string(STRIP "${_MSTD}" _MSTD)
                 list(APPEND _FILE_VIOLS
                     "${REL_FILE}:${_LNO}: forbidden STL symbol '${_MSTD}' (use keel::* instead)."
+                )
+            endif()
+
+            if(_LINE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}")
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: 'using namespace std' is forbidden."
+                )
+            endif()
+
+            if(_LINE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
+                string(REGEX MATCH "${FORBIDDEN_C_STDLIB_CALL_REGEX}" _MCSTD "${_LINE}")
+                string(STRIP "${_MCSTD}" _MCSTD)
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: forbidden raw C stdlib call '${_MCSTD}'. Use keel::* equivalents (keel::Allocator, keel::mem_copy/mem_set, keel::print/format, KEEL_ASSERT; annotate OS C-ABI lines with '// keel-lint: ignore')."
                 )
             endif()
         endif()
@@ -553,6 +658,16 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
                 )
             endif()
         endif()
+
+        if(CHECK_ARITH_CAST)
+            if(_LINE MATCHES "${FORBIDDEN_ARITH_STATIC_CAST_REGEX}")
+                string(REGEX MATCH "${FORBIDDEN_ARITH_STATIC_CAST_REGEX}" _MCAST "${_LINE}")
+                string(STRIP "${_MCAST}" _MCAST)
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: forbidden arithmetic cast '${_MCAST}'. Use keel::as<T>, keel::narrow<T>, keel::saturate<T>, or keel::to_underlying (annotate C/OS ABI lines with '// keel-lint: ignore')."
+                )
+            endif()
+        endif()
     endforeach()
 
     set(${OUT_VIOLATIONS} "${_FILE_VIOLS}" PARENT_SCOPE)
@@ -582,6 +697,11 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     set(CHECK_RAW_FLOATS FALSE)
     if(_BAN_RAW_FLOATS_MODE STREQUAL "ALL" OR (_BAN_RAW_FLOATS_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
         set(CHECK_RAW_FLOATS TRUE)
+    endif()
+
+    set(CHECK_ARITH_CAST FALSE)
+    if(_BAN_ARITH_CAST_MODE STREQUAL "ALL" OR (_BAN_ARITH_CAST_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
+        set(CHECK_ARITH_CAST TRUE)
     endif()
 
     # Check per-file incremental mtime/size cache
@@ -662,7 +782,9 @@ foreach(FILE_PATH IN LISTS KG_FILES)
         else()
             set(ACTIVE_STD_REGEX "${FORBIDDEN_STD_REGEX_CPP}")
         endif()
-        if(CLEAN_CODE MATCHES "${ACTIVE_STD_REGEX}")
+        if(CLEAN_CODE MATCHES "${ACTIVE_STD_REGEX}"
+            OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}"
+            OR CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
         endif()
     endif()
@@ -691,8 +813,14 @@ foreach(FILE_PATH IN LISTS KG_FILES)
         endif()
     endif()
 
+    if(NOT FILE_HAS_VIOLATION AND CHECK_ARITH_CAST)
+        if(CLEAN_CODE MATCHES "${FORBIDDEN_ARITH_STATIC_CAST_REGEX}")
+            set(FILE_HAS_VIOLATION TRUE)
+        endif()
+    endif()
+
     if(FILE_HAS_VIOLATION)
-        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
         if(FILE_VIOLS)
             list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
         else()
@@ -792,7 +920,7 @@ if(RUN_STANDALONE_HEADERS AND KG_HEADERS_DIRS AND DEFINED KG_COMPILER_PATH AND E
     # Baseline includes allowed transitively (keel/core.h uses <cstddef> and <cstdint> internally)
     set(BASELINE_SRC "${SCRATCH_DIR}/baseline.cpp")
     set(BASELINE_CODE
-        "#include <cassert>\n#include <cmath>\n#include <cstddef>\n#include <cstdint>\n#include <cstring>\n#include <exception>\n#include <initializer_list>\n#include <new>\n"
+        "#include <cstddef>\n#include <cstdint>\n#include <exception>\n#include <initializer_list>\n#include <new>\n"
     )
     if(KG_ALLOW_STDEXCEPT_IN_HEADERS)
         string(APPEND BASELINE_CODE "#include <stdexcept>\n")

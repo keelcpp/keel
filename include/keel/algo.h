@@ -1011,9 +1011,9 @@ namespace detail {
 
 template <typename T> [[nodiscard]] constexpr u64 abs_to_u64(T v) noexcept {
     if constexpr (IsSigned<T>) {
-        return v < 0 ? (u64{0} - static_cast<u64>(v)) : static_cast<u64>(v);
+        return v < 0 ? (u64{0} - as<u64>(v)) : as<u64>(v);
     } else {
-        return static_cast<u64>(v);
+        return as<u64>(v);
     }
 }
 

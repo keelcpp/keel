@@ -516,4 +516,78 @@ if(RES_BA EQUAL 0
     message(FATAL_ERROR "Case 10 (keel algo/util/tuple/traits rules) failed:\n${COMBINED_BA}")
 endif()
 
+# ---------------------------------------------------------------------------
+# Case 11: Strict C stdlib headers/calls, using namespace std, arithmetic static_cast,
+#          and no <cassert>/<cstring> in headers
+# ---------------------------------------------------------------------------
+file(WRITE "${WORK_DIR}/include/myproj/bad_hdr_c.hpp"
+"#pragma once
+#include <cassert>
+#include <cstring>
+")
+file(WRITE "${WORK_DIR}/src/bad_strict_c_and_cast.cpp"
+"#include <cstdlib>
+#include <cstdio>
+#include <stdlib.h>
+#include <ranges>
+#include <keel/core.h>
+using namespace std;
+struct FakeAlloc { void (*free)(void*) = nullptr; };
+void strict_fn(FakeAlloc* a, void* p, keel::f64 x) {
+    void* q = malloc(16);
+    ::free(q);
+    printf(\"hi\");
+    a->free(p);
+    FakeAlloc fa;
+    fa.free(p);
+    keel::i32 bad_cast = static_cast<keel::i32>(x);
+    keel::i32 ok_cast = keel::as<keel::i32>(x);
+    void* ok_ptr = static_cast<void*>(p);
+    bool ok_bool = static_cast<bool>(p);
+    (void)bad_cast; (void)ok_cast; (void)ok_ptr; (void)ok_bool;
+}
+")
+file(WRITE "${WORK_DIR}/cfg_bad_strict_c.cmake"
+"set(KG_TARGET \"test_bad_strict_c\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/include/myproj/bad_hdr_c.hpp\"
+    \"${WORK_DIR}/src/bad_strict_c_and_cast.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_bad_strict_c.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_BC2 ERROR_VARIABLE ERR_BC2 RESULT_VARIABLE RES_BC2
+)
+set(COMBINED_BC2 "${OUT_BC2}\n${ERR_BC2}")
+if(RES_BC2 EQUAL 0
+    OR NOT COMBINED_BC2 MATCHES "include/myproj/bad_hdr_c.hpp:2:"
+    OR NOT COMBINED_BC2 MATCHES "include/myproj/bad_hdr_c.hpp:3:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:1:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:2:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:3:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:4:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:6:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:7:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:9:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:10:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:11:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:12:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:14:"
+    OR NOT COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:15:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:16:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:17:"
+    OR COMBINED_BC2 MATCHES "src/bad_strict_c_and_cast.cpp:18:")
+    message(FATAL_ERROR "Case 11 (strict C stdlib / static_cast / header rules) failed:\n${COMBINED_BC2}")
+endif()
+
 message(STATUS "All KeelGuidelines self-tests passed.")

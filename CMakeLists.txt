@@ -5,6 +5,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/KeelGuidelines.cmake")
 
 option(KEEL_UNITY_BUILD "Compile keel as a single unity translation unit (src/keel_unity.cpp)" OFF)
 option(KEEL_NO_EXCEPTIONS_RTTI "Compile keel without C++ exceptions and RTTI" OFF)
+option(KEEL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_BUILD_TESTS "Build keel unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_BUILD_BENCHMARKS "Build keel benchmarks against std" ${PROJECT_IS_TOP_LEVEL})
 
@@ -60,7 +61,6 @@ target_include_directories(keel PUBLIC
 )
 
 if(MSVC)
-    target_compile_options(keel PRIVATE /W4 /utf-8)
     if(KEEL_NO_EXCEPTIONS_RTTI)
         string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
         string(REGEX REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -68,11 +68,50 @@ if(MSVC)
         target_compile_definitions(keel PUBLIC _HAS_EXCEPTIONS=0)
     endif()
 else()
-    target_compile_options(keel PRIVATE -Wall -Wextra -Wpedantic)
     if(KEEL_NO_EXCEPTIONS_RTTI)
         target_compile_options(keel PUBLIC -fno-exceptions -fno-rtti)
     endif()
 endif()
+
+# Enforce strict keel guidelines on all public headers (except core.h/interop_std.h) and pure C++ sources
+keel_enforce_guidelines(keel
+    SCOPE ALL
+    BAN_STL ON
+    BAN_RAW_INTS ALL
+    BAN_RAW_FLOATS ALL
+    BAN_ARITHMETIC_STATIC_CAST ALL
+    ALLOW_STDEXCEPT OFF
+    HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    EXCLUDE_FILES
+        "/include/keel/core\\.h$"
+        "/include/keel/interop_std\\.h$"
+        "/src/(atomic|core|dynlib|env|fs|fs_watch|io|math|memory|mmap|os_random|os_signal|process|sync|sysinfo|thread|thread_pool|time)\\.cpp$"
+    STANDALONE_HEADERS OFF
+    WARNINGS ON
+    WARNINGS_AS_ERRORS ${KEEL_WARNINGS_AS_ERRORS}
+)
+
+# Guard the OS/CRT platform wrapper layer in src/ against accidental C++ STL header leaks
+add_library(keel_os_stl_guard INTERFACE)
+keel_enforce_guidelines(keel_os_stl_guard
+    SCOPE ALL
+    BAN_STL OFF
+    BAN_RAW_INTS OFF
+    BAN_RAW_FLOATS OFF
+    BAN_ARITHMETIC_STATIC_CAST OFF
+    SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    FORBID_HEADERS
+        algorithm any array atomic barrier bit bitset charconv chrono compare complex concepts
+        condition_variable coroutine deque execution expected filesystem flat_map flat_set format
+        forward_list fstream functional future generator iomanip ios iosfwd iostream istream
+        iterator latch limits list locale map mdspan memory memory_resource mutex numbers numeric
+        optional ostream print queue random ranges ratio regex scoped_allocator semaphore set
+        shared_mutex source_location span spanstream sstream stack stdexcept stop_token streambuf
+        string string_view strstream syncstream system_error thread tuple type_traits typeindex
+        typeinfo unordered_map unordered_set utility valarray variant vector
+    WARNINGS OFF
+)
+add_dependencies(keel keel_os_stl_guard_keel_guidelines)
 
 # Install & package support (`find_package(keel)`)
 include(CMakePackageConfigHelpers)
@@ -110,11 +149,16 @@ if(KEEL_BUILD_TESTS)
 
     add_executable(test_keel tests/test_keel.cpp)
     target_link_libraries(test_keel PRIVATE keel::keel)
-    if(MSVC)
-        target_compile_options(test_keel PRIVATE /W4 /utf-8)
-    else()
-        target_compile_options(test_keel PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+    keel_enforce_guidelines(test_keel
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_WARNINGS_AS_ERRORS}
+    )
 
     add_test(NAME test_keel COMMAND test_keel)
 
@@ -146,9 +190,14 @@ endif()
 if(KEEL_BUILD_BENCHMARKS)
     add_executable(bench_keel benchmarks/bench_keel.cpp)
     target_link_libraries(bench_keel PRIVATE keel::keel)
-    if(MSVC)
-        target_compile_options(bench_keel PRIVATE /W4 /utf-8)
-    else()
-        target_compile_options(bench_keel PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+    keel_enforce_guidelines(bench_keel
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_WARNINGS_AS_ERRORS}
+    )
 endif()

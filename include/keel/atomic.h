@@ -39,7 +39,7 @@ template <typename T>
 template <typename T>
 [[nodiscard]] inline T atomic_from_bits(typename AtomicStorageType<sizeof(T)>::Type bits) noexcept {
     if constexpr (IsPointer<T>) {
-        return reinterpret_cast<T>(static_cast<usize>(bits));
+        return reinterpret_cast<T>(as<usize>(bits));
     } else if constexpr (IsEnum<T>) {
         return static_cast<T>(static_cast<UnderlyingType<T>>(bits));
     } else if constexpr (IsSame<T, bool>) {
@@ -260,7 +260,7 @@ public:
         requires(IsPointer<T> && !IsSame<RemovePointer<T>, void>)
     {
         const StorageU byte_delta =
-            static_cast<StorageU>(delta * static_cast<isize>(sizeof(RemovePointer<T>)));
+            static_cast<StorageU>(delta * as<isize>(sizeof(RemovePointer<T>)));
         return detail::atomic_from_bits<T>(detail::atomic_raw_fetch_add(&m_bits, byte_delta, order));
     }
 
@@ -268,7 +268,7 @@ public:
         requires(IsPointer<T> && !IsSame<RemovePointer<T>, void>)
     {
         const StorageU byte_delta =
-            static_cast<StorageU>(delta * static_cast<isize>(sizeof(RemovePointer<T>)));
+            static_cast<StorageU>(delta * as<isize>(sizeof(RemovePointer<T>)));
         return detail::atomic_from_bits<T>(detail::atomic_raw_fetch_sub(&m_bits, byte_delta, order));
     }
 
