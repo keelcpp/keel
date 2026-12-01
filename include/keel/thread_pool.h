@@ -1,13 +1,60 @@
 #pragma once
 
+#include "keel/atomic.h"
 #include "keel/core.h"
 #include "keel/function_ref.h"
 #include "keel/memory.h"
+#include "keel/thread.h"
 
 namespace keel {
 
 // Logical CPU hardware thread count (>= 1).
 [[nodiscard]] u32 hardware_concurrency() noexcept;
+
+// Fast user-space sense-reversing barrier for multi-phase SPMD parallel regions (`parallel_team`).
+// Cache-line sized and aligned to prevent false sharing with neighboring stack/heap state.
+class alignas(kCacheLineSize) TeamBarrier {
+public:
+    explicit TeamBarrier(u32 count) noexcept : m_count(count), m_rem(count) { (void)m_pad; }
+
+    TeamBarrier(const TeamBarrier&) = delete;
+    TeamBarrier& operator=(const TeamBarrier&) = delete;
+
+    [[nodiscard]] u32 num_threads() const noexcept { return m_count; }
+
+    void wait(u32& local_sense) noexcept {
+        if (m_count <= 1u) return;
+        const u32 next_sense = local_sense ^ 1u;
+        local_sense = next_sense;
+        if (m_rem.fetch_sub(1u, MemoryOrder::AcqRel) == 1u) {
+            m_rem.store(m_count, MemoryOrder::Relaxed);
+            m_sense.store(next_sense, MemoryOrder::Release);
+        } else {
+            u32 spin = 0u;
+            while (m_sense.load(MemoryOrder::Acquire) != next_sense) {
+                cpu_pause();
+                if (++spin > 8192u) {
+                    thread_yield();
+                    spin = 0u;
+                }
+            }
+        }
+    }
+
+private:
+    u32 m_count = 1u;
+    Atomic<u32> m_rem{1u};
+    Atomic<u32> m_sense{0u};
+    [[maybe_unused]] u8 m_pad[kCacheLineSize - 3 * sizeof(u32)]{};
+};
+
+// Returns true when the calling thread is executing inside `ThreadPool::run`, `parallel_for`, or `parallel_team`.
+[[nodiscard]] bool in_parallel_region() noexcept;
+
+// Executes a collaborative SPMD team job across up to `num_threads` threads (`tid` in `0 .. actual_threads - 1`).
+// - `num_threads == 0` selects `sys_physical_cpu_count()`.
+// - Nested calls or concurrent team contention safely fall back to inline 1-thread execution (`fn(0, 1, barrier)`).
+void parallel_team(u32 num_threads, FunctionRef<void(u32 tid, u32 num_threads, TeamBarrier& barrier)> fn) noexcept;
 
 // Persistent zero-allocation worker pool for data-parallel loops.
 // The calling thread executes chunk 0 directly while N-1 background workers execute chunks 1..N-1,
@@ -36,6 +83,11 @@ public:
 
 private:
     struct Impl;
+    struct ExitHook;
+    friend struct ExitHook;
+
+    void shutdown_for_process_exit() noexcept;
+
     Impl* m_impl = nullptr;
     Allocator* m_alloc = nullptr;
     u32 m_num_workers = 1;

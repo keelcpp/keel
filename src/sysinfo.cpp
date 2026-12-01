@@ -1,6 +1,7 @@
 #include "keel/sysinfo.h"
 #include "keel/arena.h"
 #include "keel/env.h"
+#include "keel/format.h"
 #include "keel/fs.h"
 #include "keel/number.h"
 #include "keel/small_array.h"
@@ -10,18 +11,935 @@
 #include <emscripten/emscripten.h>
 #elif defined(_WIN32)
 #include "win32_compat.h"
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 #else
 #include <sys/utsname.h>
 #include <unistd.h>
-#if defined(__APPLE__)
+#if defined(__linux__)
+#include <sched.h>
+#include <sys/auxv.h>
+#include <sys/prctl.h>
+#elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#if defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/cpuset.h>
 #endif
+#endif
+#endif
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#define KEEL_SYSINFO_X86 1
 #endif
 
 namespace keel {
 
+namespace detail::sysinfo_impl {
+
+[[nodiscard]] inline StringRef trim_ws(StringRef s) noexcept {
+    usize b = 0;
+    usize e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n' || s[b] == '\0')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n' || s[e - 1] == '\0')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+#if defined(KEEL_SYSINFO_X86)
+
+inline void x86_cpuid(u32 leaf, u32 subleaf, u32 regs[4]) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int r[4]{};
+    __cpuidex(r, static_cast<int>(leaf), static_cast<int>(subleaf));
+    regs[0] = static_cast<u32>(r[0]);
+    regs[1] = static_cast<u32>(r[1]);
+    regs[2] = static_cast<u32>(r[2]);
+    regs[3] = static_cast<u32>(r[3]);
+#elif defined(__i386__) && defined(__PIC__)
+    __asm__ __volatile__("xchgl %%ebx, %1\n\tcpuid\n\txchgl %%ebx, %1"
+                         : "=a"(regs[0]), "=&r"(regs[1]), "=c"(regs[2]), "=d"(regs[3])
+                         : "a"(leaf), "c"(subleaf));
+#else
+    __asm__ __volatile__("cpuid"
+                         : "=a"(regs[0]), "=b"(regs[1]), "=c"(regs[2]), "=d"(regs[3])
+                         : "a"(leaf), "c"(subleaf));
+#endif
+}
+
+[[nodiscard]] inline u64 x86_xgetbv0() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return static_cast<u64>(_xgetbv(0));
+#else
+    u32 eax = 0;
+    u32 edx = 0;
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xd0" : "=a"(eax), "=d"(edx) : "c"(0));
+    return (static_cast<u64>(edx) << 32) | static_cast<u64>(eax);
+#endif
+}
+
+[[nodiscard]] inline bool x86_is_hybrid_cpu() noexcept {
+    u32 r0[4]{};
+    x86_cpuid(0u, 0u, r0);
+    if (r0[0] < 7u) return false;
+    u32 r7[4]{};
+    x86_cpuid(7u, 0u, r7);
+    return ((r7[3] >> 15) & 1u) != 0u;
+}
+
+inline void x86_fill_caches_from_leaf(u32 cache_leaf, CpuTopology& topo, bool need_l1, bool need_l2,
+                                      bool need_l3) noexcept {
+    for (u32 sub = 0u; sub < 16u; ++sub) {
+        u32 r[4]{};
+        x86_cpuid(cache_leaf, sub, r);
+        const u32 ctype = r[0] & 0x1Fu;
+        if (ctype == 0u) break;
+        const u32 level = (r[0] >> 5) & 0x7u;
+        const usize line = static_cast<usize>((r[1] & 0xFFFu) + 1u);
+        const usize parts = static_cast<usize>(((r[1] >> 12) & 0x3FFu) + 1u);
+        const usize ways = static_cast<usize>(((r[1] >> 22) & 0x3FFu) + 1u);
+        const usize sets = static_cast<usize>(r[2]) + 1u;
+        const usize bytes = ways * parts * line * sets;
+        if (level == 1u && (ctype == 1u || ctype == 3u)) {
+            if (line >= 16u && line <= 256u) topo.cache_line_bytes = line;
+            if (need_l1 && bytes > 0u) topo.l1d_bytes = bytes;
+        } else if (level == 2u && (ctype == 1u || ctype == 3u)) {
+            if (need_l2 && bytes > 0u) topo.l2_bytes = bytes;
+        } else if (level == 3u && (ctype == 1u || ctype == 3u)) {
+            if (need_l3 && bytes > topo.l3_bytes) topo.l3_bytes = bytes;
+        }
+    }
+}
+
+inline void x86_fill_caches_fallback(CpuTopology& topo, bool has_l1, bool has_l2, bool has_l3) noexcept {
+    if (has_l1 && has_l2 && has_l3) return;
+    u32 r0[4]{};
+    x86_cpuid(0u, 0u, r0);
+    if (r0[0] >= 4u) {
+        u32 probe[4]{};
+        x86_cpuid(4u, 0u, probe);
+        if ((probe[0] & 0x1Fu) != 0u) {
+            x86_fill_caches_from_leaf(4u, topo, !has_l1, !has_l2, !has_l3);
+            return;
+        }
+    }
+    u32 ext0[4]{};
+    x86_cpuid(0x80000000u, 0u, ext0);
+    if (ext0[0] >= 0x8000001Du) {
+        x86_fill_caches_from_leaf(0x8000001Du, topo, !has_l1, !has_l2, !has_l3);
+    }
+}
+
+inline void x86_detect_features(CpuFeatures& f) noexcept {
+    u32 r0[4]{};
+    x86_cpuid(0u, 0u, r0);
+    const u32 max_basic = r0[0];
+    if (max_basic >= 1u) {
+        u32 r1[4]{};
+        x86_cpuid(1u, 0u, r1);
+        const u32 ecx = r1[2];
+        const u32 edx = r1[3];
+
+        f.sse2 = ((edx >> 26) & 1u) != 0u;
+        f.sse3 = (ecx & 1u) != 0u;
+        f.ssse3 = ((ecx >> 9) & 1u) != 0u;
+        f.sse4_1 = ((ecx >> 19) & 1u) != 0u;
+        f.sse4_2 = ((ecx >> 20) & 1u) != 0u;
+        f.popcnt = ((ecx >> 23) & 1u) != 0u;
+
+        const bool osxsave = ((ecx >> 27) & 1u) != 0u;
+        const u64 xcr0 = osxsave ? x86_xgetbv0() : 0ULL;
+        const bool os_avx = (xcr0 & 0x6ULL) == 0x6ULL;
+        const bool os_avx512 = os_avx && ((xcr0 & 0xE0ULL) == 0xE0ULL);
+
+        if (os_avx) {
+            f.avx = ((ecx >> 28) & 1u) != 0u;
+            f.fma = ((ecx >> 12) & 1u) != 0u;
+            f.f16c = ((ecx >> 29) & 1u) != 0u;
+        }
+
+        if (max_basic >= 7u) {
+            u32 r7[4]{};
+            x86_cpuid(7u, 0u, r7);
+            const u32 ebx7 = r7[1];
+            const u32 ecx7 = r7[2];
+            f.bmi1 = ((ebx7 >> 3) & 1u) != 0u;
+            f.bmi2 = ((ebx7 >> 8) & 1u) != 0u;
+            if (os_avx && f.avx) {
+                f.avx2 = ((ebx7 >> 5) & 1u) != 0u;
+            }
+            if (os_avx512) {
+                f.avx512f = ((ebx7 >> 16) & 1u) != 0u;
+                if (f.avx512f) {
+                    f.avx512dq = ((ebx7 >> 17) & 1u) != 0u;
+                    f.avx512bw = ((ebx7 >> 30) & 1u) != 0u;
+                    f.avx512vl = ((ebx7 >> 31) & 1u) != 0u;
+                    f.avx512vnni = ((ecx7 >> 11) & 1u) != 0u;
+                }
+            }
+        }
+    }
+
+    u32 ext0[4]{};
+    x86_cpuid(0x80000000u, 0u, ext0);
+    if (ext0[0] >= 0x80000001u) {
+        u32 ext1[4]{};
+        x86_cpuid(0x80000001u, 0u, ext1);
+        f.lzcnt = ((ext1[2] >> 5) & 1u) != 0u;
+    }
+
+    if (f.avx512f) {
+        f.max_simd_bytes = 64u;
+    } else if (f.avx) {
+        f.max_simd_bytes = 32u;
+    } else {
+        f.max_simd_bytes = 16u;
+    }
+}
+
+[[nodiscard]] inline usize x86_read_brand(char out[64]) noexcept {
+    u32 ext0[4]{};
+    x86_cpuid(0x80000000u, 0u, ext0);
+    if (ext0[0] < 0x80000004u) return 0u;
+    char raw[49]{};
+    for (u32 i = 0u; i < 3u; ++i) {
+        u32 r[4]{};
+        x86_cpuid(0x80000002u + i, 0u, r);
+        mem_copy(raw + i * 16u, r, 16u);
+    }
+    raw[48] = '\0';
+    const StringRef trimmed = trim_ws(StringRef(raw, 48u));
+    if (trimmed.empty()) return 0u;
+    usize len = trimmed.size();
+    if (len > 63u) len = 63u;
+    mem_copy(out, trimmed.data(), len);
+    out[len] = '\0';
+    return len;
+}
+
+#endif // KEEL_SYSINFO_X86
+
+#if defined(__linux__)
+
+[[nodiscard]] inline u32 count_cpulist_entries(StringRef s) noexcept {
+    s = trim_ws(s);
+    if (s.empty()) return 0u;
+    u32 count = 0u;
+    usize pos = 0;
+    const usize len = s.size();
+    while (pos < len) {
+        usize comma = s.find(',', pos);
+        if (comma == kInvalidIndex) comma = len;
+        const StringRef tok = trim_ws(s.substr(pos, comma - pos));
+        pos = (comma < len) ? (comma + 1u) : len;
+        if (tok.empty()) continue;
+
+        const usize dash = tok.find('-');
+        if (dash == kInvalidIndex) {
+            if (parse_u64(tok).is_ok()) ++count;
+        } else {
+            auto pa = parse_u64(trim_ws(tok.substr(0, dash)));
+            auto pb = parse_u64(trim_ws(tok.substr(dash + 1u)));
+            if (pa.is_ok() && pb.is_ok() && *pb >= *pa) {
+                count += static_cast<u32>(*pb - *pa + 1ULL);
+            }
+        }
+    }
+    return count;
+}
+
+[[nodiscard]] inline usize parse_cache_size_str(StringRef s) noexcept {
+    s = trim_ws(s);
+    if (s.empty()) return 0u;
+    usize mult = 1u;
+    const char last = s[s.size() - 1u];
+    if (last == 'K' || last == 'k') {
+        mult = 1024u;
+        s = s.substr(0, s.size() - 1u);
+    } else if (last == 'M' || last == 'm') {
+        mult = 1024u * 1024u;
+        s = s.substr(0, s.size() - 1u);
+    } else if (last == 'G' || last == 'g') {
+        mult = 1024u * 1024u * 1024u;
+        s = s.substr(0, s.size() - 1u);
+    }
+    auto val = parse_u64(trim_ws(s));
+    if (!val.is_ok()) return 0u;
+    return static_cast<usize>(*val) * mult;
+}
+
+[[nodiscard]] inline u32 linux_affinity_cores(u32 fallback) noexcept {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (::sched_getaffinity(0, sizeof(mask), &mask) == 0) {
+        u32 cnt = 0u;
+        for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+            if (CPU_ISSET(cpu, &mask)) ++cnt;
+        }
+        if (cnt > 0u) return cnt;
+    }
+    return fallback;
+}
+
+[[nodiscard]] inline u32 linux_cgroup_quota_cores(Allocator* scratch_alloc) noexcept {
+    // cgroup v2: "/sys/fs/cgroup/cpu.max" -> "<quota> <period>" (or "max <period>")
+    if (auto v2 = fs_read_text("/sys/fs/cgroup/cpu.max", scratch_alloc); v2.is_ok()) {
+        const StringRef s = trim_ws(v2->as_ref());
+        const usize sp = s.find(' ');
+        if (sp != kInvalidIndex) {
+            const StringRef q_str = trim_ws(s.substr(0, sp));
+            const StringRef p_str = trim_ws(s.substr(sp + 1u));
+            if (q_str != "max") {
+                auto q = parse_u64(q_str);
+                auto p = parse_u64(p_str);
+                if (q.is_ok() && p.is_ok() && *q > 0ULL && *p > 0ULL) {
+                    const u64 ceil_cores = (*q + *p - 1ULL) / *p;
+                    return (ceil_cores > 0ULL) ? static_cast<u32>(ceil_cores) : 1u;
+                }
+            }
+        }
+    }
+    // cgroup v1: cpu.cfs_quota_us / cpu.cfs_period_us
+    auto q1_txt = fs_read_text("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", scratch_alloc);
+    auto p1_txt = fs_read_text("/sys/fs/cgroup/cpu/cpu.cfs_period_us", scratch_alloc);
+    if (q1_txt.is_ok() && p1_txt.is_ok()) {
+        auto q1 = parse_i64(trim_ws(q1_txt->as_ref()));
+        auto p1 = parse_u64(trim_ws(p1_txt->as_ref()));
+        if (q1.is_ok() && p1.is_ok() && *q1 > 0 && *p1 > 0ULL) {
+            const u64 qu = static_cast<u64>(*q1);
+            const u64 ceil_cores = (qu + *p1 - 1ULL) / *p1;
+            return (ceil_cores > 0ULL) ? static_cast<u32>(ceil_cores) : 1u;
+        }
+    }
+    return 0u;
+}
+
+inline void linux_populate_topology(CpuTopology& topo) noexcept {
+    ArenaTemp scratch = get_scratch();
+    Allocator* sa = scratch.allocator();
+
+    u32 avail = linux_affinity_cores(topo.logical_cores);
+    const u32 cg_cores = linux_cgroup_quota_cores(sa);
+    if (cg_cores > 0u && cg_cores < avail) avail = cg_cores;
+    if (avail > topo.logical_cores) avail = topo.logical_cores;
+    topo.available_cores = (avail > 0u) ? avail : 1u;
+
+    if (auto node_txt = fs_read_text("/sys/devices/system/node/online", sa); node_txt.is_ok()) {
+        const u32 nodes = count_cpulist_entries(node_txt->as_ref());
+        if (nodes > 0u) topo.numa_nodes = nodes;
+    }
+
+    bool has_l1 = false;
+    bool has_l2 = false;
+    bool has_l3 = false;
+    for (u32 idx = 0u; idx < 6u; ++idx) {
+        FixedString<96> base = format_fixed<96>("/sys/devices/system/cpu/cpu0/cache/index{}", idx);
+        FixedString<128> lvl_p = format_fixed<128>("{}/level", base.as_ref());
+        auto lvl_txt = fs_read_text(lvl_p.as_ref(), sa);
+        if (!lvl_txt.is_ok()) break;
+        auto lvl = parse_u64(trim_ws(lvl_txt->as_ref()));
+        if (!lvl.is_ok()) continue;
+
+        FixedString<128> type_p = format_fixed<128>("{}/type", base.as_ref());
+        StringRef ctype = "Unified";
+        String type_str(sa);
+        if (auto t_res = fs_read_text(type_p.as_ref(), sa); t_res.is_ok()) {
+            type_str = move(*t_res);
+            ctype = trim_ws(type_str.as_ref());
+        }
+        if (ctype == "Instruction") continue;
+
+        FixedString<128> sz_p = format_fixed<128>("{}/size", base.as_ref());
+        usize cbytes = 0u;
+        if (auto s_res = fs_read_text(sz_p.as_ref(), sa); s_res.is_ok()) {
+            cbytes = parse_cache_size_str(s_res->as_ref());
+        }
+
+        if (*lvl == 1ULL) {
+            FixedString<128> line_p = format_fixed<128>("{}/coherency_line_size", base.as_ref());
+            if (auto l_res = fs_read_text(line_p.as_ref(), sa); l_res.is_ok()) {
+                if (auto lv = parse_u64(trim_ws(l_res->as_ref())); lv.is_ok() && *lv >= 16ULL && *lv <= 256ULL) {
+                    topo.cache_line_bytes = as<usize>(*lv);
+                }
+            }
+            if (cbytes > 0u) {
+                topo.l1d_bytes = cbytes;
+                has_l1 = true;
+            }
+        } else if (*lvl == 2ULL && cbytes > 0u) {
+            topo.l2_bytes = cbytes;
+            has_l2 = true;
+        } else if (*lvl == 3ULL && cbytes > topo.l3_bytes) {
+            topo.l3_bytes = cbytes;
+            has_l3 = true;
+        }
+    }
+
+    struct CoreEntry {
+        u64 pkg_core_key = 0ULL;
+        u64 capacity = 0ULL;
+    };
+    SmallArray<CoreEntry, 256> cores(sa);
+    SmallArray<u32, 16> pkgs(sa);
+
+    auto record_pkg = [&](u32 pkg) noexcept {
+        for (usize i = 0; i < pkgs.size(); ++i) {
+            if (pkgs[i] == pkg) return;
+        }
+        pkgs.push_back(pkg);
+    };
+
+    const u32 scan_limit = (topo.logical_cores <= 2048u) ? topo.logical_cores : 2048u;
+    for (u32 c = 0u; c < scan_limit; ++c) {
+        FixedString<96> core_p = format_fixed<96>("/sys/devices/system/cpu/cpu{}/topology/core_id", c);
+        auto core_txt = fs_read_text(core_p.as_ref(), sa);
+        if (!core_txt.is_ok()) continue;
+        auto core_id = parse_u64(trim_ws(core_txt->as_ref()));
+        if (!core_id.is_ok()) continue;
+
+        u32 pkg_id = 0u;
+        FixedString<96> pkg_p = format_fixed<96>("/sys/devices/system/cpu/cpu{}/topology/physical_package_id", c);
+        if (auto pkg_txt = fs_read_text(pkg_p.as_ref(), sa); pkg_txt.is_ok()) {
+            if (auto pv = parse_u64(trim_ws(pkg_txt->as_ref())); pv.is_ok()) {
+                pkg_id = as<u32>(*pv);
+            }
+        }
+        record_pkg(pkg_id);
+
+        u64 cap = 0ULL;
+        FixedString<96> cap_p = format_fixed<96>("/sys/devices/system/cpu/cpu{}/cpu_capacity", c);
+        if (auto cap_txt = fs_read_text(cap_p.as_ref(), sa); cap_txt.is_ok()) {
+            if (auto cv = parse_u64(trim_ws(cap_txt->as_ref())); cv.is_ok()) cap = *cv;
+        }
+        if (cap == 0ULL) {
+            FixedString<96> cppc_p = format_fixed<96>("/sys/devices/system/cpu/cpu{}/acpi_cppc/highest_perf", c);
+            if (auto cppc_txt = fs_read_text(cppc_p.as_ref(), sa); cppc_txt.is_ok()) {
+                if (auto cv = parse_u64(trim_ws(cppc_txt->as_ref())); cv.is_ok()) cap = *cv;
+            }
+        }
+
+        const u64 key = (static_cast<u64>(pkg_id) << 32) | static_cast<u64>(static_cast<u32>(*core_id));
+        bool found = false;
+        for (usize i = 0; i < cores.size(); ++i) {
+            if (cores[i].pkg_core_key == key) {
+                if (cap > cores[i].capacity) cores[i].capacity = cap;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            cores.push_back(CoreEntry{key, cap});
+        }
+    }
+
+    if (cores.empty()) {
+        if (auto txt_res = fs_read_text("/proc/cpuinfo", sa); txt_res.is_ok()) {
+            const StringRef txt = txt_res->as_ref();
+            u32 cur_pkg = 0u;
+            u32 cur_core = 0u;
+            bool has_core = false;
+            auto commit = [&]() noexcept {
+                if (!has_core) return;
+                record_pkg(cur_pkg);
+                const u64 key = (static_cast<u64>(cur_pkg) << 32) | static_cast<u64>(cur_core);
+                for (usize i = 0; i < cores.size(); ++i) {
+                    if (cores[i].pkg_core_key == key) {
+                        cur_pkg = 0u;
+                        cur_core = 0u;
+                        has_core = false;
+                        return;
+                    }
+                }
+                cores.push_back(CoreEntry{key, 0ULL});
+                cur_pkg = 0u;
+                cur_core = 0u;
+                has_core = false;
+            };
+
+            usize pos = 0;
+            while (pos < txt.size()) {
+                usize nl = txt.find('\n', pos);
+                if (nl == kInvalidIndex) nl = txt.size();
+                const StringRef line = txt.substr(pos, nl - pos);
+                pos = (nl < txt.size()) ? (nl + 1u) : txt.size();
+                const usize colon = line.find(':');
+                if (colon == kInvalidIndex) continue;
+                const StringRef k = trim_ws(line.substr(0, colon));
+                const StringRef v = trim_ws(line.substr(colon + 1u));
+                if (k == "processor") {
+                    commit();
+                } else if (k == "physical id") {
+                    if (auto p = parse_u64(v); p.is_ok()) cur_pkg = static_cast<u32>(*p);
+                } else if (k == "core id") {
+                    if (auto p = parse_u64(v); p.is_ok()) {
+                        cur_core = static_cast<u32>(*p);
+                        has_core = true;
+                    }
+                }
+            }
+            commit();
+        }
+    }
+
+    if (!pkgs.empty()) {
+        topo.packages = static_cast<u32>(pkgs.size());
+    }
+    if (!cores.empty()) {
+        const u32 uc = static_cast<u32>(cores.size());
+        topo.physical_cores = (uc <= topo.logical_cores) ? uc : topo.logical_cores;
+    } else if (topo.logical_cores >= 2u) {
+        if (auto sib = fs_read_text("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list", sa); sib.is_ok()) {
+            const u32 smt = count_cpulist_entries(sib->as_ref());
+            if (smt >= 2u) {
+                const u32 p = topo.logical_cores / smt;
+                topo.physical_cores = (p > 0u) ? p : 1u;
+            }
+        }
+    }
+
+    u64 min_cap = Limits<u64>::kMax;
+    u64 max_cap = 0ULL;
+    for (usize i = 0; i < cores.size(); ++i) {
+        if (cores[i].capacity > 0ULL) {
+            if (cores[i].capacity < min_cap) min_cap = cores[i].capacity;
+            if (cores[i].capacity > max_cap) max_cap = cores[i].capacity;
+        }
+    }
+    if (max_cap > 0ULL && min_cap < max_cap) {
+        u32 p_cnt = 0u;
+        for (usize i = 0; i < cores.size(); ++i) {
+            if (cores[i].capacity == max_cap) ++p_cnt;
+        }
+        if (p_cnt > 0u && p_cnt < topo.physical_cores) {
+            topo.performance_cores = p_cnt;
+            topo.efficiency_cores = topo.physical_cores - p_cnt;
+        } else {
+            topo.performance_cores = topo.physical_cores;
+            topo.efficiency_cores = 0u;
+        }
+    } else {
+        topo.performance_cores = topo.physical_cores;
+        topo.efficiency_cores = 0u;
+#if defined(KEEL_SYSINFO_X86)
+        if (x86_is_hybrid_cpu() && topo.physical_cores < topo.logical_cores &&
+            topo.logical_cores < 2u * topo.physical_cores) {
+            topo.performance_cores = topo.logical_cores - topo.physical_cores;
+            topo.efficiency_cores = topo.physical_cores - topo.performance_cores;
+        }
+#endif
+    }
+
+#if defined(KEEL_SYSINFO_X86)
+    x86_fill_caches_fallback(topo, has_l1, has_l2, has_l3);
+#else
+    (void)has_l1;
+    (void)has_l2;
+    (void)has_l3;
+#endif
+}
+
+#endif // __linux__
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+
+[[nodiscard]] inline u64 bsd_sysctl_u64(const char* name) noexcept {
+    u64 v64 = 0;
+    usize sz64 = sizeof(v64);
+    if (::sysctlbyname(name, &v64, &sz64, nullptr, 0) == 0 && sz64 == sizeof(v64) && v64 > 0) {
+        return v64;
+    }
+    u32 v32 = 0;
+    usize sz32 = sizeof(v32);
+    if (::sysctlbyname(name, &v32, &sz32, nullptr, 0) == 0 && sz32 == sizeof(v32) && v32 > 0) {
+        return static_cast<u64>(v32);
+    }
+    return 0ULL;
+}
+
+#endif
+
+inline void populate_cpu_topology_once(CpuTopology& topo) noexcept {
+    u32 logical = hardware_concurrency();
+    if (logical == 0u) logical = 1u;
+    topo.logical_cores = logical;
+    topo.physical_cores = logical;
+    topo.performance_cores = logical;
+    topo.efficiency_cores = 0u;
+    topo.available_cores = logical;
+    topo.packages = 1u;
+    topo.numa_nodes = 1u;
+    topo.cache_line_bytes = kCacheLineSize;
+    topo.l1d_bytes = 32u * 1024u;
+    topo.l2_bytes = 512u * 1024u;
+    topo.l3_bytes = 0u;
+
+#if defined(__EMSCRIPTEN__)
+    return;
+#elif defined(_WIN32)
+    DWORD_PTR proc_mask = 0;
+    DWORD_PTR sys_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) && proc_mask != 0) {
+        u32 cnt = 0u;
+        for (DWORD_PTR m = proc_mask; m != 0; m &= (m - 1)) ++cnt;
+        if (cnt > 0u && cnt < topo.available_cores) {
+            topo.available_cores = cnt;
+        }
+    }
+
+    DWORD byte_len = 0;
+    (void)GetLogicalProcessorInformationEx(RelationAll, nullptr, &byte_len);
+    bool has_l1 = false;
+    bool has_l2 = false;
+    bool has_l3 = false;
+    if (byte_len > 0 && GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
+        ArenaTemp scratch = get_scratch();
+        u8* buf = scratch.arena().try_alloc_array<u8>(static_cast<usize>(byte_len),
+                                                      alignof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX));
+        if (buf != nullptr &&
+            GetLogicalProcessorInformationEx(
+                RelationAll, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf), &byte_len)) {
+            u32 phys = 0u;
+            u32 pkgs = 0u;
+            u32 numa = 0u;
+            BYTE min_eff = 255u;
+            BYTE max_eff = 0u;
+            u32 max_eff_cores = 0u;
+
+            DWORD offset = 0;
+            while (offset + sizeof(LOGICAL_PROCESSOR_RELATIONSHIP) + sizeof(DWORD) <= byte_len) {
+                const auto* rec = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf + offset);
+                if (rec->Size == 0u || offset + rec->Size > byte_len) break;
+                if (rec->Relationship == RelationProcessorCore) {
+                    ++phys;
+                    const BYTE ec = rec->Processor.EfficiencyClass;
+                    if (ec < min_eff) min_eff = ec;
+                    if (ec > max_eff) {
+                        max_eff = ec;
+                        max_eff_cores = 1u;
+                    } else if (ec == max_eff) {
+                        ++max_eff_cores;
+                    }
+                } else if (rec->Relationship == RelationProcessorPackage) {
+                    ++pkgs;
+                } else if (rec->Relationship == RelationNumaNode) {
+                    ++numa;
+                } else if (rec->Relationship == RelationCache) {
+                    const CACHE_RELATIONSHIP& cr = rec->Cache;
+                    if (cr.Type == CacheData || cr.Type == CacheUnified) {
+                        if (cr.LineSize >= 16u && cr.LineSize <= 256u && cr.Level == 1u) {
+                            topo.cache_line_bytes = static_cast<usize>(cr.LineSize);
+                        }
+                        const usize sz = static_cast<usize>(cr.CacheSize);
+                        if (cr.Level == 1u && sz > 0u) {
+                            topo.l1d_bytes = sz;
+                            has_l1 = true;
+                        } else if (cr.Level == 2u && sz > 0u) {
+                            if (!has_l2 || sz > topo.l2_bytes) topo.l2_bytes = sz;
+                            has_l2 = true;
+                        } else if (cr.Level == 3u && sz > topo.l3_bytes) {
+                            topo.l3_bytes = sz;
+                            has_l3 = true;
+                        }
+                    }
+                }
+                offset += rec->Size;
+            }
+            if (phys > 0u) topo.physical_cores = (phys <= logical) ? phys : logical;
+            if (pkgs > 0u) topo.packages = pkgs;
+            if (numa > 0u) topo.numa_nodes = numa;
+            if (phys > 0u && max_eff > min_eff && max_eff_cores > 0u && max_eff_cores < topo.physical_cores) {
+                topo.performance_cores = max_eff_cores;
+                topo.efficiency_cores = topo.physical_cores - max_eff_cores;
+            } else {
+                topo.performance_cores = topo.physical_cores;
+                topo.efficiency_cores = 0u;
+            }
+        }
+    }
+#if defined(KEEL_SYSINFO_X86)
+    x86_fill_caches_fallback(topo, has_l1, has_l2, has_l3);
+#else
+    (void)has_l1;
+    (void)has_l2;
+    (void)has_l3;
+#endif
+#elif defined(__linux__)
+    linux_populate_topology(topo);
+#elif defined(__APPLE__)
+    if (const u64 p = bsd_sysctl_u64("hw.physicalcpu"); p > 0ULL) {
+        const u32 pu = static_cast<u32>(p);
+        topo.physical_cores = (pu <= logical) ? pu : logical;
+    }
+    if (const u64 pkgs = bsd_sysctl_u64("hw.packages"); pkgs > 0ULL) {
+        topo.packages = static_cast<u32>(pkgs);
+    }
+    const u64 p0 = bsd_sysctl_u64("hw.perflevel0.physicalcpu");
+    const u64 p1 = bsd_sysctl_u64("hw.perflevel1.physicalcpu");
+    if (p0 > 0ULL && p1 > 0ULL) {
+        topo.performance_cores = static_cast<u32>(p0);
+        topo.efficiency_cores = static_cast<u32>(p1);
+    } else {
+        topo.performance_cores = topo.physical_cores;
+        topo.efficiency_cores = 0u;
+    }
+    if (const u64 cl = bsd_sysctl_u64("hw.cachelinesize"); cl >= 16ULL && cl <= 256ULL) {
+        topo.cache_line_bytes = static_cast<usize>(cl);
+    }
+    u64 l1 = bsd_sysctl_u64("hw.perflevel0.l1dcachesize");
+    if (l1 == 0ULL) l1 = bsd_sysctl_u64("hw.l1dcachesize");
+    if (l1 > 0ULL) topo.l1d_bytes = static_cast<usize>(l1);
+
+    u64 l2 = bsd_sysctl_u64("hw.perflevel0.l2cachesize");
+    if (l2 == 0ULL) l2 = bsd_sysctl_u64("hw.l2cachesize");
+    if (l2 > 0ULL) topo.l2_bytes = static_cast<usize>(l2);
+
+    const u64 l3 = bsd_sysctl_u64("hw.l3cachesize");
+    if (l3 > 0ULL) topo.l3_bytes = static_cast<usize>(l3);
+#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+    u64 phys = bsd_sysctl_u64("kern.smp.cores");
+    if (phys == 0ULL) phys = bsd_sysctl_u64("hw.ncpu");
+    if (phys > 0ULL) {
+        const u32 pu = static_cast<u32>(phys);
+        topo.physical_cores = (pu <= logical) ? pu : logical;
+        topo.performance_cores = topo.physical_cores;
+    }
+#if defined(__FreeBSD__)
+    cpuset_t mask;
+    CPU_ZERO(&mask);
+    if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1, sizeof(mask), &mask) == 0) {
+        u32 cnt = 0u;
+        for (int i = 0; i < CPU_SETSIZE; ++i) {
+            if (CPU_ISSET(i, &mask)) ++cnt;
+        }
+        if (cnt > 0u && cnt < topo.available_cores) topo.available_cores = cnt;
+    }
+#endif
+#if defined(KEEL_SYSINFO_X86)
+    x86_fill_caches_fallback(topo, false, false, false);
+#endif
+#elif defined(__OpenBSD__)
+    int mib[2] = {CTL_HW,
+#if defined(HW_NCPUONLINE)
+                  HW_NCPUONLINE
+#else
+                  HW_NCPU
+#endif
+    };
+    int ncpu = 0;
+    usize sz = sizeof(ncpu);
+    if (::sysctl(mib, 2, &ncpu, &sz, nullptr, 0) == 0 && ncpu > 0) {
+        const u32 pu = static_cast<u32>(ncpu);
+        topo.physical_cores = (pu <= logical) ? pu : logical;
+        topo.performance_cores = topo.physical_cores;
+    }
+#if defined(KEEL_SYSINFO_X86)
+    x86_fill_caches_fallback(topo, false, false, false);
+#endif
+#endif
+}
+
+inline void populate_cpu_features_once(CpuFeatures& f) noexcept {
+    f = CpuFeatures{};
+#if defined(KEEL_SYSINFO_X86)
+    x86_detect_features(f);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    f.neon = true;
+    f.max_simd_bytes = 16u;
+#if defined(__linux__)
+    const unsigned long hwcap = ::getauxval(AT_HWCAP);
+    const unsigned long hwcap2 = ::getauxval(AT_HWCAP2);
+    f.fp16 = (hwcap & (1UL << 10)) != 0UL;    // HWCAP_FPHP
+    f.dotprod = (hwcap & (1UL << 20)) != 0UL; // HWCAP_ASIMDDP
+    f.sve = (hwcap & (1UL << 22)) != 0UL;     // HWCAP_SVE
+    f.sve2 = (hwcap2 & (1UL << 1)) != 0UL;    // HWCAP2_SVE2
+    if (f.sve) {
+        const int vl = ::prctl(51 /* PR_SVE_GET_VL */, 0, 0, 0, 0);
+        if (vl > 0) {
+            const usize sve_bytes = static_cast<usize>(vl & 0xFFFF);
+            if (sve_bytes >= 16u && sve_bytes <= 256u) {
+                f.max_simd_bytes = sve_bytes;
+            }
+        }
+    }
+#elif defined(__APPLE__)
+    f.fp16 = (bsd_sysctl_u64("hw.optional.arm.FEAT_FP16") != 0ULL) ||
+             (bsd_sysctl_u64("hw.optional.neon_fp16") != 0ULL);
+    f.dotprod = (bsd_sysctl_u64("hw.optional.arm.FEAT_DotProd") != 0ULL);
+    f.sve = (bsd_sysctl_u64("hw.optional.arm.FEAT_SVE") != 0ULL);
+#elif defined(_WIN32)
+#if defined(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE)
+    f.dotprod = IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0;
+#endif
+#endif
+#elif defined(__riscv)
+#if defined(__linux__)
+    const unsigned long hwcap = ::getauxval(AT_HWCAP);
+    // COMPAT_HWCAP_ISA_V ('v' - 'a' = 21)
+    if ((hwcap & (1UL << 21)) != 0UL) {
+        f.rvv = true;
+    }
+#endif
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__)
+#if defined(__wasm_simd128__)
+    f.wasm_simd128 = true;
+#endif
+    f.max_simd_bytes = 16u;
+#endif
+}
+
+inline usize populate_cpu_brand_once(char out[128]) noexcept {
+#if defined(KEEL_SYSINFO_X86)
+    {
+        char x86_buf[64]{};
+        const usize n = x86_read_brand(x86_buf);
+        if (n > 0u) {
+            mem_copy(out, x86_buf, n);
+            out[n] = '\0';
+            return n;
+        }
+    }
+#endif
+
+#if defined(__APPLE__)
+    {
+        char buf[128]{};
+        usize sz = sizeof(buf) - 1u;
+        if (::sysctlbyname("machdep.cpu.brand_string", buf, &sz, nullptr, 0) == 0 && sz > 0u) {
+            const StringRef t = trim_ws(StringRef(buf, sz));
+            if (!t.empty()) {
+                const usize n = (t.size() < 127u) ? t.size() : 127u;
+                mem_copy(out, t.data(), n);
+                out[n] = '\0';
+                return n;
+            }
+        }
+    }
+#elif defined(__linux__)
+    {
+        ArenaTemp scratch = get_scratch();
+        if (auto txt_res = fs_read_text("/proc/cpuinfo", scratch.allocator()); txt_res.is_ok()) {
+            const StringRef txt = txt_res->as_ref();
+            usize pos = 0;
+            while (pos < txt.size()) {
+                usize nl = txt.find('\n', pos);
+                if (nl == kInvalidIndex) nl = txt.size();
+                const StringRef line = txt.substr(pos, nl - pos);
+                pos = (nl < txt.size()) ? (nl + 1u) : txt.size();
+                const usize colon = line.find(':');
+                if (colon == kInvalidIndex) continue;
+                const StringRef k = trim_ws(line.substr(0, colon));
+                if (k == "model name" || k == "Model" || k == "Hardware" || k == "Processor" || k == "uarch") {
+                    const StringRef v = trim_ws(line.substr(colon + 1u));
+                    if (!v.empty()) {
+                        const usize n = (v.size() < 127u) ? v.size() : 127u;
+                        mem_copy(out, v.data(), n);
+                        out[n] = '\0';
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+#elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+    {
+        char buf[128]{};
+        usize sz = sizeof(buf) - 1u;
+        if (::sysctlbyname("hw.model", buf, &sz, nullptr, 0) == 0 && sz > 0u) {
+            const StringRef t = trim_ws(StringRef(buf, sz));
+            if (!t.empty()) {
+                const usize n = (t.size() < 127u) ? t.size() : 127u;
+                mem_copy(out, t.data(), n);
+                out[n] = '\0';
+                return n;
+            }
+        }
+    }
+#endif
+
+    const StringRef fallback = sys_cpu_arch();
+    const usize n = (fallback.size() < 127u) ? fallback.size() : 127u;
+    mem_copy(out, fallback.data(), n);
+    out[n] = '\0';
+    return n;
+}
+
+} // namespace detail::sysinfo_impl
+
 u32 sys_cpu_count() noexcept { return hardware_concurrency(); }
+
+const CpuTopology& sys_cpu_topology() noexcept {
+    static Atomic<u32> s_state{0u};
+    static CpuTopology s_topo{};
+
+    if (s_state.load(MemoryOrder::Acquire) == 2u) {
+        return s_topo;
+    }
+    u32 expected = 0u;
+    if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
+        detail::sysinfo_impl::populate_cpu_topology_once(s_topo);
+        s_state.store(2u, MemoryOrder::Release);
+        return s_topo;
+    }
+    while (s_state.load(MemoryOrder::Acquire) != 2u) {
+        cpu_pause();
+    }
+    return s_topo;
+}
+
+u32 sys_physical_cpu_count() noexcept {
+    const CpuTopology& t = sys_cpu_topology();
+    const u32 n = (t.physical_cores <= t.available_cores) ? t.physical_cores : t.available_cores;
+    return (n > 0u) ? n : 1u;
+}
+
+u32 sys_available_cpu_count() noexcept {
+    const u32 n = sys_cpu_topology().available_cores;
+    return (n > 0u) ? n : 1u;
+}
+
+const CpuFeatures& sys_cpu_features() noexcept {
+    static Atomic<u32> s_state{0u};
+    static CpuFeatures s_feat{};
+
+    if (s_state.load(MemoryOrder::Acquire) == 2u) {
+        return s_feat;
+    }
+    u32 expected = 0u;
+    if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
+        detail::sysinfo_impl::populate_cpu_features_once(s_feat);
+        s_state.store(2u, MemoryOrder::Release);
+        return s_feat;
+    }
+    while (s_state.load(MemoryOrder::Acquire) != 2u) {
+        cpu_pause();
+    }
+    return s_feat;
+}
+
+String sys_cpu_brand(Allocator* alloc) {
+    static Atomic<u32> s_state{0u};
+    static char s_brand[128]{};
+    static usize s_len = 0u;
+
+    if (s_state.load(MemoryOrder::Acquire) != 2u) {
+        u32 expected = 0u;
+        if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
+            s_len = detail::sysinfo_impl::populate_cpu_brand_once(s_brand);
+            s_state.store(2u, MemoryOrder::Release);
+        } else {
+            while (s_state.load(MemoryOrder::Acquire) != 2u) {
+                cpu_pause();
+            }
+        }
+    }
+    return String::from(StringRef(s_brand, s_len), alloc);
+}
 
 #if defined(__EMSCRIPTEN__)
 
@@ -254,3 +1172,5 @@ String sys_locale(Allocator* alloc) {
 #endif
 
 } // namespace keel
+
+#undef KEEL_SYSINFO_X86

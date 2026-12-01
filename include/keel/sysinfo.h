@@ -1,10 +1,65 @@
 #pragma once
 
+#include "keel/atomic.h"
 #include "keel/core.h"
 #include "keel/memory.h"
 #include "keel/string.h"
 
 namespace keel {
+
+// Hardware CPU core, socket/NUMA, process-quota, and data-cache hierarchy snapshot.
+// Queried once from the OS/CPU and cached lock-free for the lifetime of the process.
+struct CpuTopology {
+    u32 logical_cores = 1;
+    u32 physical_cores = 1;
+    u32 performance_cores = 1;
+    u32 efficiency_cores = 0;
+    u32 available_cores = 1;
+    u32 packages = 1;
+    u32 numa_nodes = 1;
+
+    usize cache_line_bytes = kCacheLineSize;
+    usize l1d_bytes = 32 * 1024;
+    usize l2_bytes = 512 * 1024;
+    usize l3_bytes = 0;
+};
+
+// Runtime-detected CPU SIMD / instruction-set extension flags (including OS XSAVE/YMM/ZMM validation).
+struct CpuFeatures {
+    // x86 / x86_64
+    bool sse2 = false;
+    bool sse3 = false;
+    bool ssse3 = false;
+    bool sse4_1 = false;
+    bool sse4_2 = false;
+    bool popcnt = false;
+    bool bmi1 = false;
+    bool bmi2 = false;
+    bool lzcnt = false;
+    bool avx = false;
+    bool avx2 = false;
+    bool fma = false;
+    bool f16c = false;
+    bool avx512f = false;
+    bool avx512bw = false;
+    bool avx512dq = false;
+    bool avx512vl = false;
+    bool avx512vnni = false;
+
+    // ARM / AArch64
+    bool neon = false;
+    bool fp16 = false;
+    bool dotprod = false;
+    bool sve = false;
+    bool sve2 = false;
+
+    // RISC-V / WebAssembly
+    bool rvv = false;
+    bool wasm_simd128 = false;
+
+    // Effective widest SIMD vector register width in bytes (16, 32, 64, or runtime SVE/RVV byte length).
+    usize max_simd_bytes = 16;
+};
 
 // Static compile-time target OS name ("Windows", "macOS", "Linux", "WebAssembly", "FreeBSD", "Unix", "Unknown").
 [[nodiscard]] constexpr StringRef sys_os_name() noexcept {
@@ -48,6 +103,21 @@ namespace keel {
 
 // Logical CPU hardware thread count (>= 1).
 [[nodiscard]] u32 sys_cpu_count() noexcept;
+
+// Physical CPU core count bounded by OS process affinity and cgroup/container quotas (>= 1).
+[[nodiscard]] u32 sys_physical_cpu_count() noexcept;
+
+// Logical CPU count effectively available to the current process under affinity and cgroup quotas (>= 1).
+[[nodiscard]] u32 sys_available_cpu_count() noexcept;
+
+// Cached CPU core, socket/NUMA, process-quota, and L1d/L2/L3 cache topology.
+[[nodiscard]] const CpuTopology& sys_cpu_topology() noexcept;
+
+// Cached runtime SIMD / ISA capability flags.
+[[nodiscard]] const CpuFeatures& sys_cpu_features() noexcept;
+
+// Human-readable CPU model / brand string (e.g. "AMD Ryzen 9 5900X...", "Apple M3 Max"; falls back to sys_cpu_arch()).
+[[nodiscard]] String sys_cpu_brand(Allocator* alloc = nullptr);
 
 // OS virtual memory page size in bytes (e.g. 4096 or 16384 on Apple Silicon; 65536 on WebAssembly).
 [[nodiscard]] usize sys_page_size() noexcept;

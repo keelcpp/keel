@@ -3517,10 +3517,10 @@ void test_os_signal(StringRef self_exe) {
 void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
-    static_assert(KEEL_VERSION_MINOR == 3);
+    static_assert(KEEL_VERSION_MINOR == 4);
     static_assert(KEEL_VERSION_PATCH == 0);
-    static_assert(KEEL_VERSION_CODE == 10300);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10300);
+    static_assert(KEEL_VERSION_CODE == 10400);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10400);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -3697,7 +3697,102 @@ void test_v1_1_guikit_improvements() {
         const auto cr0 = cm.row(0).slice(1, 2);
         TEST_CHECK(cr0[0] == 4.0 && cr0[1] == 77.0);
     }
+
+    // v1.4.0: CpuTopology, CpuFeatures, sys_cpu_brand, cpu_pause, TeamBarrier & parallel_team
+    {
+        static_assert(kCacheLineSize >= 64);
+        static_assert(sizeof(TeamBarrier) == kCacheLineSize);
+        static_assert(alignof(TeamBarrier) == kCacheLineSize);
+        cpu_pause();
+
+        const CpuTopology& topo = sys_cpu_topology();
+        TEST_CHECK(topo.logical_cores >= 1);
+        TEST_CHECK(topo.physical_cores >= 1 && topo.physical_cores <= topo.logical_cores);
+        TEST_CHECK(topo.performance_cores >= 1);
+        TEST_CHECK(topo.performance_cores + topo.efficiency_cores == topo.physical_cores);
+        TEST_CHECK(topo.available_cores >= 1 && topo.available_cores <= topo.logical_cores);
+        TEST_CHECK(sys_available_cpu_count() == topo.available_cores);
+        TEST_CHECK(sys_physical_cpu_count() >= 1 && sys_physical_cpu_count() <= topo.physical_cores &&
+                   sys_physical_cpu_count() <= topo.available_cores);
+        TEST_CHECK(topo.packages >= 1 && topo.numa_nodes >= 1);
+        TEST_CHECK(topo.cache_line_bytes >= 16 && topo.cache_line_bytes <= 256);
+        TEST_CHECK(topo.l1d_bytes >= 4096 && topo.l2_bytes >= topo.l1d_bytes);
+
+        const CpuFeatures& feat = sys_cpu_features();
+        TEST_CHECK(feat.max_simd_bytes >= 16);
+#if defined(__x86_64__) || defined(_M_X64)
+        TEST_CHECK(feat.sse2);
+        if (feat.avx2) TEST_CHECK(feat.avx && feat.max_simd_bytes >= 32);
+        if (feat.avx512f) TEST_CHECK(feat.avx && feat.max_simd_bytes >= 64);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        TEST_CHECK(feat.neon);
+#endif
+
+        CountingUpstream brand_stats{};
+        Allocator brand_alloc = brand_stats.make_allocator();
+        {
+            String brand = sys_cpu_brand(&brand_alloc);
+            TEST_CHECK(!brand.empty());
+        }
+        TEST_CHECK(brand_stats.live_blocks == 0 && brand_stats.live_bytes == 0);
+
+        TEST_CHECK(!in_parallel_region());
+        u64 phase_vals[8]{};
+        u64 phase_sums[8]{};
+        Atomic<u32> nested_errors{0u};
+        parallel_team(4u, [&](u32 tid, u32 nt, TeamBarrier& bar) noexcept {
+            if (!in_parallel_region() || tid >= nt || nt > 4u) {
+                nested_errors.fetch_add(1u, MemoryOrder::Relaxed);
+                return;
+            }
+            u32 sense = 0u;
+            phase_vals[tid] = as<u64>(tid + 1u) * 10ULL;
+            bar.wait(sense);
+
+            u64 s = 0ULL;
+            for (u32 k = 0u; k < nt; ++k) s += phase_vals[k];
+            phase_sums[tid] = s;
+            bar.wait(sense);
+
+            // Nested parallel_team and parallel_for must run inline on 1 thread without deadlocking
+            parallel_team(4u, [&](u32 inner_tid, u32 inner_nt, TeamBarrier&) noexcept {
+                if (inner_tid != 0u || inner_nt != 1u || !in_parallel_region()) {
+                    nested_errors.fetch_add(1u, MemoryOrder::Relaxed);
+                }
+            });
+            u32 inner_pf = 0u;
+            parallel_for(64, 1, [&](usize b, usize e) {
+                for (usize i = b; i < e; ++i) ++inner_pf;
+            });
+            if (inner_pf != 64u) nested_errors.fetch_add(1u, MemoryOrder::Relaxed);
+        });
+        TEST_CHECK(!in_parallel_region());
+        TEST_CHECK(nested_errors.load(MemoryOrder::Relaxed) == 0u);
+        TEST_CHECK(phase_vals[0] == 10ULL && phase_sums[0] >= 10ULL);
+    }
 }
+
+struct PostExitKeelPoolsGuard {
+    bool armed = false;
+    ~PostExitKeelPoolsGuard() noexcept {
+        if (!armed) return;
+        u32 sum_pf = 0u;
+        parallel_for(128, 1, [&](usize b, usize e) {
+            for (usize i = b; i < e; ++i) sum_pf += 1u;
+        });
+        KEEL_ASSERT(sum_pf == 128u);
+
+        u32 team_ran = 0u;
+        parallel_team(4u, [&](u32 tid, u32 nt, TeamBarrier& bar) noexcept {
+            u32 sense = 0u;
+            if (tid == 0u && nt >= 1u) team_ran = 1u;
+            bar.wait(sense);
+        });
+        KEEL_ASSERT(team_ran == 1u);
+    }
+};
+
+PostExitKeelPoolsGuard g_post_exit_keel_pools{};
 
 } // namespace
 
@@ -3724,6 +3819,7 @@ int main(int argc, char** argv) {
         }
     }
     const StringRef self_exe = (argc >= 1 && argv[0]) ? StringRef(argv[0]) : StringRef{};
+    g_post_exit_keel_pools.armed = true;
     test_core_and_bits();
     test_arena_and_memory();
     test_vocabulary();

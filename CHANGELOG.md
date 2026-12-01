@@ -2,6 +2,23 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.4.0] - 2026-12-02
+
+### Added
+- **Hardware CPU topology, cache hierarchy, container quotas & brand query (`keel/sysinfo.h`, `src/sysinfo.cpp`)**:
+  - `CpuTopology` and `sys_cpu_topology()` reporting `logical_cores`, `physical_cores`, hybrid `performance_cores` / `efficiency_cores` (Apple Silicon `perflevel`, Windows `EfficiencyClass`, Linux `cpu_capacity`/`acpi_cppc`/Intel hybrid CPUID), `available_cores` (respecting `sched_getaffinity`, Windows/FreeBSD process affinity, and Linux cgroup v1/v2 container CPU quotas), `packages`, `numa_nodes`, `cache_line_bytes`, and `l1d_bytes` / `l2_bytes` / `l3_bytes`.
+  - Convenience shortcuts `sys_physical_cpu_count()`, `sys_available_cpu_count()`, and cached `sys_cpu_brand(Allocator*)`.
+- **Runtime SIMD / ISA capability detection (`keel/sysinfo.h`, `src/sysinfo.cpp`)**:
+  - `CpuFeatures` and `sys_cpu_features()` detecting x86/x86_64 (`sse2`..`sse4_2`, `popcnt`, `bmi1`/`bmi2`, `lzcnt`, `avx`, `avx2`, `fma`, `f16c`, `avx512f`/`bw`/`dq`/`vl`/`vnni` gated by OS `XGETBV`), ARM64 (`neon`, `fp16`, `dotprod`, `sve`, `sve2` + runtime SVE vector length), RISC-V (`rvv`), WebAssembly (`wasm_simd128`), and `max_simd_bytes`.
+- **Spin-wait & cache-line isolation primitives (`keel/atomic.h`, `src/atomic.cpp`)**:
+  - `keel::cpu_pause()` (`pause` on x86, `yield` on ARM, `pause` hint on RISC-V, out-of-line on MSVC without `<intrin.h>` header pollution) and `keel::kCacheLineSize` (`128` on Apple Silicon, `64` elsewhere).
+- **Collaborative SPMD team execution & barrier (`keel/thread_pool.h`, `src/thread_pool.cpp`)**:
+  - Cache-line isolated user-space sense-reversing `TeamBarrier`, `parallel_team(num_threads, fn(tid, nt, barrier))` with lazy worker spawning and selective slot wakeup, and unified `in_parallel_region()` preventing nested oversubscription across `ThreadPool::run`, `parallel_for`, and `parallel_team`.
+
+### Fixed & Hardened
+- **Process-exit safety for global thread pools (`src/thread_pool.cpp`)**:
+  - Placed `ThreadPool::global()` and the `parallel_team` pool in immortal static storage with explicit process-exit hooks (loader-lock-safe handle close without `WaitForSingleObject` on Windows, clean worker `join` on POSIX, and 1-thread inline fallback for late static destructors), and sized default `ThreadPool` worker count to `sys_available_cpu_count()`.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added

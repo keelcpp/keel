@@ -4,6 +4,13 @@
 
 namespace keel {
 
+// Hardware destructive-interference (cache-line) alignment for false-sharing isolation.
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(_M_ARM64))
+inline constexpr usize kCacheLineSize = 128;
+#else
+inline constexpr usize kCacheLineSize = 64;
+#endif
+
 enum class MemoryOrder : i32 {
     Relaxed = 0,
     Acquire = 2,
@@ -128,6 +135,18 @@ inline void atomic_raw_fence(MemoryOrder order) noexcept {
     __atomic_thread_fence(to_builtin_order(order));
 }
 
+inline void atomic_raw_pause() noexcept {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__riscv) && defined(__riscv_zihintpause)
+    __asm__ __volatile__("pause" ::: "memory");
+#else
+    __asm__ __volatile__("" ::: "memory");
+#endif
+}
+
 #else // MSVC (out-of-line in src/atomic.cpp so <intrin.h> never leaks into public headers)
 
 u8 atomic_raw_load(const u8* ptr, MemoryOrder order) noexcept;
@@ -176,6 +195,7 @@ u32 atomic_raw_fetch_xor(u32* ptr, u32 mask, MemoryOrder order) noexcept;
 u64 atomic_raw_fetch_xor(u64* ptr, u64 mask, MemoryOrder order) noexcept;
 
 void atomic_raw_fence(MemoryOrder order) noexcept;
+void atomic_raw_pause() noexcept;
 
 #endif
 
@@ -184,6 +204,9 @@ void atomic_raw_fence(MemoryOrder order) noexcept;
 inline void atomic_thread_fence(MemoryOrder order = MemoryOrder::SeqCst) noexcept {
     detail::atomic_raw_fence(order);
 }
+
+// Hints the CPU pipeline during spin-wait loops (`pause` on x86, `yield` on ARM, `pause` on RISC-V).
+inline void cpu_pause() noexcept { detail::atomic_raw_pause(); }
 
 // Zero-STL lock-free atomic wrapper for integral, enum, and pointer types (1, 2, 4, or 8 bytes).
 template <detail::AtomicValueType T>

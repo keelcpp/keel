@@ -256,6 +256,16 @@ void atomic_raw_fence(MemoryOrder order) noexcept {
     }
 }
 
+void atomic_raw_pause() noexcept {
+#if defined(_M_X64) || defined(_M_IX86)
+    _mm_pause();
+#elif defined(_M_ARM64) || defined(_M_ARM)
+    __yield();
+#else
+    _ReadWriteBarrier();
+#endif
+}
+
 } // namespace keel::detail
 
 #endif
