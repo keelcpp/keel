@@ -1492,6 +1492,37 @@ void test_math() {
     static_assert(approx_eq(smoothstep(0.0, 10.0, 5.0), 0.5, 1e-15));
     static_assert(smoothstep(2.0f, 2.0f, 1.0f) == 0.0f && smoothstep(2.0f, 2.0f, 2.0f) == 1.0f);
     TEST_CHECK(round_i32(123.6f) == 124 && floor_i64(-4.01) == -5 && ceil_i64(4.01) == 5);
+
+    // 8. sincos, sinpi/cospi, degree trig & angle wrapping (f32 / f64)
+    f64 sd = 0.0, cd = 0.0;
+    f32 sf = 0.0f, cf = 0.0f;
+    keel::sincos(0.7, sd, cd);
+    keel::sincos(0.7f, sf, cf);
+    TEST_CHECK(approx_eq(sd, keel::sin(0.7), 1e-15) && approx_eq(cd, keel::cos(0.7), 1e-15));
+    TEST_CHECK(approx_eq(sf, keel::sin(0.7f), 1e-6f) && approx_eq(cf, keel::cos(0.7f), 1e-6f));
+
+    TEST_CHECK(keel::sinpi(0.0) == 0.0 && !keel::signbit(keel::sinpi(1.0)) && keel::sinpi(1.0) == 0.0);
+    TEST_CHECK(keel::sinpi(-1.0) == 0.0 && keel::signbit(keel::sinpi(-1.0)));
+    TEST_CHECK(keel::sinpi(0.5) == 1.0 && keel::sinpi(-0.5) == -1.0);
+    TEST_CHECK(keel::cospi(0.0) == 1.0 && keel::cospi(1.0) == -1.0);
+    TEST_CHECK(keel::cospi(0.5) == 0.0 && !keel::signbit(keel::cospi(-0.5)) && keel::cospi(-0.5) == 0.0);
+    TEST_CHECK(approx_eq(keel::sinpi(1.0 / 6.0), 0.5, 1e-15) && approx_eq(keel::cospi(1.0 / 3.0), 0.5, 1e-15));
+    TEST_CHECK(keel::sinpi(1e20) == 0.0 && keel::cospi(1e20) == 1.0);
+    TEST_CHECK(keel::is_nan(keel::sinpi(kInf)) && keel::is_nan(keel::cospi(kInf)));
+    TEST_CHECK(keel::sinpi(0.5f) == 1.0f && keel::cospi(0.5f) == 0.0f);
+
+    TEST_CHECK(keel::sind(0.0) == 0.0 && keel::sind(180.0) == 0.0 && keel::sind(-180.0) == 0.0);
+    TEST_CHECK(keel::sind(90.0) == 1.0 && keel::sind(-90.0) == -1.0 && keel::sind(270.0) == -1.0 && keel::sind(-270.0) == 1.0);
+    TEST_CHECK(keel::cosd(0.0) == 1.0 && keel::cosd(180.0) == -1.0 && keel::cosd(90.0) == 0.0 && keel::cosd(270.0) == 0.0);
+    TEST_CHECK(keel::tand(0.0) == 0.0 && keel::tand(45.0) == 1.0 && keel::tand(-45.0) == -1.0);
+    TEST_CHECK(keel::is_inf(keel::tand(90.0)) && keel::tand(90.0) > 0.0 && keel::tand(-90.0) < 0.0);
+    TEST_CHECK(keel::asind(1.0) == 90.0 && keel::asind(-1.0) == -90.0 && keel::acosd(-1.0) == 180.0 && keel::atand(1.0) == 45.0);
+    TEST_CHECK(approx_eq(keel::atan2d(1.0, 1.0), 45.0, 1e-14) && approx_eq(keel::atan2d(1.0f, 0.0f), 90.0f, 1e-5f));
+    TEST_CHECK(keel::sind(180.0f) == 0.0f && keel::cosd(90.0f) == 0.0f);
+
+    TEST_CHECK(approx_eq(keel::wrap_to_180(190.0), -170.0, 1e-12) && keel::wrap_to_180(180.0) == 180.0 && keel::wrap_to_180(-180.0) == -180.0);
+    TEST_CHECK(keel::wrap_to_360(360.0) == 360.0 && keel::wrap_to_360(0.0) == 0.0 && approx_eq(keel::wrap_to_360(-10.0), 350.0, 1e-12));
+    TEST_CHECK(approx_eq(keel::wrap_to_pi(kPi + 0.5), -kPi + 0.5, 1e-14) && keel::wrap_to_2pi(kTau) == kTau);
 }
 
 struct CountingUpstream {

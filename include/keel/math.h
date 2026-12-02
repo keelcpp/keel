@@ -686,7 +686,238 @@ template <typename T>
 #endif
 
 // ============================================================================
-// 7. Interpolation, Smoothstep & Approximate Equality
+// 7. Accurate Pi-Scaled, Degree & Angle-Wrapping Scalar Math
+// ============================================================================
+
+inline void sincos(f32 x, f32& out_sin, f32& out_cos) noexcept {
+    out_sin = sin(x);
+    out_cos = cos(x);
+}
+
+inline void sincos(f64 x, f64& out_sin, f64& out_cos) noexcept {
+    out_sin = sin(x);
+    out_cos = cos(x);
+}
+
+namespace detail {
+
+inline constexpr f64 kSinpiPolyO[8] = {
+     9.94480387626843774090208e-16,
+    -3.89796226062932799164047e-13,
+     1.150115825399960352669010e-10,
+    -2.46113695010446974953590e-08,
+     3.590860448590527540050620e-06,
+    -0.000325991886927389905997954,
+     0.0158543442438155018914259,
+    -0.308425137534042437259529,
+};
+
+inline constexpr f64 kSinpiPolyE[8] = {
+    -2.02461120785182399295868e-14,
+     6.948218305801794613277840e-12,
+    -1.75724749952853179952664e-09,
+     3.133616889668683928784220e-07,
+    -3.65762041821615519203610e-05,
+     0.0024903945701927185027435600,
+    -0.0807455121882807852484731,
+     0.785398163397448278999491,
+};
+
+inline constexpr f64 kSinpiIntThreshold = 9007199254740992.0;
+
+[[nodiscard]] inline f64 sinpi_poly(bool odd_octant, f64 s) noexcept {
+    const f64* c = odd_octant ? kSinpiPolyO : kSinpiPolyE;
+    f64 r = c[0];
+    for (i32 k = 1; k < 8; ++k) {
+        r = fma(r, s, c[k]);
+    }
+    return r;
+}
+
+[[nodiscard]] inline i64 sinpi_octant(f64 u) noexcept {
+    i64 q = as<i64>(u);
+    q += (q < 0) ? 0 : 1;
+    return q & ~as<i64>(1);
+}
+
+template <typename T>
+[[nodiscard]] inline T wrap_mod_pos(T x, T period) noexcept {
+    return x - floor(x / period) * period;
+}
+
+template <typename T>
+[[nodiscard]] inline T wrap_to_upper(T x, T period) noexcept {
+    const bool pos = x > as<T>(0);
+    T m = wrap_mod_pos(x, period);
+    if (m == as<T>(0) && pos) {
+        m = period;
+    }
+    return m;
+}
+
+template <typename T>
+[[nodiscard]] inline T wrap_to_sym(T x, T half, T period) noexcept {
+    if (x < -half || half < x) {
+        return wrap_to_upper(x + half, period) - half;
+    }
+    return x;
+}
+
+} // namespace detail
+
+[[nodiscard]] inline f64 sinpi(f64 x) noexcept {
+    if (is_nan(x)) return x;
+    if (is_inf(x)) return kNaN;
+    if (abs(x) >= detail::kSinpiIntThreshold) return copysign(0.0, x);
+
+    const f64 u = x * 4.0;
+    const i64 q = detail::sinpi_octant(u);
+    const bool o = (q & 2) != 0;
+    const f64 t = u - as<f64>(q);
+    const f64 s = t * t;
+
+    f64 r = detail::sinpi_poly(o, s) * (o ? s : t);
+    if (o) r += 1.0;
+    r = (q & 4) ? -r : r;
+    return (r == 0.0) ? copysign(0.0, x) : r;
+}
+
+[[nodiscard]] inline f64 cospi(f64 x) noexcept {
+    if (is_nan(x)) return x;
+    if (is_inf(x)) return kNaN;
+    if (abs(x) >= detail::kSinpiIntThreshold) return 1.0;
+
+    const f64 u = x * 4.0;
+    const i64 q = detail::sinpi_octant(u);
+    const bool o = (q & 2) == 0;
+    const f64 t = u - as<f64>(q);
+    const f64 s = t * t;
+
+    f64 r = detail::sinpi_poly(o, s) * (o ? s : t);
+    if (o) r += 1.0;
+    r = ((q + 2) & 4) ? -r : r;
+    return (r == 0.0) ? 0.0 : r;
+}
+
+[[nodiscard]] inline f32 sinpi(f32 x) noexcept {
+    if (is_nan(x)) return x;
+    if (is_inf(x)) return kNaNF;
+    return as<f32>(sinpi(as<f64>(x)));
+}
+
+[[nodiscard]] inline f32 cospi(f32 x) noexcept {
+    if (is_nan(x)) return x;
+    if (is_inf(x)) return kNaNF;
+    return as<f32>(cospi(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 sind(f64 x) noexcept {
+    if (!is_finite(x)) return kNaN;
+    const f64 xr = fmod(x, 360.0);
+    if (xr == 0.0 || xr == 180.0 || xr == -180.0) return (xr == 0.0) ? xr : 0.0;
+    if (xr == 90.0 || xr == -270.0) return 1.0;
+    if (xr == -90.0 || xr == 270.0) return -1.0;
+    return sin(deg_to_rad(xr));
+}
+
+[[nodiscard]] inline f32 sind(f32 x) noexcept {
+    if (!is_finite(x)) return kNaNF;
+    return as<f32>(sind(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 cosd(f64 x) noexcept {
+    if (!is_finite(x)) return kNaN;
+    const f64 xr = fmod(x, 360.0);
+    if (xr == 90.0 || xr == -90.0 || xr == 270.0 || xr == -270.0) return 0.0;
+    if (xr == 0.0) return 1.0;
+    if (xr == 180.0 || xr == -180.0) return -1.0;
+    return cos(deg_to_rad(xr));
+}
+
+[[nodiscard]] inline f32 cosd(f32 x) noexcept {
+    if (!is_finite(x)) return kNaNF;
+    return as<f32>(cosd(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 tand(f64 x) noexcept {
+    if (!is_finite(x)) return kNaN;
+    const f64 xr = fmod(x, 360.0);
+    if (xr == 0.0 || xr == 180.0 || xr == -180.0) return (xr == 0.0) ? xr : 0.0;
+    if (xr == 90.0 || xr == 270.0) return kInf;
+    if (xr == -90.0 || xr == -270.0) return -kInf;
+    if (xr == 45.0 || xr == 225.0 || xr == -135.0 || xr == -315.0) return 1.0;
+    if (xr == -45.0 || xr == -225.0 || xr == 135.0 || xr == 315.0) return -1.0;
+    return tan(deg_to_rad(xr));
+}
+
+[[nodiscard]] inline f32 tand(f32 x) noexcept {
+    if (!is_finite(x)) return kNaNF;
+    const f64 r = tand(as<f64>(x));
+    if (is_inf(r)) return copysign(kInfF, as<f32>(r));
+    return as<f32>(r);
+}
+
+[[nodiscard]] inline f64 asind(f64 x) noexcept {
+    if (x < -1.0 || x > 1.0 || is_nan(x)) return kNaN;
+    if (x == 1.0) return 90.0;
+    if (x == -1.0) return -90.0;
+    if (x == 0.0) return x;
+    return rad_to_deg(asin(x));
+}
+
+[[nodiscard]] inline f32 asind(f32 x) noexcept {
+    if (x < -1.0f || x > 1.0f || is_nan(x)) return kNaNF;
+    return as<f32>(asind(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 acosd(f64 x) noexcept {
+    if (x < -1.0 || x > 1.0 || is_nan(x)) return kNaN;
+    if (x == 1.0) return 0.0;
+    if (x == 0.0) return 90.0;
+    if (x == -1.0) return 180.0;
+    return rad_to_deg(acos(x));
+}
+
+[[nodiscard]] inline f32 acosd(f32 x) noexcept {
+    if (x < -1.0f || x > 1.0f || is_nan(x)) return kNaNF;
+    return as<f32>(acosd(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 atand(f64 x) noexcept {
+    if (is_nan(x)) return x;
+    if (x == 0.0) return x;
+    if (x == 1.0) return 45.0;
+    if (x == -1.0) return -45.0;
+    if (is_inf(x)) return copysign(90.0, x);
+    return rad_to_deg(atan(x));
+}
+
+[[nodiscard]] inline f32 atand(f32 x) noexcept {
+    if (is_nan(x)) return x;
+    return as<f32>(atand(as<f64>(x)));
+}
+
+[[nodiscard]] inline f64 atan2d(f64 y, f64 x) noexcept {
+    if (is_nan(y) || is_nan(x)) return kNaN;
+    return rad_to_deg(atan2(y, x));
+}
+
+[[nodiscard]] inline f32 atan2d(f32 y, f32 x) noexcept {
+    if (is_nan(y) || is_nan(x)) return kNaNF;
+    return as<f32>(rad_to_deg(atan2(as<f64>(y), as<f64>(x))));
+}
+
+[[nodiscard]] inline f64 wrap_to_pi(f64 x) noexcept { return detail::wrap_to_sym(x, kPi, kTau); }
+[[nodiscard]] inline f32 wrap_to_pi(f32 x) noexcept { return detail::wrap_to_sym(x, kPiF, kTauF); }
+[[nodiscard]] inline f64 wrap_to_2pi(f64 x) noexcept { return detail::wrap_to_upper(x, kTau); }
+[[nodiscard]] inline f32 wrap_to_2pi(f32 x) noexcept { return detail::wrap_to_upper(x, kTauF); }
+[[nodiscard]] inline f64 wrap_to_180(f64 x) noexcept { return detail::wrap_to_sym(x, 180.0, 360.0); }
+[[nodiscard]] inline f32 wrap_to_180(f32 x) noexcept { return detail::wrap_to_sym(x, 180.0f, 360.0f); }
+[[nodiscard]] inline f64 wrap_to_360(f64 x) noexcept { return detail::wrap_to_upper(x, 360.0); }
+[[nodiscard]] inline f32 wrap_to_360(f32 x) noexcept { return detail::wrap_to_upper(x, 360.0f); }
+
+// ============================================================================
+// 8. Interpolation, Smoothstep & Approximate Equality
 // ============================================================================
 
 template <typename T>
