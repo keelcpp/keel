@@ -159,12 +159,164 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
     return cp;
 }
 
-// Finds the `[start, end)` byte range of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`.
+// Finds the `[start, end)` byte range of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`
+// starting at or after byte offset `from`.
 [[nodiscard]] Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
-    StringRef haystack, StringRef needle) noexcept;
+    StringRef haystack, StringRef needle, usize from = 0) noexcept;
 
-// Returns the starting byte offset of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`,
-// or `kInvalidIndex` (`npos`) if not found.
-[[nodiscard]] usize utf8_find_case_insensitive(StringRef haystack, StringRef needle) noexcept;
+// Returns the starting byte offset of the first UTF-8 case-insensitive occurrence of `needle` inside `haystack`
+// starting at or after byte offset `from`, or `kInvalidIndex` (`npos`) if not found.
+[[nodiscard]] usize utf8_find_case_insensitive(StringRef haystack, StringRef needle, usize from = 0) noexcept;
+
+// Decoded UTF-8 codepoint together with its `[offset, offset + len)` byte span inside the source string.
+struct Utf8CodepointSpan {
+    usize offset = 0;
+    usize len = 0;
+    u32 codepoint = 0;
+
+    [[nodiscard]] constexpr bool operator==(const Utf8CodepointSpan&) const noexcept = default;
+};
+
+// Zero-allocation lazy forward iterator over decoded UTF-8 codepoints (`u32`).
+class Utf8CodepointIterator {
+public:
+    using value_type = u32;
+    using difference_type = isize;
+    using reference = u32;
+    using pointer = ArrowProxy<u32>;
+
+    constexpr Utf8CodepointIterator() noexcept = default;
+
+    explicit Utf8CodepointIterator(StringRef str, usize pos = 0) noexcept : m_str(str), m_pos(pos) {
+        advance();
+    }
+
+    [[nodiscard]] constexpr u32 operator*() const noexcept { return m_cp; }
+    [[nodiscard]] constexpr pointer operator->() const noexcept { return pointer{m_cp}; }
+
+    Utf8CodepointIterator& operator++() noexcept {
+        advance();
+        return *this;
+    }
+
+    Utf8CodepointIterator operator++(i32) noexcept {
+        Utf8CodepointIterator tmp = *this;
+        advance();
+        return tmp;
+    }
+
+    [[nodiscard]] constexpr bool operator==(const Utf8CodepointIterator& other) const noexcept {
+        return m_cur_off == other.m_cur_off;
+    }
+    [[nodiscard]] constexpr bool operator!=(const Utf8CodepointIterator& other) const noexcept {
+        return m_cur_off != other.m_cur_off;
+    }
+
+private:
+    void advance() noexcept {
+        if (m_pos >= m_str.size()) {
+            m_cur_off = kInvalidIndex;
+            m_cp = 0;
+            return;
+        }
+        m_cur_off = m_pos;
+        m_cp = utf8_decode_next(m_str, m_pos);
+    }
+
+    StringRef m_str{};
+    usize m_pos = 0;
+    usize m_cur_off = kInvalidIndex;
+    u32 m_cp = 0;
+};
+
+class Utf8CodepointView {
+public:
+    using value_type = u32;
+    using iterator = Utf8CodepointIterator;
+    using const_iterator = Utf8CodepointIterator;
+
+    explicit constexpr Utf8CodepointView(StringRef str) noexcept : m_str(str) {}
+
+    [[nodiscard]] Utf8CodepointIterator begin() const noexcept { return Utf8CodepointIterator(m_str, 0); }
+    [[nodiscard]] constexpr Utf8CodepointIterator end() const noexcept { return Utf8CodepointIterator(); }
+    [[nodiscard]] Utf8CodepointIterator cbegin() const noexcept { return begin(); }
+    [[nodiscard]] constexpr Utf8CodepointIterator cend() const noexcept { return end(); }
+
+private:
+    StringRef m_str{};
+};
+
+// Zero-allocation lazy forward iterator over `{offset, len, codepoint}` spans in a UTF-8 string.
+class Utf8CodepointSpanIterator {
+public:
+    using value_type = Utf8CodepointSpan;
+    using difference_type = isize;
+    using reference = Utf8CodepointSpan;
+    using pointer = ArrowProxy<Utf8CodepointSpan>;
+
+    constexpr Utf8CodepointSpanIterator() noexcept = default;
+
+    explicit Utf8CodepointSpanIterator(StringRef str, usize pos = 0) noexcept : m_str(str), m_pos(pos) {
+        advance();
+    }
+
+    [[nodiscard]] constexpr Utf8CodepointSpan operator*() const noexcept { return m_cur; }
+    [[nodiscard]] constexpr pointer operator->() const noexcept { return pointer{m_cur}; }
+
+    Utf8CodepointSpanIterator& operator++() noexcept {
+        advance();
+        return *this;
+    }
+
+    Utf8CodepointSpanIterator operator++(i32) noexcept {
+        Utf8CodepointSpanIterator tmp = *this;
+        advance();
+        return tmp;
+    }
+
+    [[nodiscard]] constexpr bool operator==(const Utf8CodepointSpanIterator& other) const noexcept {
+        return m_cur.offset == other.m_cur.offset;
+    }
+    [[nodiscard]] constexpr bool operator!=(const Utf8CodepointSpanIterator& other) const noexcept {
+        return m_cur.offset != other.m_cur.offset;
+    }
+
+private:
+    void advance() noexcept {
+        if (m_pos >= m_str.size()) {
+            m_cur = Utf8CodepointSpan{kInvalidIndex, 0, 0};
+            return;
+        }
+        const usize start = m_pos;
+        const u32 cp = utf8_decode_next(m_str, m_pos);
+        m_cur = Utf8CodepointSpan{start, m_pos - start, cp};
+    }
+
+    StringRef m_str{};
+    usize m_pos = 0;
+    Utf8CodepointSpan m_cur{kInvalidIndex, 0, 0};
+};
+
+class Utf8CodepointSpanView {
+public:
+    using value_type = Utf8CodepointSpan;
+    using iterator = Utf8CodepointSpanIterator;
+    using const_iterator = Utf8CodepointSpanIterator;
+
+    explicit constexpr Utf8CodepointSpanView(StringRef str) noexcept : m_str(str) {}
+
+    [[nodiscard]] Utf8CodepointSpanIterator begin() const noexcept { return Utf8CodepointSpanIterator(m_str, 0); }
+    [[nodiscard]] constexpr Utf8CodepointSpanIterator end() const noexcept { return Utf8CodepointSpanIterator(); }
+    [[nodiscard]] Utf8CodepointSpanIterator cbegin() const noexcept { return begin(); }
+    [[nodiscard]] constexpr Utf8CodepointSpanIterator cend() const noexcept { return end(); }
+
+private:
+    StringRef m_str{};
+};
+
+[[nodiscard]] constexpr Utf8CodepointView utf8_codepoints(StringRef str) noexcept { return Utf8CodepointView(str); }
+[[nodiscard]] constexpr Utf8CodepointSpanView utf8_codepoint_spans(StringRef str) noexcept {
+    return Utf8CodepointSpanView(str);
+}
 
 } // namespace keel

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/bits.h"
+#include "keel/iter.h"
 #include "keel/memory.h"
 #include "keel/ref.h"
 
@@ -36,19 +37,37 @@ public:
         const V& value;
     };
 
+    class ConstIterator;
+
     class Iterator {
+        friend class HashMap;
+        friend class ConstIterator;
+
     public:
+        using value_type = Entry;
+        using difference_type = isize;
+        using reference = Entry;
+        using pointer = ArrowProxy<Entry>;
+
+        constexpr Iterator() noexcept = default;
         constexpr Iterator(const u8* ctrl, const K* keys, V* vals, usize idx, usize cap) noexcept
             : m_ctrl(ctrl), m_keys(keys), m_vals(vals), m_idx(idx), m_cap(cap) {
             advance_to_occupied();
         }
 
         [[nodiscard]] constexpr Entry operator*() const noexcept { return Entry{m_keys[m_idx], m_vals[m_idx]}; }
+        [[nodiscard]] constexpr pointer operator->() const noexcept { return pointer{**this}; }
 
         constexpr Iterator& operator++() noexcept {
             ++m_idx;
             advance_to_occupied();
             return *this;
+        }
+
+        constexpr Iterator operator++(i32) noexcept {
+            Iterator tmp = *this;
+            ++(*this);
+            return tmp;
         }
 
         [[nodiscard]] constexpr bool operator==(const Iterator& other) const noexcept { return m_idx == other.m_idx; }
@@ -69,15 +88,27 @@ public:
     };
 
     class ConstIterator {
+        friend class HashMap;
+
     public:
+        using value_type = ConstEntry;
+        using difference_type = isize;
+        using reference = ConstEntry;
+        using pointer = ArrowProxy<ConstEntry>;
+
+        constexpr ConstIterator() noexcept = default;
         constexpr ConstIterator(const u8* ctrl, const K* keys, const V* vals, usize idx, usize cap) noexcept
             : m_ctrl(ctrl), m_keys(keys), m_vals(vals), m_idx(idx), m_cap(cap) {
             advance_to_occupied();
         }
 
+        constexpr ConstIterator(const Iterator& it) noexcept
+            : m_ctrl(it.m_ctrl), m_keys(it.m_keys), m_vals(it.m_vals), m_idx(it.m_idx), m_cap(it.m_cap) {}
+
         [[nodiscard]] constexpr ConstEntry operator*() const noexcept {
             return ConstEntry{m_keys[m_idx], m_vals[m_idx]};
         }
+        [[nodiscard]] constexpr pointer operator->() const noexcept { return pointer{**this}; }
 
         constexpr ConstIterator& operator++() noexcept {
             ++m_idx;
@@ -85,11 +116,23 @@ public:
             return *this;
         }
 
+        constexpr ConstIterator operator++(i32) noexcept {
+            ConstIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
         [[nodiscard]] constexpr bool operator==(const ConstIterator& other) const noexcept {
             return m_idx == other.m_idx;
         }
         [[nodiscard]] constexpr bool operator!=(const ConstIterator& other) const noexcept {
             return m_idx != other.m_idx;
+        }
+        [[nodiscard]] friend constexpr bool operator==(const Iterator& a, const ConstIterator& b) noexcept {
+            return a.m_idx == b.m_idx;
+        }
+        [[nodiscard]] friend constexpr bool operator!=(const Iterator& a, const ConstIterator& b) noexcept {
+            return a.m_idx != b.m_idx;
         }
 
     private:
@@ -105,6 +148,155 @@ public:
         usize m_idx = 0;
         usize m_cap = 0;
     };
+
+    class KeyIterator {
+    public:
+        using value_type = K;
+        using difference_type = isize;
+        using reference = const K&;
+        using pointer = const K*;
+
+        constexpr KeyIterator() noexcept = default;
+        constexpr KeyIterator(const u8* ctrl, const K* keys, usize idx, usize cap) noexcept
+            : m_ctrl(ctrl), m_keys(keys), m_idx(idx), m_cap(cap) {
+            while (m_idx < m_cap && !is_occupied(m_ctrl[m_idx])) ++m_idx;
+        }
+
+        [[nodiscard]] constexpr const K& operator*() const noexcept { return m_keys[m_idx]; }
+        [[nodiscard]] constexpr const K* operator->() const noexcept { return &m_keys[m_idx]; }
+
+        constexpr KeyIterator& operator++() noexcept {
+            ++m_idx;
+            while (m_idx < m_cap && !is_occupied(m_ctrl[m_idx])) ++m_idx;
+            return *this;
+        }
+
+        constexpr KeyIterator operator++(i32) noexcept {
+            KeyIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+        [[nodiscard]] constexpr bool operator==(const KeyIterator& other) const noexcept {
+            return m_idx == other.m_idx;
+        }
+        [[nodiscard]] constexpr bool operator!=(const KeyIterator& other) const noexcept {
+            return m_idx != other.m_idx;
+        }
+
+    private:
+        const u8* m_ctrl = nullptr;
+        const K* m_keys = nullptr;
+        usize m_idx = 0;
+        usize m_cap = 0;
+    };
+
+    template <bool IsConstVal> class ValueIterator {
+    public:
+        using ValPtr = Conditional<IsConstVal, const V*, V*>;
+        using value_type = V;
+        using difference_type = isize;
+        using reference = Conditional<IsConstVal, const V&, V&>;
+        using pointer = ValPtr;
+
+        constexpr ValueIterator() noexcept = default;
+        constexpr ValueIterator(const u8* ctrl, ValPtr vals, usize idx, usize cap) noexcept
+            : m_ctrl(ctrl), m_vals(vals), m_idx(idx), m_cap(cap) {
+            while (m_idx < m_cap && !is_occupied(m_ctrl[m_idx])) ++m_idx;
+        }
+
+        constexpr ValueIterator(const ValueIterator<false>& other) noexcept
+            requires IsConstVal
+            : m_ctrl(other.ctrl_ptr()), m_vals(other.vals_ptr()), m_idx(other.slot_index()), m_cap(other.cap()) {}
+
+        [[nodiscard]] constexpr const u8* ctrl_ptr() const noexcept { return m_ctrl; }
+        [[nodiscard]] constexpr ValPtr vals_ptr() const noexcept { return m_vals; }
+        [[nodiscard]] constexpr usize slot_index() const noexcept { return m_idx; }
+        [[nodiscard]] constexpr usize cap() const noexcept { return m_cap; }
+
+        [[nodiscard]] constexpr reference operator*() const noexcept { return m_vals[m_idx]; }
+        [[nodiscard]] constexpr pointer operator->() const noexcept { return &m_vals[m_idx]; }
+
+        constexpr ValueIterator& operator++() noexcept {
+            ++m_idx;
+            while (m_idx < m_cap && !is_occupied(m_ctrl[m_idx])) ++m_idx;
+            return *this;
+        }
+
+        constexpr ValueIterator operator++(i32) noexcept {
+            ValueIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+        template <bool OtherConst>
+        [[nodiscard]] friend constexpr bool operator==(const ValueIterator& a,
+                                                       const ValueIterator<OtherConst>& b) noexcept {
+            return a.m_idx == b.slot_index();
+        }
+        template <bool OtherConst>
+        [[nodiscard]] friend constexpr bool operator!=(const ValueIterator& a,
+                                                       const ValueIterator<OtherConst>& b) noexcept {
+            return a.m_idx != b.slot_index();
+        }
+
+    private:
+        const u8* m_ctrl = nullptr;
+        ValPtr m_vals = nullptr;
+        usize m_idx = 0;
+        usize m_cap = 0;
+    };
+
+    class KeyView {
+    public:
+        using value_type = K;
+        using iterator = KeyIterator;
+        using const_iterator = KeyIterator;
+
+        constexpr KeyView(const u8* ctrl, const K* keys, usize cap) noexcept
+            : m_ctrl(ctrl), m_keys(keys), m_cap(cap) {}
+
+        [[nodiscard]] constexpr KeyIterator begin() const noexcept { return KeyIterator(m_ctrl, m_keys, 0, m_cap); }
+        [[nodiscard]] constexpr KeyIterator end() const noexcept { return KeyIterator(m_ctrl, m_keys, m_cap, m_cap); }
+        [[nodiscard]] constexpr KeyIterator cbegin() const noexcept { return begin(); }
+        [[nodiscard]] constexpr KeyIterator cend() const noexcept { return end(); }
+
+    private:
+        const u8* m_ctrl = nullptr;
+        const K* m_keys = nullptr;
+        usize m_cap = 0;
+    };
+
+    template <bool IsConstVal> class ValueView {
+    public:
+        using ValPtr = Conditional<IsConstVal, const V*, V*>;
+        using value_type = V;
+        using iterator = ValueIterator<IsConstVal>;
+        using const_iterator = ValueIterator<true>;
+
+        constexpr ValueView(const u8* ctrl, ValPtr vals, usize cap) noexcept
+            : m_ctrl(ctrl), m_vals(vals), m_cap(cap) {}
+
+        [[nodiscard]] constexpr iterator begin() const noexcept { return iterator(m_ctrl, m_vals, 0, m_cap); }
+        [[nodiscard]] constexpr iterator end() const noexcept { return iterator(m_ctrl, m_vals, m_cap, m_cap); }
+        [[nodiscard]] constexpr const_iterator cbegin() const noexcept {
+            return const_iterator(m_ctrl, m_vals, 0, m_cap);
+        }
+        [[nodiscard]] constexpr const_iterator cend() const noexcept {
+            return const_iterator(m_ctrl, m_vals, m_cap, m_cap);
+        }
+
+    private:
+        const u8* m_ctrl = nullptr;
+        ValPtr m_vals = nullptr;
+        usize m_cap = 0;
+    };
+
+    using value_type = Entry;
+    using iterator = Iterator;
+    using const_iterator = ConstIterator;
+    using size_type = usize;
+    using difference_type = isize;
 
     HashMap() noexcept : m_alloc(default_allocator()) {}
     explicit HashMap(Allocator* alloc) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
@@ -179,6 +371,14 @@ public:
     [[nodiscard]] Iterator end() noexcept { return Iterator(m_ctrl, m_keys, m_vals, m_cap, m_cap); }
     [[nodiscard]] ConstIterator begin() const noexcept { return ConstIterator(m_ctrl, m_keys, m_vals, 0, m_cap); }
     [[nodiscard]] ConstIterator end() const noexcept { return ConstIterator(m_ctrl, m_keys, m_vals, m_cap, m_cap); }
+    [[nodiscard]] ConstIterator cbegin() const noexcept { return ConstIterator(m_ctrl, m_keys, m_vals, 0, m_cap); }
+    [[nodiscard]] ConstIterator cend() const noexcept { return ConstIterator(m_ctrl, m_keys, m_vals, m_cap, m_cap); }
+
+    [[nodiscard]] KeyView keys() const noexcept KEEL_LIFETIMEBOUND { return KeyView(m_ctrl, m_keys, m_cap); }
+    [[nodiscard]] ValueView<false> values() noexcept KEEL_LIFETIMEBOUND { return ValueView<false>(m_ctrl, m_vals, m_cap); }
+    [[nodiscard]] ValueView<true> values() const noexcept KEEL_LIFETIMEBOUND {
+        return ValueView<true>(m_ctrl, m_vals, m_cap);
+    }
 
     void clear() noexcept {
         destroy_elements();
@@ -207,6 +407,20 @@ public:
     template <typename KeyLike> [[nodiscard]] const V* get(const KeyLike& key) const noexcept {
         const usize idx = find_slot(key);
         return (idx != kInvalidIndex) ? &m_vals[idx] : nullptr;
+    }
+
+    template <typename KeyLike> [[nodiscard]] Iterator find(const KeyLike& key) noexcept {
+        const usize idx = find_slot(key);
+        return (idx != kInvalidIndex)
+            ? Iterator(m_ctrl, m_keys, m_vals, idx, m_cap)
+            : end();
+    }
+
+    template <typename KeyLike> [[nodiscard]] ConstIterator find(const KeyLike& key) const noexcept {
+        const usize idx = find_slot(key);
+        return (idx != kInvalidIndex)
+            ? ConstIterator(m_ctrl, m_keys, m_vals, idx, m_cap)
+            : end();
     }
 
     template <typename KeyLike> [[nodiscard]] bool contains(const KeyLike& key) const noexcept {
@@ -282,15 +496,73 @@ public:
     template <typename KeyLike> bool remove(const KeyLike& key) noexcept {
         const usize idx = find_slot(key);
         if (idx == kInvalidIndex) return false;
-        m_keys[idx].~K();
-        m_vals[idx].~V();
-        m_ctrl[idx] = kCtrlDeleted;
-        --m_size;
-        ++m_tombstones;
+        erase_slot(idx);
         return true;
     }
 
+    // O(1) iterator erasure without rehashing; returns iterator to the next occupied entry.
+    Iterator erase(Iterator it) noexcept {
+        KEEL_BOUNDS_ASSERT(it.m_ctrl == m_ctrl && it.m_idx < m_cap && is_occupied(m_ctrl[it.m_idx]));
+        const usize idx = it.m_idx;
+        erase_slot(idx);
+        return Iterator(m_ctrl, m_keys, m_vals, idx + 1, m_cap);
+    }
+
+    // Keeps entries where `pred(key, value)` or `pred(Entry{key, value})` returns true; returns number removed.
+    template <typename Pred> usize retain(Pred&& pred) {
+        if (m_size == 0) return 0;
+        usize removed = 0;
+        for (usize i = 0; i < m_cap; ++i) {
+            if (is_occupied(m_ctrl[i])) {
+                bool keep = false;
+                if constexpr (requires { pred(m_keys[i], m_vals[i]); }) {
+                    keep = pred(as_const_ref(m_keys[i]), m_vals[i]) ? true : false;
+                } else {
+                    keep = pred(Entry{m_keys[i], m_vals[i]}) ? true : false;
+                }
+                if (!keep) {
+                    erase_slot(i);
+                    ++removed;
+                }
+            }
+        }
+        return removed;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const K& k, V& v) {
+            if constexpr (requires { pred(k, v); }) {
+                return pred(k, v) ? false : true;
+            } else {
+                return pred(Entry{k, v}) ? false : true;
+            }
+        });
+    }
+
 private:
+    static constexpr const K& as_const_ref(const K& k) noexcept { return k; }
+
+    void erase_slot(usize idx) noexcept {
+        m_keys[idx].~K();
+        m_vals[idx].~V();
+        --m_size;
+        const usize mask = m_cap - 1;
+        if (m_ctrl[(idx + 1) & mask] == kCtrlEmpty) {
+            m_ctrl[idx] = kCtrlEmpty;
+            usize cur = idx;
+            while (m_tombstones > 0) {
+                const usize prev = (cur - 1) & mask;
+                if (m_ctrl[prev] != kCtrlDeleted) break;
+                m_ctrl[prev] = kCtrlEmpty;
+                --m_tombstones;
+                cur = prev;
+            }
+        } else {
+            m_ctrl[idx] = kCtrlDeleted;
+            ++m_tombstones;
+        }
+    }
+
     template <typename KeyLike> [[nodiscard]] usize find_slot(const KeyLike& key) const noexcept {
         if (m_size == 0) return kInvalidIndex;
         const u64 h = HashFn{}(key);

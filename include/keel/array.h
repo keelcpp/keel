@@ -7,7 +7,7 @@
 namespace keel {
 
 // Move-only dynamic array. Pointers to elements may be invalidated on growth.
-template <typename T> class Array {
+template <typename T> class Array : public detail::SpanReadMixin<Array<T>, T> {
     static_assert(IsNothrowMoveConstructible<T>, "Array<T> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "Array<T> requires noexcept destructor");
 
@@ -329,6 +329,23 @@ public:
         if constexpr (!IsTriviallyDestructible<T>) {
             m_data[m_size].~T();
         }
+    }
+
+    template <typename Pred> usize retain(Pred&& pred) {
+        usize dst = 0;
+        for (usize i = 0; i < m_size; ++i) {
+            if (pred(m_data[i])) {
+                if (dst != i) m_data[dst] = keel::move(m_data[i]);
+                ++dst;
+            }
+        }
+        const usize removed = m_size - dst;
+        resize(dst);
+        return removed;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const T& item) { return !pred(item); });
     }
 
     [[nodiscard]] friend bool operator==(const Array& a, const Array& b) noexcept

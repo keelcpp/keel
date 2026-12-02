@@ -30,7 +30,7 @@ namespace detail {
 } // namespace detail
 
 // Move-only UTF-8 string without SSO. Always null-terminated via c_str().
-class String {
+class String : public detail::StringReadMixin<String> {
 public:
     String() noexcept : m_alloc(default_allocator()) {}
     explicit String(Allocator* alloc) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
@@ -240,53 +240,6 @@ public:
 
     void erase(usize i) noexcept { remove_at(i); }
 
-    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
-        return as_ref().substr(offset, count);
-    }
-    [[nodiscard]] bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
-    [[nodiscard]] bool starts_with(char c) const noexcept { return as_ref().starts_with(c); }
-    [[nodiscard]] bool ends_with(StringRef suffix) const noexcept { return as_ref().ends_with(suffix); }
-    [[nodiscard]] bool ends_with(char c) const noexcept { return as_ref().ends_with(c); }
-    [[nodiscard]] bool contains(StringRef needle) const noexcept { return as_ref().contains(needle); }
-    [[nodiscard]] bool contains(char c) const noexcept { return as_ref().contains(c); }
-    [[nodiscard]] usize find(StringRef needle, usize from = 0) const noexcept { return as_ref().find(needle, from); }
-    [[nodiscard]] usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
-    [[nodiscard]] usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
-    [[nodiscard]] usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
-    [[nodiscard]] StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
-    [[nodiscard]] StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
-    [[nodiscard]] bool equals_ignore_ascii_case(StringRef other) const noexcept {
-        return as_ref().equals_ignore_ascii_case(other);
-    }
-    [[nodiscard]] bool starts_with_ignore_ascii_case(StringRef prefix) const noexcept {
-        return as_ref().starts_with_ignore_ascii_case(prefix);
-    }
-    [[nodiscard]] bool ends_with_ignore_ascii_case(StringRef suffix) const noexcept {
-        return as_ref().ends_with_ignore_ascii_case(suffix);
-    }
-    [[nodiscard]] usize find_ignore_ascii_case(StringRef needle, usize from = 0) const noexcept {
-        return as_ref().find_ignore_ascii_case(needle, from);
-    }
-    [[nodiscard]] bool contains_ignore_ascii_case(StringRef needle) const noexcept {
-        return as_ref().contains_ignore_ascii_case(needle);
-    }
-    [[nodiscard]] i32 compare_ignore_ascii_case(StringRef other) const noexcept {
-        return as_ref().compare_ignore_ascii_case(other);
-    }
-    [[nodiscard]] bool is_one_of(std::initializer_list<StringRef> options) const noexcept {
-        return as_ref().is_one_of(options);
-    }
-    [[nodiscard]] bool is_one_of(ArrayRef<StringRef> options) const noexcept {
-        return as_ref().is_one_of(options);
-    }
-    [[nodiscard]] bool is_one_of_ignore_ascii_case(std::initializer_list<StringRef> options) const noexcept {
-        return as_ref().is_one_of_ignore_ascii_case(options);
-    }
-    [[nodiscard]] bool is_one_of_ignore_ascii_case(ArrayRef<StringRef> options) const noexcept {
-        return as_ref().is_one_of_ignore_ascii_case(options);
-    }
-
     void to_ascii_lower_in_place() noexcept {
         for (usize i = 0; i < m_size; ++i) {
             m_data[i] = detail::to_ascii_lower(m_data[i]);
@@ -345,7 +298,7 @@ template <> struct Equal<String> {
 
 // Small-buffer optimized dynamic UTF-8 string: stores up to N - 1 chars (+ '\0') inline on the stack,
 // and spills to Allocator when size >= N. Never stores a self-referential pointer (`m_heap == nullptr` when inline).
-template <usize N = 64> class SmallString {
+template <usize N = 64> class SmallString : public detail::StringReadMixin<SmallString<N>> {
     static_assert(N > 1, "SmallString inline capacity N must be greater than 1");
 
 public:
@@ -571,53 +524,6 @@ public:
 
     void erase(usize i) noexcept { remove_at(i); }
 
-    [[nodiscard]] StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
-        return as_ref().substr(offset, count);
-    }
-    [[nodiscard]] bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
-    [[nodiscard]] bool starts_with(char c) const noexcept { return as_ref().starts_with(c); }
-    [[nodiscard]] bool ends_with(StringRef suffix) const noexcept { return as_ref().ends_with(suffix); }
-    [[nodiscard]] bool ends_with(char c) const noexcept { return as_ref().ends_with(c); }
-    [[nodiscard]] bool contains(StringRef needle) const noexcept { return as_ref().contains(needle); }
-    [[nodiscard]] bool contains(char c) const noexcept { return as_ref().contains(c); }
-    [[nodiscard]] usize find(StringRef needle, usize from = 0) const noexcept { return as_ref().find(needle, from); }
-    [[nodiscard]] usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
-    [[nodiscard]] usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
-    [[nodiscard]] usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
-    [[nodiscard]] StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
-    [[nodiscard]] StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
-    [[nodiscard]] bool equals_ignore_ascii_case(StringRef other) const noexcept {
-        return as_ref().equals_ignore_ascii_case(other);
-    }
-    [[nodiscard]] bool starts_with_ignore_ascii_case(StringRef prefix) const noexcept {
-        return as_ref().starts_with_ignore_ascii_case(prefix);
-    }
-    [[nodiscard]] bool ends_with_ignore_ascii_case(StringRef suffix) const noexcept {
-        return as_ref().ends_with_ignore_ascii_case(suffix);
-    }
-    [[nodiscard]] usize find_ignore_ascii_case(StringRef needle, usize from = 0) const noexcept {
-        return as_ref().find_ignore_ascii_case(needle, from);
-    }
-    [[nodiscard]] bool contains_ignore_ascii_case(StringRef needle) const noexcept {
-        return as_ref().contains_ignore_ascii_case(needle);
-    }
-    [[nodiscard]] i32 compare_ignore_ascii_case(StringRef other) const noexcept {
-        return as_ref().compare_ignore_ascii_case(other);
-    }
-    [[nodiscard]] bool is_one_of(std::initializer_list<StringRef> options) const noexcept {
-        return as_ref().is_one_of(options);
-    }
-    [[nodiscard]] bool is_one_of(ArrayRef<StringRef> options) const noexcept {
-        return as_ref().is_one_of(options);
-    }
-    [[nodiscard]] bool is_one_of_ignore_ascii_case(std::initializer_list<StringRef> options) const noexcept {
-        return as_ref().is_one_of_ignore_ascii_case(options);
-    }
-    [[nodiscard]] bool is_one_of_ignore_ascii_case(ArrayRef<StringRef> options) const noexcept {
-        return as_ref().is_one_of_ignore_ascii_case(options);
-    }
-
     void to_ascii_lower_in_place() noexcept {
         char* p = data();
         for (usize i = 0; i < m_size; ++i) {
@@ -717,7 +623,7 @@ template <usize N> struct Equal<SmallString<N>> {
 // Pure stack-allocated fixed-capacity UTF-8 string (Rule of Zero, trivially copyable, zero heap allocations).
 // Stores up to N - 1 bytes (+ '\0') directly inside `m_buf[N]`; truncating methods (`assign`/`append`) clamp safely
 // at UTF-8 codepoint boundaries, while `try_assign`/`try_append`/`try_push_back` reject overflow explicitly.
-template <usize N = 64> class FixedString {
+template <usize N = 64> class FixedString : public detail::StringReadMixin<FixedString<N>> {
     static_assert(N > 1, "FixedString buffer size N must be greater than 1");
 
 public:
@@ -932,24 +838,17 @@ public:
         return m_buf[m_size - 1];
     }
 
-    [[nodiscard]] constexpr StringRef substr(usize offset, usize count = StringRef::npos) const noexcept KEEL_LIFETIMEBOUND {
-        return as_ref().substr(offset, count);
+    constexpr void to_ascii_lower_in_place() noexcept {
+        for (u32 i = 0; i < m_size; ++i) {
+            m_buf[i] = detail::to_ascii_lower(m_buf[i]);
+        }
     }
-    [[nodiscard]] constexpr bool starts_with(StringRef prefix) const noexcept { return as_ref().starts_with(prefix); }
-    [[nodiscard]] constexpr bool starts_with(char c) const noexcept { return as_ref().starts_with(c); }
-    [[nodiscard]] constexpr bool ends_with(StringRef suffix) const noexcept { return as_ref().ends_with(suffix); }
-    [[nodiscard]] constexpr bool ends_with(char c) const noexcept { return as_ref().ends_with(c); }
-    [[nodiscard]] constexpr bool contains(StringRef needle) const noexcept { return as_ref().contains(needle); }
-    [[nodiscard]] constexpr bool contains(char c) const noexcept { return as_ref().contains(c); }
-    [[nodiscard]] constexpr usize find(StringRef needle, usize from = 0) const noexcept {
-        return as_ref().find(needle, from);
+
+    constexpr void to_ascii_upper_in_place() noexcept {
+        for (u32 i = 0; i < m_size; ++i) {
+            m_buf[i] = detail::to_ascii_upper(m_buf[i]);
+        }
     }
-    [[nodiscard]] constexpr usize find(char c, usize from = 0) const noexcept { return as_ref().find(c, from); }
-    [[nodiscard]] constexpr usize rfind(StringRef needle) const noexcept { return as_ref().rfind(needle); }
-    [[nodiscard]] constexpr usize rfind(char c) const noexcept { return as_ref().rfind(c); }
-    [[nodiscard]] constexpr StringRef trim() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim(); }
-    [[nodiscard]] constexpr StringRef trim_left() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_left(); }
-    [[nodiscard]] constexpr StringRef trim_right() const noexcept KEEL_LIFETIMEBOUND { return as_ref().trim_right(); }
 
     [[nodiscard]] constexpr bool operator==(const FixedString& other) const noexcept {
         return as_ref() == other.as_ref();

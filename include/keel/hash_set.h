@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/bits.h"
+#include "keel/iter.h"
 #include "keel/memory.h"
 #include "keel/ref.h"
 
@@ -19,18 +20,33 @@ template <typename K, typename HashFn = Hash<K>, typename EqualFn = Equal<K>> cl
 
 public:
     class ConstIterator {
+        friend class HashSet;
+
     public:
+        using value_type = K;
+        using difference_type = isize;
+        using reference = const K&;
+        using pointer = const K*;
+
+        constexpr ConstIterator() noexcept = default;
         constexpr ConstIterator(const u8* ctrl, const K* keys, usize idx, usize cap) noexcept
             : m_ctrl(ctrl), m_keys(keys), m_idx(idx), m_cap(cap) {
             advance_to_occupied();
         }
 
         [[nodiscard]] constexpr const K& operator*() const noexcept { return m_keys[m_idx]; }
+        [[nodiscard]] constexpr const K* operator->() const noexcept { return &m_keys[m_idx]; }
 
         constexpr ConstIterator& operator++() noexcept {
             ++m_idx;
             advance_to_occupied();
             return *this;
+        }
+
+        constexpr ConstIterator operator++(i32) noexcept {
+            ConstIterator tmp = *this;
+            ++(*this);
+            return tmp;
         }
 
         [[nodiscard]] constexpr bool operator==(const ConstIterator& other) const noexcept {
@@ -52,6 +68,13 @@ public:
         usize m_idx = 0;
         usize m_cap = 0;
     };
+
+    using Iterator = ConstIterator;
+    using value_type = K;
+    using iterator = ConstIterator;
+    using const_iterator = ConstIterator;
+    using size_type = usize;
+    using difference_type = isize;
 
     HashSet() noexcept : m_alloc(default_allocator()) {}
     explicit HashSet(Allocator* alloc) noexcept : m_alloc(alloc ? alloc : default_allocator()) {}
@@ -118,6 +141,8 @@ public:
 
     [[nodiscard]] ConstIterator begin() const noexcept { return ConstIterator(m_ctrl, m_keys, 0, m_cap); }
     [[nodiscard]] ConstIterator end() const noexcept { return ConstIterator(m_ctrl, m_keys, m_cap, m_cap); }
+    [[nodiscard]] ConstIterator cbegin() const noexcept { return begin(); }
+    [[nodiscard]] ConstIterator cend() const noexcept { return end(); }
 
     void clear() noexcept {
         destroy_elements();
@@ -136,6 +161,16 @@ public:
         if (needed_cap > m_cap) {
             rehash(keel::max<usize>(needed_cap, 8));
         }
+    }
+
+    template <typename KeyLike> [[nodiscard]] const K* get(const KeyLike& key) const noexcept {
+        const usize idx = find_slot(key);
+        return (idx != kInvalidIndex) ? &m_keys[idx] : nullptr;
+    }
+
+    template <typename KeyLike> [[nodiscard]] ConstIterator find(const KeyLike& key) const noexcept {
+        const usize idx = find_slot(key);
+        return (idx != kInvalidIndex) ? ConstIterator(m_ctrl, m_keys, idx, m_cap) : end();
     }
 
     template <typename KeyLike> [[nodiscard]] bool contains(const KeyLike& key) const noexcept {
@@ -173,14 +208,57 @@ public:
     template <typename KeyLike> bool remove(const KeyLike& key) noexcept {
         const usize idx = find_slot(key);
         if (idx == kInvalidIndex) return false;
-        m_keys[idx].~K();
-        m_ctrl[idx] = kCtrlDeleted;
-        --m_size;
-        ++m_tombstones;
+        erase_slot(idx);
         return true;
     }
 
+    ConstIterator erase(ConstIterator it) noexcept {
+        KEEL_BOUNDS_ASSERT(it.m_ctrl == m_ctrl && it.m_idx < m_cap && is_occupied(m_ctrl[it.m_idx]));
+        const usize idx = it.m_idx;
+        erase_slot(idx);
+        return ConstIterator(m_ctrl, m_keys, idx + 1, m_cap);
+    }
+
+    template <typename Pred> usize retain(Pred&& pred) {
+        if (m_size == 0) return 0;
+        usize removed = 0;
+        for (usize i = 0; i < m_cap; ++i) {
+            if (is_occupied(m_ctrl[i])) {
+                const K& key_ref = m_keys[i];
+                if (!pred(key_ref)) {
+                    erase_slot(i);
+                    ++removed;
+                }
+            }
+        }
+        return removed;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const K& k) { return pred(k) ? false : true; });
+    }
+
 private:
+    void erase_slot(usize idx) noexcept {
+        m_keys[idx].~K();
+        --m_size;
+        const usize mask = m_cap - 1;
+        if (m_ctrl[(idx + 1) & mask] == kCtrlEmpty) {
+            m_ctrl[idx] = kCtrlEmpty;
+            usize cur = idx;
+            while (m_tombstones > 0) {
+                const usize prev = (cur - 1) & mask;
+                if (m_ctrl[prev] != kCtrlDeleted) break;
+                m_ctrl[prev] = kCtrlEmpty;
+                --m_tombstones;
+                cur = prev;
+            }
+        } else {
+            m_ctrl[idx] = kCtrlDeleted;
+            ++m_tombstones;
+        }
+    }
+
     template <typename KeyLike> [[nodiscard]] usize find_slot(const KeyLike& key) const noexcept {
         if (m_size == 0) return kInvalidIndex;
         const u64 h = HashFn{}(key);

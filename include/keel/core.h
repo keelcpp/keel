@@ -6,7 +6,7 @@
 #include <new>
 
 #define KEEL_VERSION_MAJOR 1
-#define KEEL_VERSION_MINOR 4
+#define KEEL_VERSION_MINOR 5
 #define KEEL_VERSION_PATCH 0
 #define KEEL_VERSION_CODE ((KEEL_VERSION_MAJOR * 10000) + (KEEL_VERSION_MINOR * 100) + KEEL_VERSION_PATCH)
 
@@ -214,6 +214,11 @@ inline constexpr bool IsFloatingPoint =
 
 template <typename T>
 inline constexpr bool IsArithmetic = IsIntegral<T> || IsFloatingPoint<T>;
+
+// True for types whose `operator==` is guaranteed to match raw byte equality (no padding, no -0.0/NaN, no custom ==).
+template <typename T>
+inline constexpr bool IsBytewiseEqualityComparable =
+    IsIntegral<RemoveCv<T>> || IsEnum<RemoveCv<T>> || IsPointer<RemoveCv<T>>;
 
 template <typename Base, typename Derived> inline constexpr bool IsBaseOf = __is_base_of(Base, Derived);
 

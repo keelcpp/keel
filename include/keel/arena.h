@@ -288,9 +288,13 @@ inline MutArrayRef<T> ArenaTemp::copy_slice(ArrayRef<T> src, usize align) const 
     return get_scratch(static_cast<Arena* const*>(nullptr), 0);
 }
 
+template <typename T> class ArenaArray;
+
 namespace detail {
 
-template <typename T, bool TriviallyDestructible = IsTriviallyDestructible<T>> struct ArenaArrayBase {
+template <typename T, bool TriviallyDestructible = IsTriviallyDestructible<T>>
+struct ArenaArrayBase : public SpanReadMixin<ArenaArray<T>, T> {
+protected:
     Arena* m_arena = nullptr;
     T* m_data = nullptr;
     u32 m_size = 0;
@@ -301,7 +305,8 @@ template <typename T, bool TriviallyDestructible = IsTriviallyDestructible<T>> s
     ~ArenaArrayBase() noexcept = default;
 };
 
-template <typename T> struct ArenaArrayBase<T, false> {
+template <typename T> struct ArenaArrayBase<T, false> : public SpanReadMixin<ArenaArray<T>, T> {
+protected:
     Arena* m_arena = nullptr;
     T* m_data = nullptr;
     u32 m_size = 0;
@@ -322,7 +327,7 @@ template <typename T> struct ArenaArrayBase<T, false> {
 // Arena-backed move-only contiguous dynamic array.
 // Trivially destructible when `T` is trivially destructible, and expands in-place via `Arena::try_extend`
 // when growing at the tip of the arena.
-template <typename T> class ArenaArray : private detail::ArenaArrayBase<T> {
+template <typename T> class ArenaArray : public detail::ArenaArrayBase<T> {
     static_assert(IsNothrowMoveConstructible<T>, "ArenaArray<T> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "ArenaArray<T> requires noexcept destructor");
 
@@ -615,6 +620,23 @@ public:
         if constexpr (!IsTriviallyDestructible<T>) {
             m_data[m_size].~T();
         }
+    }
+
+    template <typename Pred> usize retain(Pred&& pred) {
+        usize dst = 0;
+        const usize n = as<usize>(m_size);
+        for (usize i = 0; i < n; ++i) {
+            if (pred(m_data[i])) {
+                if (dst != i) m_data[dst] = keel::move(m_data[i]);
+                ++dst;
+            }
+        }
+        resize(dst);
+        return n - dst;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const T& item) { return !pred(item); });
     }
 
     [[nodiscard]] friend constexpr bool operator==(const ArenaArray& a, const ArenaArray& b) noexcept

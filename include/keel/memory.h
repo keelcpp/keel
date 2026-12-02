@@ -154,16 +154,26 @@ inline void mem_zero(void* dst, usize bytes) noexcept { mem_set(dst, 0, bytes); 
     if (bytes == 0) return 0;
     return as<i32>(__builtin_memcmp(a, b, bytes));
 }
+[[nodiscard]] inline const void* mem_chr(const void* hay, u8 byte, usize bytes) noexcept {
+    if (bytes == 0) return nullptr;
+    return __builtin_memchr(hay, as<i32>(byte), bytes);
+}
 #else
 void mem_copy(void* dst, const void* src, usize bytes) noexcept;
 void mem_move(void* dst, const void* src, usize bytes) noexcept;
 void mem_set(void* dst, u8 val, usize bytes) noexcept;
 inline void mem_zero(void* dst, usize bytes) noexcept { mem_set(dst, 0, bytes); }
 [[nodiscard]] i32 mem_cmp(const void* a, const void* b, usize bytes) noexcept;
+[[nodiscard]] const void* mem_chr(const void* hay, u8 byte, usize bytes) noexcept;
 #endif
 [[nodiscard]] inline bool mem_eq(const void* a, const void* b, usize bytes) noexcept {
     return bytes == 0 || mem_cmp(a, b, bytes) == 0;
 }
+
+// SIMD/SWAR + Two-Way O(N + M) byte and substring search primitives (zero heap allocations).
+[[nodiscard]] const void* mem_rchr(const void* hay, u8 byte, usize bytes) noexcept;
+[[nodiscard]] usize mem_find(const void* hay, usize hay_len, const void* needle, usize needle_len) noexcept;
+[[nodiscard]] usize mem_rfind(const void* hay, usize hay_len, const void* needle, usize needle_len) noexcept;
 
 namespace detail {
 template <typename T> [[nodiscard]] T clone_value(const T& item, Allocator* dst_alloc) {

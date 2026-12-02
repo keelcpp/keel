@@ -1444,8 +1444,12 @@ Optional<usize> thread_stack_remaining_bytes() noexcept {
     const usize high_limit = reinterpret_cast<usize>(stack_addr);
     if (high_limit <= stack_size) return kNullOpt;
     const usize low_limit = high_limit - stack_size;
+#if defined(__GNUC__) || defined(__clang__)
+    const usize cur = reinterpret_cast<usize>(__builtin_frame_address(0));
+#else
     volatile char marker = 0;
     const usize cur = reinterpret_cast<usize>(&marker);
+#endif
     return (cur > low_limit) ? (cur - low_limit) : usize{0};
 #elif defined(__linux__) || defined(__unix__) || defined(_POSIX_VERSION)
     static thread_local usize s_cached_low = 0;
@@ -1463,8 +1467,12 @@ Optional<usize> thread_stack_remaining_bytes() noexcept {
         s_resolved = true;
     }
     if (s_cached_low == 0) return kNullOpt;
+#if defined(__GNUC__) || defined(__clang__)
+    const usize cur = reinterpret_cast<usize>(__builtin_frame_address(0));
+#else
     volatile char marker = 0;
     const usize cur = reinterpret_cast<usize>(&marker);
+#endif
     return (cur > s_cached_low) ? (cur - s_cached_low) : usize{0};
 #else
     return kNullOpt;

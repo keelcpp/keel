@@ -6,7 +6,7 @@
 namespace keel {
 
 // Fixed-capacity inline array with zero heap allocations.
-template <typename T, usize N> class FixedArray {
+template <typename T, usize N> class FixedArray : public detail::SpanReadMixin<FixedArray<T, N>, T> {
     static_assert(N > 0, "FixedArray capacity N must be positive");
     static_assert(IsNothrowMoveConstructible<T>, "FixedArray<T, N> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "FixedArray<T, N> requires noexcept destructor");
@@ -271,6 +271,24 @@ public:
         pop_back();
     }
 
+    template <typename Pred> usize retain(Pred&& pred) {
+        T* p = data();
+        usize dst = 0;
+        for (usize i = 0; i < m_size; ++i) {
+            if (pred(p[i])) {
+                if (dst != i) p[dst] = keel::move(p[i]);
+                ++dst;
+            }
+        }
+        const usize removed = m_size - dst;
+        resize(dst);
+        return removed;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const T& item) { return !pred(item); });
+    }
+
     [[nodiscard]] friend bool operator==(const FixedArray& a, const FixedArray& b) noexcept
         requires requires(const T& x) {
             { x == x } -> detail::ConvertibleTo<bool>;
@@ -296,7 +314,7 @@ private:
 
 // Small-buffer optimized dynamic array: stores up to N elements inline, spills to Allocator when size > N.
 // Never stores a self-referential pointer to its inline buffer (`m_heap == nullptr` when inline).
-template <typename T, usize N> class SmallArray {
+template <typename T, usize N> class SmallArray : public detail::SpanReadMixin<SmallArray<T, N>, T> {
     static_assert(N > 0, "SmallArray inline capacity N must be positive");
     static_assert(IsNothrowMoveConstructible<T>, "SmallArray<T, N> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "SmallArray<T, N> requires noexcept destructor");
@@ -624,6 +642,24 @@ public:
             cur[i] = keel::move(cur[m_size - 1]);
         }
         pop_back();
+    }
+
+    template <typename Pred> usize retain(Pred&& pred) {
+        T* p = data();
+        usize dst = 0;
+        for (usize i = 0; i < m_size; ++i) {
+            if (pred(p[i])) {
+                if (dst != i) p[dst] = keel::move(p[i]);
+                ++dst;
+            }
+        }
+        const usize removed = m_size - dst;
+        resize(dst);
+        return removed;
+    }
+
+    template <typename Pred> usize erase_if(Pred&& pred) {
+        return retain([&](const T& item) { return !pred(item); });
     }
 
     [[nodiscard]] friend bool operator==(const SmallArray& a, const SmallArray& b) noexcept

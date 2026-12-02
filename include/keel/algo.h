@@ -2,6 +2,7 @@
 
 #include "keel/arena.h"
 #include "keel/core.h"
+#include "keel/iter.h"
 #include "keel/memory.h"
 #include "keel/ref.h"
 
@@ -21,7 +22,48 @@ struct DefaultEqual {
     }
 };
 
+struct IndexRange {
+    usize first = 0;
+    usize second = 0;
+
+    [[nodiscard]] constexpr usize size() const noexcept { return second - first; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return first == second; }
+    [[nodiscard]] constexpr bool operator==(const IndexRange&) const noexcept = default;
+};
+
+template <typename Ptr> struct PtrRange {
+    Ptr first = nullptr;
+    Ptr second = nullptr;
+
+    [[nodiscard]] constexpr usize size() const noexcept { return as<usize>(second - first); }
+    [[nodiscard]] constexpr bool empty() const noexcept { return first == second; }
+    [[nodiscard]] constexpr bool operator==(const PtrRange&) const noexcept = default;
+};
+
+template <typename Ptr> struct MinMaxPtr {
+    Ptr min = nullptr;
+    Ptr max = nullptr;
+
+    [[nodiscard]] constexpr bool operator==(const MinMaxPtr&) const noexcept = default;
+};
+
 namespace detail {
+
+template <typename> inline constexpr bool kIsArrayRef = false;
+template <typename T> inline constexpr bool kIsArrayRef<ArrayRef<T>> = true;
+template <typename T> inline constexpr bool kIsArrayRef<MutArrayRef<T>> = true;
+
+template <typename R>
+concept NonSliceContiguousRange = ContiguousRange<const R> && (!kIsArrayRef<RemoveCvRef<R>>);
+
+template <typename R>
+concept NonSliceMutContiguousRange = MutContiguousRange<R> && (!kIsArrayRef<RemoveCvRef<R>>);
+
+template <typename R>
+[[nodiscard]] constexpr auto to_const_slice(const R& range) noexcept {
+    using Elem = keel::RemoveCv<keel::RemovePointer<decltype(range.data())>>;
+    return ArrayRef<Elem>(range.data(), as<usize>(range.size()));
+}
 
 template <typename T, typename LessFn>
 constexpr void insertion_sort_range(T* data, usize count, LessFn& less) noexcept {
@@ -99,11 +141,7 @@ constexpr void sort(MutArrayRef<T> slice, LessFn less = LessFn{}) noexcept {
     keel::sort(slice.data(), slice.size(), keel::move(less));
 }
 
-template <typename R, typename LessFn = DefaultLess>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R, typename LessFn = DefaultLess>
 constexpr void sort(R& range, LessFn less = LessFn{}) noexcept {
     keel::sort(range.data(), as<usize>(range.size()), keel::move(less));
 }
@@ -123,6 +161,11 @@ template <typename T, typename V, typename LessFn = DefaultLess>
     return lo;
 }
 
+template <detail::NonSliceContiguousRange R, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize lower_bound(const R& range, const V& value, LessFn less = LessFn{}) noexcept {
+    return keel::lower_bound(detail::to_const_slice(range), value, keel::move(less));
+}
+
 template <typename T, typename V, typename LessFn = DefaultLess>
 [[nodiscard]] constexpr usize upper_bound(ArrayRef<T> slice, const V& value, LessFn less = LessFn{}) noexcept {
     usize lo = 0;
@@ -138,10 +181,56 @@ template <typename T, typename V, typename LessFn = DefaultLess>
     return lo;
 }
 
+template <detail::NonSliceContiguousRange R, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize upper_bound(const R& range, const V& value, LessFn less = LessFn{}) noexcept {
+    return keel::upper_bound(detail::to_const_slice(range), value, keel::move(less));
+}
+
 template <typename T, typename V, typename LessFn = DefaultLess>
 [[nodiscard]] constexpr bool binary_search(ArrayRef<T> slice, const V& value, LessFn less = LessFn{}) noexcept {
     const usize idx = keel::lower_bound(slice, value, less);
     return idx < slice.size() && !less(value, slice[idx]);
+}
+
+template <detail::NonSliceContiguousRange R, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr bool binary_search(const R& range, const V& value, LessFn less = LessFn{}) noexcept {
+    return keel::binary_search(detail::to_const_slice(range), value, keel::move(less));
+}
+
+template <typename T, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr IndexRange equal_range(ArrayRef<T> slice, const V& value, LessFn less = LessFn{}) noexcept {
+    const usize lo = keel::lower_bound(slice, value, less);
+    const usize hi = lo + keel::upper_bound(slice.drop_front(lo), value, less);
+    return IndexRange{lo, hi};
+}
+
+template <detail::NonSliceContiguousRange R, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr IndexRange equal_range(const R& range, const V& value, LessFn less = LessFn{}) noexcept {
+    return keel::equal_range(detail::to_const_slice(range), value, keel::move(less));
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize is_sorted_until(ArrayRef<T> slice, LessFn less = LessFn{}) noexcept {
+    if (slice.size() <= 1) return slice.size();
+    for (usize i = 1; i < slice.size(); ++i) {
+        if (less(slice[i], slice[i - 1])) return i;
+    }
+    return slice.size();
+}
+
+template <detail::NonSliceContiguousRange R, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize is_sorted_until(const R& range, LessFn less = LessFn{}) noexcept {
+    return keel::is_sorted_until(detail::to_const_slice(range), keel::move(less));
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr bool is_sorted(ArrayRef<T> slice, LessFn less = LessFn{}) noexcept {
+    return keel::is_sorted_until(slice, keel::move(less)) == slice.size();
+}
+
+template <detail::NonSliceContiguousRange R, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr bool is_sorted(const R& range, LessFn less = LessFn{}) noexcept {
+    return keel::is_sorted(detail::to_const_slice(range), keel::move(less));
 }
 
 template <typename T> constexpr void reverse(MutArrayRef<T> slice) noexcept {
@@ -161,11 +250,7 @@ template <typename T> constexpr void fill(MutArrayRef<T> slice, const T& value) 
     }
 }
 
-template <typename R, typename T>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R, typename T>
 constexpr void fill(R& range, const T& value) {
     auto* p = range.data();
     const usize n = as<usize>(range.size());
@@ -194,20 +279,12 @@ template <typename T, typename Fn> constexpr void for_each(ArrayRef<T> slice, Fn
     keel::for_each(slice.data(), slice.size(), keel::forward<Fn>(fn));
 }
 
-template <typename R, typename Fn>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R, typename Fn>
 constexpr void for_each(R& range, Fn&& fn) {
     keel::for_each(range.data(), as<usize>(range.size()), keel::forward<Fn>(fn));
 }
 
-template <typename R, typename Fn>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceContiguousRange R, typename Fn>
 constexpr void for_each(const R& range, Fn&& fn) {
     keel::for_each(range.data(), as<usize>(range.size()), keel::forward<Fn>(fn));
 }
@@ -222,12 +299,8 @@ constexpr void transform(ArrayRef<In> src, Fn&& fn, MutArrayRef<Out> dst) {
 }
 
 template <typename InR, typename Fn, typename OutR>
-    requires requires(const InR& a, OutR& b) {
-        a.data();
-        a.size();
-        b.data();
-        b.size();
-    }
+    requires(ContiguousRange<const InR> && MutContiguousRange<OutR> &&
+             !(detail::kIsArrayRef<RemoveCvRef<InR>> && detail::kIsArrayRef<RemoveCvRef<OutR>>))
 constexpr void transform(const InR& src, Fn&& fn, OutR& dst) {
     KEEL_BOUNDS_ASSERT(as<usize>(src.size()) <= as<usize>(dst.size()));
     const auto* in = src.data();
@@ -245,11 +318,7 @@ template <typename T> constexpr void iota(MutArrayRef<T> slice, T start = T{0}) 
     }
 }
 
-template <typename R, typename T = RemoveCvRef<decltype(*detail::declval<R&>().data())>>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R, typename T = RemoveCvRef<decltype(*detail::declval<R&>().data())>>
 constexpr void iota(R& range, T start = T{0}) {
     keel::iota(MutArrayRef<RemoveReference<decltype(*range.data())>>(range.data(), as<usize>(range.size())), start);
 }
@@ -262,18 +331,9 @@ template <typename T, typename Pred>
     return true;
 }
 
-template <typename R, typename Pred>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceContiguousRange R, typename Pred>
 [[nodiscard]] constexpr bool all_of(const R& range, Pred&& pred) {
-    const auto* p = range.data();
-    const usize n = as<usize>(range.size());
-    for (usize i = 0; i < n; ++i) {
-        if (!pred(p[i])) return false;
-    }
-    return true;
+    return keel::all_of(detail::to_const_slice(range), keel::forward<Pred>(pred));
 }
 
 template <typename T, typename Pred>
@@ -284,18 +344,9 @@ template <typename T, typename Pred>
     return false;
 }
 
-template <typename R, typename Pred>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceContiguousRange R, typename Pred>
 [[nodiscard]] constexpr bool any_of(const R& range, Pred&& pred) {
-    const auto* p = range.data();
-    const usize n = as<usize>(range.size());
-    for (usize i = 0; i < n; ++i) {
-        if (pred(p[i])) return true;
-    }
-    return false;
+    return keel::any_of(detail::to_const_slice(range), keel::forward<Pred>(pred));
 }
 
 template <typename T, typename Pred>
@@ -303,57 +354,99 @@ template <typename T, typename Pred>
     return !keel::any_of(slice, keel::forward<Pred>(pred));
 }
 
-template <typename R, typename Pred>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceContiguousRange R, typename Pred>
 [[nodiscard]] constexpr bool none_of(const R& range, Pred&& pred) {
-    return !keel::any_of(range, keel::forward<Pred>(pred));
+    return !keel::any_of(detail::to_const_slice(range), keel::forward<Pred>(pred));
 }
 
 template <typename T, typename V>
-[[nodiscard]] constexpr usize find(ArrayRef<T> slice, const V& value) {
-    for (usize i = 0; i < slice.size(); ++i) {
-        if (slice[i] == value) return i;
-    }
-    return kInvalidIndex;
+[[nodiscard]] constexpr usize find(ArrayRef<T> slice, const V& value, usize from = 0) {
+    return slice.find(value, from);
 }
 
-template <typename R, typename V>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
-    }
-[[nodiscard]] constexpr usize find(const R& range, const V& value) {
-    const auto* p = range.data();
-    const usize n = as<usize>(range.size());
-    for (usize i = 0; i < n; ++i) {
-        if (p[i] == value) return i;
-    }
-    return kInvalidIndex;
+template <detail::NonSliceContiguousRange R, typename V>
+[[nodiscard]] constexpr usize find(const R& range, const V& value, usize from = 0) {
+    return detail::to_const_slice(range).find(value, from);
+}
+
+template <typename T, typename V>
+[[nodiscard]] constexpr usize find_last(ArrayRef<T> slice, const V& value, usize from = kInvalidIndex) {
+    return slice.rfind(value, from);
+}
+
+template <detail::NonSliceContiguousRange R, typename V>
+[[nodiscard]] constexpr usize find_last(const R& range, const V& value, usize from = kInvalidIndex) {
+    return detail::to_const_slice(range).rfind(value, from);
 }
 
 template <typename T, typename Pred>
-[[nodiscard]] constexpr usize find_if(ArrayRef<T> slice, Pred&& pred) {
-    for (usize i = 0; i < slice.size(); ++i) {
-        if (pred(slice[i])) return i;
-    }
-    return kInvalidIndex;
+[[nodiscard]] constexpr usize find_if(ArrayRef<T> slice, Pred&& pred, usize from = 0) {
+    return slice.find_if(keel::forward<Pred>(pred), from);
 }
 
-template <typename R, typename Pred>
-    requires requires(const R& r) {
-        r.data();
-        r.size();
+template <detail::NonSliceContiguousRange R, typename Pred>
+[[nodiscard]] constexpr usize find_if(const R& range, Pred&& pred, usize from = 0) {
+    return detail::to_const_slice(range).find_if(keel::forward<Pred>(pred), from);
+}
+
+template <typename T, typename Pred>
+[[nodiscard]] constexpr usize find_last_if(ArrayRef<T> slice, Pred&& pred, usize from = kInvalidIndex) {
+    return slice.rfind_if(keel::forward<Pred>(pred), from);
+}
+
+template <detail::NonSliceContiguousRange R, typename Pred>
+[[nodiscard]] constexpr usize find_last_if(const R& range, Pred&& pred, usize from = kInvalidIndex) {
+    return detail::to_const_slice(range).rfind_if(keel::forward<Pred>(pred), from);
+}
+
+template <typename T, typename V>
+[[nodiscard]] constexpr bool contains(ArrayRef<T> slice, const V& value) {
+    return slice.contains(value);
+}
+
+template <typename R, typename V>
+    requires(!detail::kIsArrayRef<RemoveCvRef<R>>) &&
+            (requires(const R& r, const V& v) { r.contains(v); } || ContiguousRange<const R> || IterableRange<const R>)
+[[nodiscard]] constexpr bool contains(const R& range, const V& value) {
+    if constexpr (requires { range.contains(value); }) {
+        return range.contains(value);
+    } else if constexpr (ContiguousRange<const R>) {
+        return detail::to_const_slice(range).contains(value);
+    } else {
+        for (const auto& elem : range) {
+            if (elem == value) return true;
+        }
+        return false;
     }
-[[nodiscard]] constexpr usize find_if(const R& range, Pred&& pred) {
-    const auto* p = range.data();
-    const usize n = as<usize>(range.size());
-    for (usize i = 0; i < n; ++i) {
-        if (pred(p[i])) return i;
+}
+
+template <typename T1, typename T2, typename EqFn = DefaultEqual>
+[[nodiscard]] constexpr usize search(ArrayRef<T1> hay, ArrayRef<T2> needle, EqFn eq = EqFn{}) {
+    if constexpr (IsSame<RemoveCv<T1>, RemoveCv<T2>> && IsSame<RemoveCvRef<EqFn>, DefaultEqual>) {
+        return hay.find_slice(needle);
+    } else {
+        if (needle.empty()) return 0;
+        if (needle.size() > hay.size()) return kInvalidIndex;
+        const usize limit = hay.size() - needle.size();
+        for (usize i = 0; i <= limit; ++i) {
+            bool ok = true;
+            for (usize k = 0; k < needle.size(); ++k) {
+                if (!eq(hay[i + k], needle[k])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return i;
+        }
+        return kInvalidIndex;
     }
-    return kInvalidIndex;
+}
+
+template <typename R1, typename R2, typename EqFn = DefaultEqual>
+    requires(ContiguousRange<const R1> && ContiguousRange<const R2> &&
+             !(detail::kIsArrayRef<RemoveCvRef<R1>> && detail::kIsArrayRef<RemoveCvRef<R2>>))
+[[nodiscard]] constexpr usize search(const R1& hay, const R2& needle, EqFn eq = EqFn{}) {
+    return keel::search(detail::to_const_slice(hay), detail::to_const_slice(needle), keel::move(eq));
 }
 
 template <typename T, typename V>
@@ -365,6 +458,11 @@ template <typename T, typename V>
     return n;
 }
 
+template <detail::NonSliceContiguousRange R, typename V>
+[[nodiscard]] constexpr usize count(const R& range, const V& value) {
+    return keel::count(detail::to_const_slice(range), value);
+}
+
 template <typename T, typename Pred>
 [[nodiscard]] constexpr usize count_if(ArrayRef<T> slice, Pred&& pred) {
     usize n = 0;
@@ -372,6 +470,11 @@ template <typename T, typename Pred>
         if (pred(slice[i])) ++n;
     }
     return n;
+}
+
+template <detail::NonSliceContiguousRange R, typename Pred>
+[[nodiscard]] constexpr usize count_if(const R& range, Pred&& pred) {
+    return keel::count_if(detail::to_const_slice(range), keel::forward<Pred>(pred));
 }
 
 // ============================================================================
@@ -399,12 +502,8 @@ constexpr void copy(ArrayRef<T> src, MutArrayRef<T> dst) noexcept(IsTriviallyCop
 }
 
 template <typename SrcR, typename DstR>
-    requires requires(const SrcR& s, DstR& d) {
-        s.data();
-        s.size();
-        d.data();
-        d.size();
-    }
+    requires(ContiguousRange<const SrcR> && MutContiguousRange<DstR> &&
+             !(detail::kIsArrayRef<RemoveCvRef<SrcR>> && detail::kIsArrayRef<RemoveCvRef<DstR>>))
 constexpr void copy(const SrcR& src, DstR& dst) {
     KEEL_BOUNDS_ASSERT(as<usize>(dst.size()) >= as<usize>(src.size()));
     keel::copy_n(src.data(), as<usize>(src.size()), dst.data());
@@ -449,11 +548,7 @@ constexpr void zero(MutArrayRef<T> dst) noexcept(IsTriviallyCopyable<T>) {
     keel::zero_n(dst.data(), dst.size());
 }
 
-template <typename R>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R>
 constexpr void zero(R& range) {
     keel::zero_n(range.data(), as<usize>(range.size()));
 }
@@ -461,6 +556,11 @@ constexpr void zero(R& range) {
 template <typename T>
 [[nodiscard]] constexpr bool equal_n(const T* a, const T* b, usize count) noexcept {
     if (count == 0 || a == b) return true;
+    if constexpr (IsBytewiseEqualityComparable<T>) {
+        if (!__builtin_is_constant_evaluated()) {
+            return mem_eq(a, b, count * sizeof(T));
+        }
+    }
     for (usize i = 0; i < count; ++i) {
         if (!(a[i] == b[i])) return false;
     }
@@ -483,11 +583,7 @@ template <typename T> constexpr void reverse(T* first, T* last) noexcept {
     keel::reverse(MutArrayRef<T>(first, as<usize>(last - first)));
 }
 
-template <typename R>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R>
 constexpr void reverse(R& range) noexcept {
     keel::reverse(range.data(), range.data() + as<usize>(range.size()));
 }
@@ -543,6 +639,14 @@ constexpr DstPtr copy(SrcPtr first, SrcPtr last, DstPtr dst) {
 template <typename SrcPtr1, typename SrcPtr2>
     requires(IsPointer<SrcPtr1> && IsPointer<SrcPtr2>)
 [[nodiscard]] constexpr bool equal(SrcPtr1 first1, SrcPtr1 last1, SrcPtr2 first2) {
+    if (first1 >= last1) return true;
+    using V1 = RemoveCv<RemovePointer<SrcPtr1>>;
+    using V2 = RemoveCv<RemovePointer<SrcPtr2>>;
+    if constexpr (IsSame<V1, V2> && IsBytewiseEqualityComparable<V1>) {
+        if (!__builtin_is_constant_evaluated()) {
+            return mem_eq(first1, first2, as<usize>(last1 - first1) * sizeof(V1));
+        }
+    }
     for (; first1 < last1; ++first1, ++first2) {
         if (!(*first1 == *first2)) return false;
     }
@@ -589,9 +693,55 @@ template <typename T, typename V, typename LessFn = DefaultLess>
     return it != last && !less(value, *it);
 }
 
+template <typename T, typename V, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr PtrRange<T*> equal_range(T* first, T* last, const V& value, LessFn less = LessFn{}) {
+    T* lo = keel::lower_bound(first, last, value, less);
+    T* hi = keel::upper_bound(lo, last, value, less);
+    return PtrRange<T*>{lo, hi};
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr const T* is_sorted_until(const T* first, const T* last, LessFn less = LessFn{}) {
+    if (last - first <= 1) return last;
+    for (const T* it = first + 1; it < last; ++it) {
+        if (less(*it, *(it - 1))) return it;
+    }
+    return last;
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr bool is_sorted(const T* first, const T* last, LessFn less = LessFn{}) {
+    return keel::is_sorted_until(first, last, keel::move(less)) == last;
+}
+
 template <typename T, typename V> [[nodiscard]] constexpr T* find(T* first, T* last, const V& value) {
+    if (first >= last) return last;
+    if constexpr (sizeof(T) == 1 && IsBytewiseEqualityComparable<T> && IsSame<RemoveCv<T>, RemoveCvRef<V>>) {
+        if (!__builtin_is_constant_evaluated()) {
+            u8 target_byte = 0;
+            mem_copy(&target_byte, &value, 1);
+            const void* p = mem_chr(first, target_byte, as<usize>(last - first));
+            return p ? const_cast<T*>(static_cast<const T*>(p)) : last;
+        }
+    }
     for (T* it = first; it < last; ++it) {
         if (*it == value) return it;
+    }
+    return last;
+}
+
+template <typename T, typename V> [[nodiscard]] constexpr T* find_last(T* first, T* last, const V& value) {
+    if (first >= last) return last;
+    if constexpr (sizeof(T) == 1 && IsBytewiseEqualityComparable<T> && IsSame<RemoveCv<T>, RemoveCvRef<V>>) {
+        if (!__builtin_is_constant_evaluated()) {
+            u8 target_byte = 0;
+            mem_copy(&target_byte, &value, 1);
+            const void* p = mem_rchr(first, target_byte, as<usize>(last - first));
+            return p ? const_cast<T*>(static_cast<const T*>(p)) : last;
+        }
+    }
+    for (T* it = last; it > first; --it) {
+        if (*(it - 1) == value) return it - 1;
     }
     return last;
 }
@@ -601,6 +751,25 @@ template <typename T, typename Pred> [[nodiscard]] constexpr T* find_if(T* first
         if (pred(*it)) return it;
     }
     return last;
+}
+
+template <typename T, typename Pred> [[nodiscard]] constexpr T* find_last_if(T* first, T* last, Pred&& pred) {
+    for (T* it = last; it > first; --it) {
+        if (pred(*(it - 1))) return it - 1;
+    }
+    return last;
+}
+
+template <typename T1, typename T2, typename EqFn = DefaultEqual>
+[[nodiscard]] constexpr T1* search(T1* first1, T1* last1, const T2* first2, const T2* last2, EqFn eq = EqFn{}) {
+    if (first2 >= last2) return first1;
+    if (first1 >= last1) return last1;
+    const usize len1 = as<usize>(last1 - first1);
+    const usize len2 = as<usize>(last2 - first2);
+    const usize idx = keel::search(ArrayRef<RemoveCv<T1>>(first1, len1),
+                                   ArrayRef<RemoveCv<T2>>(first2, len2),
+                                   keel::move(eq));
+    return (idx == kInvalidIndex) ? last1 : (first1 + idx);
 }
 
 template <typename T, typename V> [[nodiscard]] constexpr usize count(const T* first, const T* last, const V& value) {
@@ -630,6 +799,13 @@ template <typename T, typename LessFn = DefaultLess>
     return best;
 }
 
+template <typename R, typename LessFn = DefaultLess>
+    requires ContiguousRange<R>
+[[nodiscard]] constexpr auto min_element(R&& range, LessFn less = LessFn{}) {
+    auto* p = range.data();
+    return keel::min_element(p, p + as<usize>(range.size()), keel::move(less));
+}
+
 template <typename T, typename LessFn = DefaultLess>
 [[nodiscard]] constexpr T* max_element(T* first, T* last, LessFn less = LessFn{}) {
     if (first >= last) return last;
@@ -638,6 +814,59 @@ template <typename T, typename LessFn = DefaultLess>
         if (less(*best, *it)) best = it;
     }
     return best;
+}
+
+template <typename R, typename LessFn = DefaultLess>
+    requires ContiguousRange<R>
+[[nodiscard]] constexpr auto max_element(R&& range, LessFn less = LessFn{}) {
+    auto* p = range.data();
+    return keel::max_element(p, p + as<usize>(range.size()), keel::move(less));
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr MinMaxPtr<T*> minmax_element(T* first, T* last, LessFn less = LessFn{}) {
+    if (first >= last) return MinMaxPtr<T*>{last, last};
+    T* min_p = first;
+    T* max_p = first;
+    for (T* it = first + 1; it < last; ++it) {
+        if (less(*it, *min_p)) {
+            min_p = it;
+        } else if (!less(*it, *max_p)) {
+            max_p = it;
+        }
+    }
+    return MinMaxPtr<T*>{min_p, max_p};
+}
+
+template <typename R, typename LessFn = DefaultLess>
+    requires ContiguousRange<R>
+[[nodiscard]] constexpr auto minmax_element(R&& range, LessFn less = LessFn{}) {
+    auto* p = range.data();
+    return keel::minmax_element(p, p + as<usize>(range.size()), keel::move(less));
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize min_index(ArrayRef<T> slice, LessFn less = LessFn{}) {
+    if (slice.empty()) return kInvalidIndex;
+    const T* it = keel::min_element(slice.data(), slice.data() + slice.size(), keel::move(less));
+    return as<usize>(it - slice.data());
+}
+
+template <detail::NonSliceContiguousRange R, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize min_index(const R& range, LessFn less = LessFn{}) {
+    return keel::min_index(detail::to_const_slice(range), keel::move(less));
+}
+
+template <typename T, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize max_index(ArrayRef<T> slice, LessFn less = LessFn{}) {
+    if (slice.empty()) return kInvalidIndex;
+    const T* it = keel::max_element(slice.data(), slice.data() + slice.size(), keel::move(less));
+    return as<usize>(it - slice.data());
+}
+
+template <detail::NonSliceContiguousRange R, typename LessFn = DefaultLess>
+[[nodiscard]] constexpr usize max_index(const R& range, LessFn less = LessFn{}) {
+    return keel::max_index(detail::to_const_slice(range), keel::move(less));
 }
 
 template <typename T, typename EqFn = DefaultEqual>
@@ -680,6 +909,138 @@ constexpr void replace(T* first, T* last, const V1& old_val, const V2& new_val) 
     for (T* it = first; it < last; ++it) {
         if (*it == old_val) *it = new_val;
     }
+}
+
+template <typename T, typename Pred>
+[[nodiscard]] constexpr T* partition(T* first, T* last, Pred&& pred) {
+    while (true) {
+        while (first < last && pred(*first)) {
+            ++first;
+        }
+        if (first == last) break;
+        --last;
+        while (first < last && !pred(*last)) {
+            --last;
+        }
+        if (first == last) break;
+        keel::swap(*first, *last);
+        ++first;
+    }
+    return first;
+}
+
+template <typename T, typename Pred>
+[[nodiscard]] constexpr usize partition(MutArrayRef<T> slice, Pred&& pred) {
+    T* mid = keel::partition(slice.data(), slice.data() + slice.size(), keel::forward<Pred>(pred));
+    return as<usize>(mid - slice.data());
+}
+
+template <detail::NonSliceMutContiguousRange R, typename Pred>
+[[nodiscard]] constexpr usize partition(R& range, Pred&& pred) {
+    auto* p = range.data();
+    auto* mid = keel::partition(p, p + as<usize>(range.size()), keel::forward<Pred>(pred));
+    return as<usize>(mid - p);
+}
+
+namespace detail {
+
+template <typename T, typename Pred>
+constexpr T* stable_partition_inplace(T* first, T* last, Pred& pred) {
+    const usize len = as<usize>(last - first);
+    if (len == 0) return first;
+    if (len == 1) return pred(*first) ? last : first;
+    T* mid = first + (len >> 1);
+    T* left_split = stable_partition_inplace(first, mid, pred);
+    T* right_split = stable_partition_inplace(mid, last, pred);
+    return keel::rotate(left_split, mid, right_split);
+}
+
+template <typename T, typename Pred>
+inline T* stable_partition_runtime(T* first, T* last, Pred& pred, Allocator* alloc) {
+    const usize count = as<usize>(last - first);
+    ArenaTemp scratch = get_scratch(alloc);
+    T* false_buf = scratch.arena().try_alloc_array<T>(count);
+    if (!false_buf) [[unlikely]] {
+        return stable_partition_inplace(first, last, pred);
+    }
+
+    struct DestroyGuard {
+        T* ptr;
+        usize constructed = 0;
+        ~DestroyGuard() {
+            if constexpr (!IsTriviallyDestructible<T>) {
+                for (usize k = constructed; k > 0; --k) {
+                    ptr[k - 1].~T();
+                }
+            }
+        }
+    } guard{false_buf, 0};
+
+    T* true_dst = first;
+    for (T* it = first; it < last; ++it) {
+        if (pred(*it)) {
+            if (true_dst != it) {
+                *true_dst = keel::move(*it);
+            }
+            ++true_dst;
+        } else {
+            ::new (static_cast<void*>(false_buf + guard.constructed)) T(keel::move(*it));
+            ++guard.constructed;
+        }
+    }
+
+    T* out = true_dst;
+    for (usize i = 0; i < guard.constructed; ++i) {
+        *out = keel::move(false_buf[i]);
+        ++out;
+    }
+    return true_dst;
+}
+
+} // namespace detail
+
+template <typename T, typename Pred>
+constexpr T* stable_partition(T* first, T* last, Pred pred, Allocator* alloc = nullptr) {
+    if (first >= last) return first;
+    if (!__builtin_is_constant_evaluated()) {
+        return detail::stable_partition_runtime(first, last, pred, alloc);
+    }
+    return detail::stable_partition_inplace(first, last, pred);
+}
+
+template <typename T, typename Pred>
+[[nodiscard]] constexpr usize stable_partition(MutArrayRef<T> slice, Pred pred, Allocator* alloc = nullptr) {
+    T* mid = keel::stable_partition(slice.data(), slice.data() + slice.size(), keel::move(pred), alloc);
+    return as<usize>(mid - slice.data());
+}
+
+template <detail::NonSliceMutContiguousRange R, typename Pred>
+[[nodiscard]] constexpr usize stable_partition(R& range, Pred pred, Allocator* alloc = nullptr) {
+    auto* p = range.data();
+    auto* mid = keel::stable_partition(p, p + as<usize>(range.size()), keel::move(pred), alloc);
+    return as<usize>(mid - p);
+}
+
+// Single-pass erasure across `Array`, `SmallArray`, `FixedArray`, `ArenaArray`, `String*`, `HashMap`, `HashSet`, `LruCache`.
+template <typename Container, typename Pred>
+constexpr usize erase_if(Container& c, Pred&& pred) {
+    if constexpr (requires { c.erase_if(keel::forward<Pred>(pred)); }) {
+        return c.erase_if(keel::forward<Pred>(pred));
+    } else {
+        static_assert(MutContiguousRange<Container> && requires(Container& x, usize n) { x.resize(n); },
+                      "keel::erase_if requires `.erase_if(pred)` or a resizable contiguous container");
+        auto* first = c.data();
+        const usize old_n = as<usize>(c.size());
+        auto* new_end = keel::remove_if(first, first + old_n, keel::forward<Pred>(pred));
+        const usize new_n = as<usize>(new_end - first);
+        c.resize(new_n);
+        return old_n - new_n;
+    }
+}
+
+template <typename Container, typename V>
+constexpr usize erase_value(Container& c, const V& value) {
+    return keel::erase_if(c, [&](const auto& elem) { return elem == value; });
 }
 
 // ============================================================================
@@ -930,11 +1291,7 @@ constexpr void stable_sort(MutArrayRef<T> slice, LessFn less = LessFn{},
     keel::stable_sort(slice.data(), slice.size(), keel::move(less), alloc);
 }
 
-template <typename R, typename LessFn = DefaultLess>
-    requires requires(R& r) {
-        r.data();
-        r.size();
-    }
+template <detail::NonSliceMutContiguousRange R, typename LessFn = DefaultLess>
 constexpr void stable_sort(R& range, LessFn less = LessFn{}, Allocator* alloc = nullptr) {
     keel::stable_sort(range.data(), as<usize>(range.size()), keel::move(less), alloc);
 }
@@ -965,6 +1322,13 @@ constexpr bool next_permutation(T* first, T* last, LessFn less = LessFn{}) {
     }
 }
 
+template <typename R, typename LessFn = DefaultLess>
+    requires MutContiguousRange<R>
+constexpr bool next_permutation(R& range, LessFn less = LessFn{}) {
+    auto* p = range.data();
+    return keel::next_permutation(p, p + as<usize>(range.size()), keel::move(less));
+}
+
 template <typename T, typename LessFn = DefaultLess>
 constexpr bool prev_permutation(T* first, T* last, LessFn less = LessFn{}) {
     if (last - first <= 1) return false;
@@ -987,6 +1351,13 @@ constexpr bool prev_permutation(T* first, T* last, LessFn less = LessFn{}) {
     }
 }
 
+template <typename R, typename LessFn = DefaultLess>
+    requires MutContiguousRange<R>
+constexpr bool prev_permutation(R& range, LessFn less = LessFn{}) {
+    auto* p = range.data();
+    return keel::prev_permutation(p, p + as<usize>(range.size()), keel::move(less));
+}
+
 // ============================================================================
 // Numeric Primitives (replaces <numeric>: accumulate, gcd, lcm)
 // ============================================================================
@@ -999,12 +1370,26 @@ template <typename T, typename Acc>
     return init;
 }
 
+template <typename R, typename Acc>
+    requires ContiguousRange<const R>
+[[nodiscard]] constexpr Acc accumulate(const R& range, Acc init) {
+    const auto* p = range.data();
+    return keel::accumulate(p, p + as<usize>(range.size()), keel::move(init));
+}
+
 template <typename T, typename Acc, typename BinaryOp>
 [[nodiscard]] constexpr Acc accumulate(const T* first, const T* last, Acc init, BinaryOp&& op) {
     for (const T* it = first; it < last; ++it) {
         init = op(keel::move(init), *it);
     }
     return init;
+}
+
+template <typename R, typename Acc, typename BinaryOp>
+    requires ContiguousRange<const R>
+[[nodiscard]] constexpr Acc accumulate(const R& range, Acc init, BinaryOp&& op) {
+    const auto* p = range.data();
+    return keel::accumulate(p, p + as<usize>(range.size()), keel::move(init), keel::forward<BinaryOp>(op));
 }
 
 namespace detail {

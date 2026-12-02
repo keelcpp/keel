@@ -5,7 +5,25 @@
 namespace keel {
 
 // Trivially copyable, constexpr aggregate fixed-size array (replacement for std::array<T, N>).
+// Remains a pure C++20 aggregate (no base classes) so brace initialization `StaticArray<i32, 3>{1, 2, 3}` works.
 template <typename T, usize N> struct StaticArray {
+    using ValueType = T;
+    using Iterator = T*;
+    using ConstIterator = const T*;
+    using value_type = T;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using reference = T&;
+    using const_reference = const T&;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using reverse_iterator = ReverseIterator<T*>;
+    using const_reverse_iterator = ReverseIterator<const T*>;
+    using size_type = usize;
+    using difference_type = isize;
+
+    static constexpr usize npos = kInvalidIndex;
+
     T m_data[N];
 
     [[nodiscard]] constexpr T* data() noexcept KEEL_LIFETIMEBOUND { return m_data; }
@@ -21,6 +39,14 @@ template <typename T, usize N> struct StaticArray {
     [[nodiscard]] constexpr T* end() noexcept { return m_data + N; }
     [[nodiscard]] constexpr const T* end() const noexcept { return m_data + N; }
     [[nodiscard]] constexpr const T* cend() const noexcept { return m_data + N; }
+
+    [[nodiscard]] constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    [[nodiscard]] constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+
+    [[nodiscard]] constexpr reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    [[nodiscard]] constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    [[nodiscard]] constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
 
     [[nodiscard]] constexpr T& operator[](usize i) noexcept {
         KEEL_BOUNDS_ASSERT(i < N);
@@ -53,18 +79,76 @@ template <typename T, usize N> struct StaticArray {
         return as_ref().slice(offset, count);
     }
 
+    template <typename V>
+    [[nodiscard]] constexpr usize find(const V& val, usize from = 0) const {
+        return as_ref().find(val, from);
+    }
+    template <typename V>
+    [[nodiscard]] constexpr usize rfind(const V& val, usize from = kInvalidIndex) const {
+        return as_ref().rfind(val, from);
+    }
+    template <typename Pred>
+    [[nodiscard]] constexpr usize find_if(Pred&& pred, usize from = 0) const {
+        return as_ref().find_if(keel::forward<Pred>(pred), from);
+    }
+    template <typename Pred>
+    [[nodiscard]] constexpr usize rfind_if(Pred&& pred, usize from = kInvalidIndex) const {
+        return as_ref().rfind_if(keel::forward<Pred>(pred), from);
+    }
+    template <typename V>
+    [[nodiscard]] constexpr T* find_ptr(const V& val, usize from = 0) KEEL_LIFETIMEBOUND {
+        const usize idx = as_ref().find(val, from);
+        return (idx == kInvalidIndex) ? nullptr : (m_data + idx);
+    }
+    template <typename V>
+    [[nodiscard]] constexpr const T* find_ptr(const V& val, usize from = 0) const KEEL_LIFETIMEBOUND {
+        const usize idx = as_ref().find(val, from);
+        return (idx == kInvalidIndex) ? nullptr : (m_data + idx);
+    }
+    template <typename Pred>
+    [[nodiscard]] constexpr T* find_if_ptr(Pred&& pred, usize from = 0) KEEL_LIFETIMEBOUND {
+        const usize idx = as_ref().find_if(keel::forward<Pred>(pred), from);
+        return (idx == kInvalidIndex) ? nullptr : (m_data + idx);
+    }
+    template <typename Pred>
+    [[nodiscard]] constexpr const T* find_if_ptr(Pred&& pred, usize from = 0) const KEEL_LIFETIMEBOUND {
+        const usize idx = as_ref().find_if(keel::forward<Pred>(pred), from);
+        return (idx == kInvalidIndex) ? nullptr : (m_data + idx);
+    }
+    template <typename V>
+    [[nodiscard]] constexpr bool contains(const V& val) const {
+        return as_ref().contains(val);
+    }
+    [[nodiscard]] constexpr bool starts_with(ArrayRef<T> prefix) const { return as_ref().starts_with(prefix); }
+    [[nodiscard]] constexpr bool ends_with(ArrayRef<T> suffix) const { return as_ref().ends_with(suffix); }
+    [[nodiscard]] constexpr usize find_slice(ArrayRef<T> needle, usize from = 0) const {
+        return as_ref().find_slice(needle, from);
+    }
+    [[nodiscard]] constexpr usize rfind_slice(ArrayRef<T> needle, usize from = kInvalidIndex) const {
+        return as_ref().rfind_slice(needle, from);
+    }
+
     [[nodiscard]] constexpr bool operator==(const StaticArray& other) const
         noexcept(noexcept(m_data[0] == other.m_data[0])) {
-        for (usize i = 0; i < N; ++i) {
-            if (!(m_data[i] == other.m_data[i])) {
-                return false;
-            }
-        }
-        return true;
+        return as_ref() == other.as_ref();
     }
 };
 
 template <typename T> struct StaticArray<T, 0> {
+    using value_type = T;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using reference = T&;
+    using const_reference = const T&;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using reverse_iterator = ReverseIterator<T*>;
+    using const_reverse_iterator = ReverseIterator<const T*>;
+    using size_type = usize;
+    using difference_type = isize;
+
+    static constexpr usize npos = kInvalidIndex;
+
     [[nodiscard]] constexpr T* data() noexcept { return nullptr; }
     [[nodiscard]] constexpr const T* data() const noexcept { return nullptr; }
 
@@ -78,6 +162,13 @@ template <typename T> struct StaticArray<T, 0> {
     [[nodiscard]] constexpr T* end() noexcept { return nullptr; }
     [[nodiscard]] constexpr const T* end() const noexcept { return nullptr; }
     [[nodiscard]] constexpr const T* cend() const noexcept { return nullptr; }
+
+    [[nodiscard]] constexpr reverse_iterator rbegin() noexcept { return reverse_iterator(nullptr); }
+    [[nodiscard]] constexpr const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(nullptr); }
+    [[nodiscard]] constexpr const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(nullptr); }
+    [[nodiscard]] constexpr reverse_iterator rend() noexcept { return reverse_iterator(nullptr); }
+    [[nodiscard]] constexpr const_reverse_iterator rend() const noexcept { return const_reverse_iterator(nullptr); }
+    [[nodiscard]] constexpr const_reverse_iterator crend() const noexcept { return const_reverse_iterator(nullptr); }
 
     [[nodiscard]] constexpr T& operator[](usize) noexcept {
         KEEL_BOUNDS_ASSERT(false);
@@ -95,6 +186,24 @@ template <typename T> struct StaticArray<T, 0> {
     [[nodiscard]] constexpr operator MutArrayRef<T>() noexcept { return MutArrayRef<T>(); }
     [[nodiscard]] constexpr ArrayRef<T> as_ref() const noexcept { return ArrayRef<T>(); }
     [[nodiscard]] constexpr MutArrayRef<T> as_mut_ref() noexcept { return MutArrayRef<T>(); }
+
+    template <typename V> [[nodiscard]] constexpr usize find(const V&, usize = 0) const noexcept { return kInvalidIndex; }
+    template <typename V> [[nodiscard]] constexpr usize rfind(const V&, usize = kInvalidIndex) const noexcept { return kInvalidIndex; }
+    template <typename Pred> [[nodiscard]] constexpr usize find_if(Pred&&, usize = 0) const noexcept { return kInvalidIndex; }
+    template <typename Pred> [[nodiscard]] constexpr usize rfind_if(Pred&&, usize = kInvalidIndex) const noexcept { return kInvalidIndex; }
+    template <typename V> [[nodiscard]] constexpr T* find_ptr(const V&, usize = 0) noexcept { return nullptr; }
+    template <typename V> [[nodiscard]] constexpr const T* find_ptr(const V&, usize = 0) const noexcept { return nullptr; }
+    template <typename Pred> [[nodiscard]] constexpr T* find_if_ptr(Pred&&, usize = 0) noexcept { return nullptr; }
+    template <typename Pred> [[nodiscard]] constexpr const T* find_if_ptr(Pred&&, usize = 0) const noexcept { return nullptr; }
+    template <typename V> [[nodiscard]] constexpr bool contains(const V&) const noexcept { return false; }
+    [[nodiscard]] constexpr bool starts_with(ArrayRef<T> prefix) const noexcept { return prefix.empty(); }
+    [[nodiscard]] constexpr bool ends_with(ArrayRef<T> suffix) const noexcept { return suffix.empty(); }
+    [[nodiscard]] constexpr usize find_slice(ArrayRef<T> needle, usize from = 0) const noexcept {
+        return (from == 0 && needle.empty()) ? 0 : kInvalidIndex;
+    }
+    [[nodiscard]] constexpr usize rfind_slice(ArrayRef<T> needle, usize = kInvalidIndex) const noexcept {
+        return needle.empty() ? 0 : kInvalidIndex;
+    }
 
     [[nodiscard]] constexpr bool operator==(const StaticArray&) const noexcept = default;
 };

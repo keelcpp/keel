@@ -20,6 +20,7 @@
 #include "keel/hash_map.h"
 #include "keel/hash_set.h"
 #include "keel/io.h"
+#include "keel/iter.h"
 #include "keel/lru_cache.h"
 #include "keel/math.h"
 #include "keel/md_ref.h"

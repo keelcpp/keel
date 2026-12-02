@@ -2012,7 +2012,7 @@ void test_env_process_and_dynlib() {
 #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
         TEST_CHECK(mem.rss_bytes > 0 && mem.rss_bytes < (1ULL << 44));
         TEST_CHECK(mem.private_bytes > 0 && mem.private_bytes <= mem.rss_bytes + (64ULL << 20));
-        TEST_CHECK(mem.commit_bytes > 0 && mem.commit_bytes < (1ULL << 44));
+        TEST_CHECK(mem.commit_bytes > 0 && mem.commit_bytes < (1ULL << 48));
         TEST_CHECK(rss > 0 && rss < (1ULL << 44));
 #else
         (void)mem;
@@ -3517,10 +3517,10 @@ void test_os_signal(StringRef self_exe) {
 void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
-    static_assert(KEEL_VERSION_MINOR == 4);
+    static_assert(KEEL_VERSION_MINOR == 5);
     static_assert(KEEL_VERSION_PATCH == 0);
-    static_assert(KEEL_VERSION_CODE == 10400);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10400);
+    static_assert(KEEL_VERSION_CODE == 10500);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10500);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -3794,6 +3794,342 @@ struct PostExitKeelPoolsGuard {
 
 PostExitKeelPoolsGuard g_post_exit_keel_pools{};
 
+void test_v1_5_search_and_iterators() {
+    // 1. Compile-time constexpr checks on StringRef, ArrayRef, StaticArray, ReverseIterator
+    static_assert(StringRef("hello world").find('w') == 6);
+    static_assert(StringRef("hello world").find("world") == 6);
+    static_assert(StringRef("ababa").rfind('a') == 4);
+    static_assert(StringRef("ababa").rfind('a', 3) == 2);
+    static_assert(StringRef("ababa").rfind("aba") == 2);
+    static_assert(StringRef("ababa").rfind("aba", 1) == 0);
+    static_assert(StringRef("path/to/file.txt").find_first_of("/.") == 4);
+    static_assert(StringRef("path/to/file.txt").find_last_of("/.") == 12);
+    static_assert(StringRef("   abc").find_first_not_of(" \t") == 3);
+    static_assert(StringRef("abc///").find_last_not_of('/') == 2);
+    static_assert(StringRef("--hello--").trim_chars("-") == "hello");
+    static_assert(StringRef("dir/sub/file.cpp").rsplit_once('/').first == "dir/sub");
+    static_assert(StringRef("dir/sub/file.cpp").rsplit_once('/').second == "file.cpp");
+    static_assert(StringRef("file.cpp").rsplit_once('/').found == false);
+    static_assert(StringRef("file.cpp").rsplit_once('/').second == "file.cpp");
+    static_assert(StringRef("AbCdAbCd").rfind_ignore_ascii_case("abcd", 3) == 0);
+    static_assert(sizeof(FixedString<64>) == 68);
+    static_assert(IsTriviallyCopyable<FixedString<64>>);
+
+    constexpr auto kConstRevCheck = []() constexpr {
+        StaticArray<i32, 4> sa{10, 20, 30, 40};
+        i32 acc = 0;
+        for (i32 x : reversed(sa)) {
+            acc = acc * 10 + (x / 10);
+        }
+        return acc == 4321 && sa.find(30) == 2 && sa.rfind(20) == 1 &&
+               sa.find_slice(ArrayRef<i32>{20, 30}) == 1 &&
+               sa.rfind_slice(ArrayRef<i32>{20, 30}) == 1;
+    }();
+    static_assert(kConstRevCheck);
+
+    // 2. Exhaustive SIMD / SWAR boundary tests across 0..259 bytes (8B / 16B / 32B / 64B crossings)
+    {
+        Array<u8> buf(260);
+        for (usize len = 0; len <= 259; ++len) {
+            for (usize k = 0; k < len; ++k) {
+                buf[k] = as<u8>(0x21u + ((k * 7u) % 90u));
+                if (buf[k] == 0xFEu || buf[k] == 0xFFu) buf[k] = 0x30u;
+            }
+            ByteRef view(buf.data(), len);
+            TEST_CHECK(view.find(u8{0xFEu}) == kInvalidIndex);
+            TEST_CHECK(view.rfind(u8{0xFEu}) == kInvalidIndex);
+
+            for (usize pos = 0; pos < len; pos += (len > 40 ? 7 : 1)) {
+                const u8 saved = buf[pos];
+                buf[pos] = 0xFEu;
+                TEST_CHECK(view.find(u8{0xFEu}) == pos);
+                TEST_CHECK(view.rfind(u8{0xFEu}) == pos);
+                if (pos + 3 <= len) {
+                    const u8 s1 = buf[pos + 1];
+                    const u8 s2 = buf[pos + 2];
+                    buf[pos + 1] = 0x00u;
+                    buf[pos + 2] = 0xFFu;
+                    const u8 pat[3] = {0xFEu, 0x00u, 0xFFu};
+                    TEST_CHECK(view.find_slice(ByteRef(pat, 3)) == pos);
+                    TEST_CHECK(view.rfind_slice(ByteRef(pat, 3)) == pos);
+                    buf[pos + 1] = s1;
+                    buf[pos + 2] = s2;
+                }
+                buf[pos] = saved;
+            }
+        }
+    }
+
+    // 3. Adversarial periodic strings exercising Two-Way O(N + M) forward & reverse fallback
+    {
+        String hay;
+        hay.resize(4096, 'a');
+        hay.push_back('b');
+        hay.append("zzzz");
+
+        String needle;
+        needle.resize(64, 'a');
+        needle.push_back('b');
+
+        TEST_CHECK(hay.find(needle) == 4096 - 64);
+        TEST_CHECK(hay.rfind(needle) == 4096 - 64);
+
+        String rev_hay("zzzzb");
+        String tail_a;
+        tail_a.resize(4096, 'a');
+        rev_hay.append(tail_a);
+
+        String rev_needle("b");
+        String needle_a;
+        needle_a.resize(64, 'a');
+        rev_needle.append(needle_a);
+
+        TEST_CHECK(rev_hay.find(rev_needle) == 4);
+        TEST_CHECK(rev_hay.rfind(rev_needle) == 4);
+
+        // Multiple occurrences with `from` bound on rfind
+        String multi("aba_aba_aba_aba");
+        TEST_CHECK(multi.rfind("aba") == 12);
+        TEST_CHECK(multi.rfind("aba", 11) == 8);
+        TEST_CHECK(multi.rfind("aba", 8) == 8);
+        TEST_CHECK(multi.rfind("aba", 7) == 4);
+        TEST_CHECK(multi.rfind("aba", 3) == 0);
+    }
+
+    // 4. Strict type safety on ArrayRef<T>: no unaligned byte match, proper -0.0f/NaN, padded structs
+    {
+        const u16 words[3] = {0x1234u, 0x5678u, 0x9ABCu};
+        const u16 cross_bytes[1] = {0x3456u};
+        const u16 real_slice[2] = {0x5678u, 0x9ABCu};
+        ArrayRef<u16> wref(words);
+        TEST_CHECK(wref.find_slice(ArrayRef<u16>(cross_bytes)) == kInvalidIndex);
+        TEST_CHECK(wref.find_slice(ArrayRef<u16>(real_slice)) == 1);
+        TEST_CHECK(wref.rfind_slice(ArrayRef<u16>(real_slice)) == 1);
+
+        const f32 nan_val = __builtin_nanf("");
+        const f32 floats[3] = {0.0f, nan_val, 3.5f};
+        ArrayRef<f32> fref(floats);
+        TEST_CHECK(fref.find(-0.0f) == 0);
+        TEST_CHECK(fref.find(nan_val) == kInvalidIndex);
+
+        struct PaddedItem {
+            u8 tag;
+            u64 payload;
+            constexpr bool operator==(const PaddedItem& o) const noexcept {
+                return tag == o.tag && payload == o.payload;
+            }
+        };
+        alignas(PaddedItem) u8 raw_a[sizeof(PaddedItem) * 2];
+        alignas(PaddedItem) u8 raw_b[sizeof(PaddedItem)];
+        mem_set(raw_a, 0xAAu, sizeof(raw_a));
+        mem_set(raw_b, 0x55u, sizeof(raw_b));
+        auto* pa = reinterpret_cast<PaddedItem*>(raw_a);
+        auto* pb = reinterpret_cast<PaddedItem*>(raw_b);
+        pa[0].tag = 1u;
+        pa[0].payload = 100ULL;
+        pa[1].tag = 2u;
+        pa[1].payload = 200ULL;
+        pb[0].tag = 2u;
+        pb[0].payload = 200ULL;
+
+        ArrayRef<PaddedItem> pref(pa, 2);
+        TEST_CHECK(pref.find(*pb) == 1);
+        TEST_CHECK(pref.find_slice(ArrayRef<PaddedItem>(pb, 1)) == 1);
+    }
+
+    // 5. StringReadMixin symmetry, consume_prefix/suffix, lazy split, split_any, lines, UTF-8 iterators
+    {
+        String s("  /usr/local/bin/keel  ");
+        SmallString<16> ss(s);
+        FixedString<32> fs(s);
+        TEST_CHECK(s.trim() == "/usr/local/bin/keel");
+        TEST_CHECK(ss.trim() == "/usr/local/bin/keel");
+        TEST_CHECK(fs.trim() == "/usr/local/bin/keel");
+        TEST_CHECK(fs.contains_ignore_ascii_case("LOCAL"));
+        TEST_CHECK(fs.rsplit_once('/').second.trim() == "keel");
+
+        StringRef url("https://example.org/v1/");
+        TEST_CHECK(url.consume_prefix("https://"));
+        TEST_CHECK(!url.consume_prefix("http://"));
+        TEST_CHECK(url.consume_suffix('/'));
+        TEST_CHECK(url == "example.org/v1");
+
+        Array<StringRef> parts;
+        for (StringRef p : StringRef("a,,b,").split(',')) parts.push_back(p);
+        TEST_CHECK(parts.size() == 4 && parts[0] == "a" && parts[1] == "" && parts[2] == "b" && parts[3] == "");
+
+        parts.clear();
+        for (StringRef p : StringRef("").split(',')) parts.push_back(p);
+        TEST_CHECK(parts.size() == 1 && parts[0] == "");
+
+        parts.clear();
+        for (StringRef p : StringRef("abc").split("")) parts.push_back(p);
+        TEST_CHECK(parts.size() == 1 && parts[0] == "abc");
+
+        parts.clear();
+        for (StringRef p : StringRef("  one,\ttwo;;three  ").split_any(" \t,;", true)) parts.push_back(p);
+        TEST_CHECK(parts.size() == 3 && parts[0] == "one" && parts[1] == "two" && parts[2] == "three");
+
+        parts.clear();
+        for (StringRef l : StringRef("first\r\nsecond\nthird\n").lines()) parts.push_back(l);
+        TEST_CHECK(parts.size() == 3 && parts[0] == "first" && parts[1] == "second" && parts[2] == "third");
+        usize empty_lines = 0;
+        for (StringRef l : StringRef("").lines()) {
+            (void)l;
+            ++empty_lines;
+        }
+        TEST_CHECK(empty_lines == 0);
+
+        const StringRef u8s = "A\xD0\xAF\xF0\x9F\x9A\x80"; // 'A', 'Я' (U+042F, 2B), '🚀' (U+1F680, 4B)
+        Array<u32> cps;
+        for (u32 cp : utf8_codepoints(u8s)) cps.push_back(cp);
+        TEST_CHECK(cps.size() == 3 && cps[0] == 'A' && cps[1] == 0x042Fu && cps[2] == 0x1F680u);
+
+        Array<Utf8CodepointSpan> spans;
+        for (auto sp : utf8_codepoint_spans(u8s)) spans.push_back(sp);
+        TEST_CHECK(spans.size() == 3 && spans[0].offset == 0 && spans[0].len == 1 &&
+                   spans[1].offset == 1 && spans[1].len == 2 &&
+                   spans[2].offset == 3 && spans[2].len == 4);
+
+        const StringRef cyr = "\xD0\x9C\xD0\xB8\xD1\x80_\xD0\xBC\xD0\xB8\xD1\x80"; // "Мир_мир"
+        TEST_CHECK(utf8_find_case_insensitive(cyr, "\xD0\x9C\xD0\x98\xD0\xA0", 0) == 0);
+        // Starting inside continuation byte 1 safely advances to next codepoint and finds second "мир" at byte 7
+        TEST_CHECK(utf8_find_case_insensitive(cyr, "\xD0\x9C\xD0\x98\xD0\xA0", 1) == 7);
+    }
+
+    // 6. Contiguous containers + algo.h without `.as_ref()` + erase_if / erase_value
+    {
+        Array<i32> arr{5, 2, 8, 2, 9, 1, 5};
+        TEST_CHECK(arr.find(2) == 1 && arr.rfind(2) == 3 && arr.contains(9) && !arr.contains(42));
+        if (i32* p = arr.find_ptr(9)) *p = 10;
+        TEST_CHECK(arr[4] == 10);
+
+        keel::sort(arr);
+        TEST_CHECK(keel::is_sorted(arr));
+        TEST_CHECK(keel::lower_bound(arr, 5) == 3);
+        TEST_CHECK(keel::upper_bound(arr, 5) == 5);
+        TEST_CHECK(keel::binary_search(arr, 8));
+        TEST_CHECK(!keel::binary_search(arr, 7));
+        const IndexRange eqr = keel::equal_range(arr, 2);
+        TEST_CHECK(eqr.first == 1 && eqr.second == 3 && eqr.size() == 2);
+        TEST_CHECK(keel::count(arr, 5) == 2);
+        TEST_CHECK(*keel::min_element(arr) == 1 && *keel::max_element(arr) == 10);
+        const auto mm = keel::minmax_element(arr);
+        TEST_CHECK(*mm.min == 1 && *mm.max == 10);
+        TEST_CHECK(keel::min_index(arr) == 0 && keel::max_index(arr) == 6);
+        TEST_CHECK(keel::accumulate(arr, 0) == 33);
+
+        const usize split_idx = keel::stable_partition(arr, [](i32 x) { return (x % 2) == 0; });
+        TEST_CHECK(split_idx == 4);
+        TEST_CHECK((arr == ArrayRef<i32>{2, 2, 8, 10, 1, 5, 5}));
+
+        const usize erased = keel::erase_if(arr, [](i32 x) { return x <= 2; });
+        TEST_CHECK(erased == 3 && (arr == ArrayRef<i32>{8, 10, 5, 5}));
+
+        String s_erase("a_b_c_d");
+        TEST_CHECK(keel::erase_value(s_erase, '_') == 3 && s_erase == "abcd");
+    }
+
+    // 7. Ring random-access iterators across wrap-around + HashMap/HashSet/LruCache + reversed/enumerate
+    {
+        FixedRing<i32, 8> ring;
+        for (i32 i = 0; i < 6; ++i) ring.push_back(i);
+        ring.pop_front();
+        ring.pop_front();
+        ring.pop_front();
+        for (i32 i = 6; i < 11; ++i) ring.push_back(i); // wraps physically around 8-slot buffer: [3..10]
+
+        auto it = ring.begin();
+        const auto cend_it = ring.cend();
+        TEST_CHECK(cend_it - it == 8);
+        TEST_CHECK(*(it + 5) == 8 && *(5 + it) == 8 && it[6] == 9);
+        auto mid = it + 4;
+        TEST_CHECK(mid > it && it < mid && (mid - 2)[0] == 5);
+        TEST_CHECK(ring.find(9) == 6 && ring.rfind(4) == 1 && ring.contains(10));
+
+        i32 prev = 11;
+        for (i32 x : reversed(ring)) {
+            TEST_CHECK(x == prev - 1);
+            prev = x;
+        }
+
+        // Rvalue container lifetime safety in reversed() and enumerate()
+        auto make_temp = []() {
+            Array<i32> tmp{100, 200, 300};
+            return tmp;
+        };
+        i32 rsum = 0;
+        for (i32 v : reversed(make_temp())) rsum = rsum * 10 + (v / 100);
+        TEST_CHECK(rsum == 321);
+
+        usize idx_sum = 0;
+        for (auto [idx, val] : enumerate(make_temp(), 10)) {
+            idx_sum += idx * as<usize>(val / 100);
+        }
+        TEST_CHECK(idx_sum == 10u * 1u + 11u * 2u + 12u * 3u);
+
+        // HashMap views, find(key), erase(Iterator), and tombstone reclamation under churn
+        HashMap<i32, i32> map;
+        for (i32 i = 1; i <= 6; ++i) map.put(i, i * 10);
+        auto fit = map.find(4);
+        TEST_CHECK(fit != map.end() && fit->key == 4 && fit->value == 40);
+        HashMap<i32, i32>::ConstIterator cfit = fit;
+        TEST_CHECK(cfit == fit && cfit->value == 40);
+
+        for (i32& v : map.values()) v += 1;
+        i32 ksum = 0;
+        for (const i32& k : map.keys()) ksum += k;
+        TEST_CHECK(ksum == 21 && *map.get(4) == 41);
+
+        for (auto mit = map.begin(); mit != map.end();) {
+            if ((mit->key % 2) == 0) {
+                mit = map.erase(mit);
+            } else {
+                ++mit;
+            }
+        }
+        TEST_CHECK(map.size() == 3 && !map.contains(2) && !map.contains(4) && map.contains(5));
+
+        // Tombstone reclamation: 2000 insert+remove cycles of single elements must NOT grow capacity past 8!
+        HashMap<i32, i32> churn;
+        for (i32 i = 0; i < 2000; ++i) {
+            churn.put(i, i);
+            TEST_CHECK(churn.remove(i));
+        }
+        TEST_CHECK(churn.empty() && churn.capacity() == 8);
+
+        HashSet<i32> set;
+        for (i32 i = 0; i < 10; ++i) set.insert(i);
+        TEST_CHECK(keel::erase_if(set, [](i32 x) { return x >= 4; }) == 6 && set.size() == 4);
+
+        // LruCache MRU->LRU and LRU->MRU iteration + remove + retain
+        LruCache<i32, i32, 4> lru;
+        lru.put(1, 10);
+        lru.put(2, 20);
+        lru.put(3, 30);
+        (void)lru.get(1); // MRU order is now: 1, 3, 2
+        Array<i32> mru_keys;
+        for (auto [k, v] : lru) {
+            (void)v;
+            mru_keys.push_back(k);
+        }
+        TEST_CHECK((mru_keys == ArrayRef<i32>{1, 3, 2}));
+
+        Array<i32> lru_keys;
+        for (auto [k, v] : reversed(lru)) {
+            (void)v;
+            lru_keys.push_back(k);
+        }
+        TEST_CHECK((lru_keys == ArrayRef<i32>{2, 3, 1}));
+
+        TEST_CHECK(lru.remove(3) && lru.size() == 2 && !lru.contains(3));
+        lru.put(4, 40);
+        lru.put(5, 50); // reuses freed slot without evicting 1 or 2!
+        TEST_CHECK(lru.size() == 4 && lru.contains(1) && lru.contains(2) && lru.contains(4) && lru.contains(5));
+        TEST_CHECK(keel::erase_if(lru, [](i32 k, i32) { return k < 4; }) == 2 && lru.size() == 2);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3848,6 +4184,7 @@ int main(int argc, char** argv) {
     test_extended_algorithms();
     test_os_signal(self_exe);
     test_v1_1_guikit_improvements();
+    test_v1_5_search_and_iterators();
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

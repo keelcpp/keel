@@ -2,6 +2,30 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.5.0] - 2026-12-02
+
+### Added
+- **SIMD/SWAR + Crochemore–Perrin Two-Way `O(N + M)` search engine (`keel/memory.h`, `src/memory.cpp`, `keel/core.h`)**:
+  - `mem_chr`, `mem_rchr`, `mem_find`, and `mem_rfind` with x86-64 128-byte `AVX2` rare-byte highway + `SSE2`, ARM64 `NEON`, 64-bit `SWAR` fallback, and automatic `O(N + M)` time / `O(1)` space Crochemore–Perrin Two-Way fallback on periodic inputs.
+  - `IsBytewiseEqualityComparable<T>` trait safely gating bytewise SIMD acceleration without false matches on padded structs, `-0.0`/`NaN` floats, or `StringRef`.
+- **Zero-header iterator protocol, concepts & views (`keel/iter.h`, `keel/keel.h`)**:
+  - `ArrowProxy<T>`, `ContiguousRange<R>`, `MutContiguousRange<R>`, `IterableRange<R>`, `ReverseIterator<Iter>`, and lifetime-safe `keel::reversed(range)` and `keel::enumerate(range, start)` adapters.
+- **String search, zero-allocation splitters, CRTP symmetry & UTF-8 views (`keel/ref.h`, `keel/string.h`, `keel/utf8.h`, `src/utf8.cpp`)**:
+  - Hybrid `constexpr` + SIMD `StringRef::find` / `rfind(..., from)`, `ByteSet256`-backed `O(N + |set|)` `find_first_of` / `find_first_not_of` / `find_last_of` / `find_last_not_of`, `find_if` / `rfind_if`, `consume_prefix` / `consume_suffix`, `trim_chars` / `trim_if`, `rsplit_once`, `rfind_ignore_ascii_case`, and lazy `split`, `split_any`, and `lines` views.
+  - Unified zero-overhead `detail::StringReadMixin` across `String`, `SmallString<N>`, and `FixedString<N>` (preserving `FixedString` trivial copyability and exact layout).
+  - Lazy `utf8_codepoints(str)`, `utf8_codepoint_spans(str)`, and `from` byte offset parameter on `utf8_find_case_insensitive(_range)`.
+- **Array search, `SpanReadMixin` & contiguous-range `algo.h` ergonomics (`keel/ref.h`, `keel/array.h`, `keel/small_array.h`, `keel/static_array.h`, `keel/arena.h`, `keel/algo.h`)**:
+  - `find`, `rfind`, `find_if`, `rfind_if`, `find_ptr`, `find_if_ptr`, `contains`, `starts_with`, `ends_with`, `find_slice`, `rfind_slice`, and reverse iterators across `ArrayRef`, `MutArrayRef`, `Array`, `SmallArray`, `FixedArray`, `ArenaArray`, and aggregate `StaticArray`, plus `retain` / `erase_if`.
+  - Direct `ContiguousRange` / `MutContiguousRange` overloads across `keel/algo.h` (without `.as_ref()`), plus `find_last`, `find_last_if`, `contains`, `search`, `equal_range`, `is_sorted`, `is_sorted_until`, `min_element`, `max_element`, `minmax_element`, `min_index`, `max_index`, `partition`, `stable_partition`, `next_permutation`, `prev_permutation`, `accumulate`, `erase_if`, and `erase_value`.
+- **Container iterators & tombstone-reclaiming erasure (`keel/ring.h`, `keel/hash_map.h`, `keel/hash_set.h`, `keel/lru_cache.h`)**:
+  - Full random-access `RingIterator` + reverse iterators and `find` / `rfind` / `contains` on `Ring`, `SmallRing`, and `FixedRing`.
+  - `HashMap` / `HashSet` `find(key) -> Iterator`, `erase(Iterator)`, backwards tombstone chain reclamation on deletion before `kCtrlEmpty`, `retain` / `erase_if`, and `HashMap::keys()` / `values()` views.
+  - Bidirectional MRU/LRU iterators (`begin`/`end`, `rbegin`/`rend`), `remove(key)` with freelist slot reuse, and `retain` / `erase_if` on `LruCache`.
+
+### Fixed & Hardened
+- **Sanitizer compatibility in `thread_stack_remaining_bytes()` (`src/process.cpp`)**:
+  - Used `__builtin_frame_address(0)` on Clang/GCC so stack-remaining queries read the real OS stack frame even when Clang AddressSanitizer `detect_stack_use_after_return=1` allocates locals on the FakeStack.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added

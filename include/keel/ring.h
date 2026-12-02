@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/bits.h"
+#include "keel/iter.h"
 #include "keel/memory.h"
 #include "keel/ref.h"
 
@@ -10,21 +11,38 @@ namespace detail {
 
 template <typename RingType, typename T, bool IsConst> class RingIterator {
 public:
-    using RingPtr = Conditional<IsConst, const RingType*, RingType*>;
-    using RefType = Conditional<IsConst, const T&, T&>;
-    using PtrType = Conditional<IsConst, const T*, T*>;
+    using RingPtr = keel::Conditional<IsConst, const RingType*, RingType*>;
+    using value_type = T;
+    using difference_type = isize;
+    using reference = keel::Conditional<IsConst, const T&, T&>;
+    using pointer = keel::Conditional<IsConst, const T*, T*>;
+    using RefType = reference;
+    using PtrType = pointer;
 
     constexpr RingIterator() noexcept = default;
+    constexpr RingIterator(const RingIterator&) noexcept = default;
+    constexpr RingIterator& operator=(const RingIterator&) noexcept = default;
     constexpr RingIterator(RingPtr ring, usize index) noexcept : m_ring(ring), m_index(index) {}
 
-    [[nodiscard]] constexpr RefType operator*() const noexcept { return (*m_ring)[m_index]; }
-    [[nodiscard]] constexpr PtrType operator->() const noexcept { return &((*m_ring)[m_index]); }
+    template <bool OtherConst>
+        requires(IsConst && !OtherConst)
+    constexpr RingIterator(const RingIterator<RingType, T, OtherConst>& other) noexcept
+        : m_ring(other.ring_ptr()), m_index(other.logical_index()) {}
+
+    [[nodiscard]] constexpr RingPtr ring_ptr() const noexcept { return m_ring; }
+    [[nodiscard]] constexpr usize logical_index() const noexcept { return m_index; }
+
+    [[nodiscard]] constexpr reference operator*() const noexcept { return (*m_ring)[m_index]; }
+    [[nodiscard]] constexpr pointer operator->() const noexcept { return &((*m_ring)[m_index]); }
+    [[nodiscard]] constexpr reference operator[](isize n) const noexcept {
+        return (*m_ring)[as<usize>(as<isize>(m_index) + n)];
+    }
 
     constexpr RingIterator& operator++() noexcept {
         ++m_index;
         return *this;
     }
-    constexpr RingIterator operator++(int) noexcept {
+    constexpr RingIterator operator++(i32) noexcept {
         RingIterator tmp = *this;
         ++m_index;
         return tmp;
@@ -33,16 +51,80 @@ public:
         --m_index;
         return *this;
     }
-    constexpr RingIterator operator--(int) noexcept {
+    constexpr RingIterator operator--(i32) noexcept {
         RingIterator tmp = *this;
         --m_index;
         return tmp;
     }
 
-    [[nodiscard]] constexpr bool operator==(const RingIterator& other) const noexcept {
-        return m_index == other.m_index && m_ring == other.m_ring;
+    constexpr RingIterator& operator+=(isize n) noexcept {
+        m_index = as<usize>(as<isize>(m_index) + n);
+        return *this;
     }
-    [[nodiscard]] constexpr bool operator!=(const RingIterator& other) const noexcept { return !(*this == other); }
+
+    constexpr RingIterator& operator-=(isize n) noexcept {
+        m_index = as<usize>(as<isize>(m_index) - n);
+        return *this;
+    }
+
+    [[nodiscard]] constexpr RingIterator operator+(isize n) const noexcept {
+        return RingIterator(m_ring, as<usize>(as<isize>(m_index) + n));
+    }
+
+    [[nodiscard]] friend constexpr RingIterator operator+(isize n, const RingIterator& it) noexcept {
+        return RingIterator(it.m_ring, as<usize>(as<isize>(it.m_index) + n));
+    }
+
+    [[nodiscard]] constexpr RingIterator operator-(isize n) const noexcept {
+        return RingIterator(m_ring, as<usize>(as<isize>(m_index) - n));
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr isize operator-(const RingIterator& a,
+                                                   const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        KEEL_ASSERT(a.m_ring == b.ring_ptr());
+        return as<isize>(a.m_index) - as<isize>(b.logical_index());
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator==(const RingIterator& a,
+                                                   const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        return a.m_index == b.logical_index() && a.m_ring == b.ring_ptr();
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator!=(const RingIterator& a,
+                                                   const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        return !(a == b);
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator<(const RingIterator& a,
+                                                  const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        KEEL_ASSERT(a.m_ring == b.ring_ptr());
+        return a.m_index < b.logical_index();
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator<=(const RingIterator& a,
+                                                   const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        KEEL_ASSERT(a.m_ring == b.ring_ptr());
+        return a.m_index <= b.logical_index();
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator>(const RingIterator& a,
+                                                  const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        KEEL_ASSERT(a.m_ring == b.ring_ptr());
+        return a.m_index > b.logical_index();
+    }
+
+    template <bool OtherConst>
+    [[nodiscard]] friend constexpr bool operator>=(const RingIterator& a,
+                                                   const RingIterator<RingType, T, OtherConst>& b) noexcept {
+        KEEL_ASSERT(a.m_ring == b.ring_ptr());
+        return a.m_index >= b.logical_index();
+    }
 
 private:
     RingPtr m_ring = nullptr;
@@ -60,6 +142,13 @@ template <typename T, usize N> class FixedRing {
 public:
     using Iterator = detail::RingIterator<FixedRing, T, false>;
     using ConstIterator = detail::RingIterator<FixedRing, T, true>;
+    using value_type = T;
+    using iterator = Iterator;
+    using const_iterator = ConstIterator;
+    using reverse_iterator = ReverseIterator<Iterator>;
+    using const_reverse_iterator = ReverseIterator<ConstIterator>;
+    using size_type = usize;
+    using difference_type = isize;
 
     FixedRing() noexcept = default;
 
@@ -119,8 +208,34 @@ public:
 
     [[nodiscard]] Iterator begin() noexcept { return Iterator(this, 0); }
     [[nodiscard]] ConstIterator begin() const noexcept { return ConstIterator(this, 0); }
+    [[nodiscard]] ConstIterator cbegin() const noexcept { return ConstIterator(this, 0); }
     [[nodiscard]] Iterator end() noexcept { return Iterator(this, m_size); }
     [[nodiscard]] ConstIterator end() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] ConstIterator cend() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    template <typename V> [[nodiscard]] usize find(const V& val, usize from = 0) const {
+        for (usize i = from; i < m_size; ++i) {
+            if ((*this)[i] == val) return i;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] usize rfind(const V& val, usize from = kInvalidIndex) const {
+        if (m_size == 0) return kInvalidIndex;
+        const usize search_len = (from >= m_size - 1) ? m_size : (from + 1);
+        for (usize i = search_len; i > 0; --i) {
+            if ((*this)[i - 1] == val) return i - 1;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] bool contains(const V& val) const { return find(val) != kInvalidIndex; }
 
     [[nodiscard]] T& operator[](usize i) noexcept {
         KEEL_BOUNDS_ASSERT(i < m_size);
@@ -298,6 +413,13 @@ template <typename T, usize N> class SmallRing {
 public:
     using Iterator = detail::RingIterator<SmallRing, T, false>;
     using ConstIterator = detail::RingIterator<SmallRing, T, true>;
+    using value_type = T;
+    using iterator = Iterator;
+    using const_iterator = ConstIterator;
+    using reverse_iterator = ReverseIterator<Iterator>;
+    using const_reverse_iterator = ReverseIterator<ConstIterator>;
+    using size_type = usize;
+    using difference_type = isize;
 
     SmallRing() noexcept : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(default_allocator()) {}
 
@@ -369,8 +491,34 @@ public:
 
     [[nodiscard]] Iterator begin() noexcept { return Iterator(this, 0); }
     [[nodiscard]] ConstIterator begin() const noexcept { return ConstIterator(this, 0); }
+    [[nodiscard]] ConstIterator cbegin() const noexcept { return ConstIterator(this, 0); }
     [[nodiscard]] Iterator end() noexcept { return Iterator(this, m_size); }
     [[nodiscard]] ConstIterator end() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] ConstIterator cend() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    template <typename V> [[nodiscard]] usize find(const V& val, usize from = 0) const {
+        for (usize i = from; i < m_size; ++i) {
+            if ((*this)[i] == val) return i;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] usize rfind(const V& val, usize from = kInvalidIndex) const {
+        if (m_size == 0) return kInvalidIndex;
+        const usize search_len = (from >= m_size - 1) ? m_size : (from + 1);
+        for (usize i = search_len; i > 0; --i) {
+            if ((*this)[i - 1] == val) return i - 1;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] bool contains(const V& val) const { return find(val) != kInvalidIndex; }
 
     [[nodiscard]] T& operator[](usize i) noexcept {
         KEEL_BOUNDS_ASSERT(i < m_size);
@@ -620,6 +768,13 @@ template <typename T> class Ring {
 public:
     using Iterator = detail::RingIterator<Ring, T, false>;
     using ConstIterator = detail::RingIterator<Ring, T, true>;
+    using value_type = T;
+    using iterator = Iterator;
+    using const_iterator = ConstIterator;
+    using reverse_iterator = ReverseIterator<Iterator>;
+    using const_reverse_iterator = ReverseIterator<ConstIterator>;
+    using size_type = usize;
+    using difference_type = isize;
 
     Ring() noexcept : m_alloc(default_allocator()) {}
 
@@ -692,8 +847,34 @@ public:
 
     [[nodiscard]] Iterator begin() noexcept { return Iterator(this, 0); }
     [[nodiscard]] ConstIterator begin() const noexcept { return ConstIterator(this, 0); }
+    [[nodiscard]] ConstIterator cbegin() const noexcept { return ConstIterator(this, 0); }
     [[nodiscard]] Iterator end() noexcept { return Iterator(this, m_size); }
     [[nodiscard]] ConstIterator end() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] ConstIterator cend() const noexcept { return ConstIterator(this, m_size); }
+    [[nodiscard]] reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] const_reverse_iterator crbegin() const noexcept { return const_reverse_iterator(end()); }
+    [[nodiscard]] reverse_iterator rend() noexcept { return reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator rend() const noexcept { return const_reverse_iterator(begin()); }
+    [[nodiscard]] const_reverse_iterator crend() const noexcept { return const_reverse_iterator(begin()); }
+
+    template <typename V> [[nodiscard]] usize find(const V& val, usize from = 0) const {
+        for (usize i = from; i < m_size; ++i) {
+            if ((*this)[i] == val) return i;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] usize rfind(const V& val, usize from = kInvalidIndex) const {
+        if (m_size == 0) return kInvalidIndex;
+        const usize search_len = (from >= m_size - 1) ? m_size : (from + 1);
+        for (usize i = search_len; i > 0; --i) {
+            if ((*this)[i - 1] == val) return i - 1;
+        }
+        return kInvalidIndex;
+    }
+
+    template <typename V> [[nodiscard]] bool contains(const V& val) const { return find(val) != kInvalidIndex; }
 
     [[nodiscard]] T& operator[](usize i) noexcept {
         KEEL_BOUNDS_ASSERT(i < m_size);

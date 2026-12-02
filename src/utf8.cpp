@@ -282,15 +282,22 @@ Utf8ByteRange utf8_word_bounds_at(StringRef str, usize index) noexcept {
 }
 
 Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
-    StringRef haystack, StringRef needle) noexcept {
-    if (needle.empty()) {
-        return Utf8ByteRange{0, 0};
+    StringRef haystack, StringRef needle, usize from) noexcept {
+    if (from > haystack.size()) {
+        return kNullOpt;
     }
-    if (haystack.empty()) {
+    if (needle.empty()) {
+        return Utf8ByteRange{from, from};
+    }
+    if (haystack.empty() || from == haystack.size()) {
         return kNullOpt;
     }
 
-    usize h_start = 0;
+    usize h_start = from;
+    while (h_start < haystack.size() && !utf8_is_lead_byte(as<u8>(haystack[h_start]))) {
+        ++h_start;
+    }
+
     while (h_start < haystack.size()) {
         const usize match_start = h_start;
         usize h_cursor = h_start;
@@ -320,8 +327,8 @@ Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
     return kNullOpt;
 }
 
-usize utf8_find_case_insensitive(StringRef haystack, StringRef needle) noexcept {
-    const auto r = utf8_find_case_insensitive_range(haystack, needle);
+usize utf8_find_case_insensitive(StringRef haystack, StringRef needle, usize from) noexcept {
+    const auto r = utf8_find_case_insensitive_range(haystack, needle, from);
     return r ? r->start : kInvalidIndex;
 }
 

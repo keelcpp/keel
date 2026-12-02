@@ -1,5 +1,6 @@
 #include "keel/keel.h"
 
+#include <string_view>   // keel-lint: ignore
 #include <unordered_map> // keel-lint: ignore
 #include <vector>        // keel-lint: ignore
 
@@ -60,8 +61,90 @@ int main() {
         KEEL_ASSERT(sum > 0);
     }, 3);
 
+    // 3. StringRef::find(StringRef) & find_first_of vs std::string_view (1 MiB text, 500 searches)
+    String big_text;
+    big_text.reserve(1024u * 1024u + 64u);
+    while (big_text.size() < 1024u * 1024u) {
+        big_text.append("{\"id\":12345,\"status\":\"processing_item\",\"path\":\"/var/log/service/worker.log\"},\n");
+    }
+    big_text.append("{\"id\":99999,\"target_signature\":\"KEEL_SIMD_NEEDLE_FOUND_HERE\"}");
+
+    const StringRef k_hay = big_text.as_ref();
+    const std::string_view sv_hay(big_text.data(), big_text.size()); // keel-lint: ignore
+    const StringRef k_needle = "KEEL_SIMD_NEEDLE_FOUND_HERE";
+    const std::string_view sv_needle(k_needle.data(), k_needle.size()); // keel-lint: ignore
+
+    usize sink_pos = 0;
+    const f64 keel_find_ms = measure_ms([&]() {
+        usize acc = 0;
+        for (i32 r = 0; r < 200; ++r) {
+            acc += k_hay.find(k_needle, as<usize>(r & 7));
+        }
+        sink_pos = acc;
+        KEEL_ASSERT(sink_pos > 0);
+    }, 3);
+
+    const f64 std_find_ms = measure_ms([&]() {
+        usize acc = 0;
+        for (i32 r = 0; r < 200; ++r) {
+            acc += as<usize>(sv_hay.find(sv_needle, as<usize>(r & 7)));
+        }
+        sink_pos = acc;
+        KEEL_ASSERT(sink_pos > 0);
+    }, 3);
+
+    const StringRef k_json_key = "\"target_signature\":";
+    const std::string_view sv_json_key(k_json_key.data(), k_json_key.size()); // keel-lint: ignore
+
+    const f64 keel_find_json_ms = measure_ms([&]() {
+        usize acc = 0;
+        for (i32 r = 0; r < 200; ++r) {
+            acc += k_hay.find(k_json_key, as<usize>(r & 7));
+        }
+        sink_pos = acc;
+        KEEL_ASSERT(sink_pos > 0);
+    }, 3);
+
+    const f64 std_find_json_ms = measure_ms([&]() {
+        usize acc = 0;
+        for (i32 r = 0; r < 200; ++r) {
+            acc += as<usize>(sv_hay.find(sv_json_key, as<usize>(r & 7)));
+        }
+        sink_pos = acc;
+        KEEL_ASSERT(sink_pos > 0);
+    }, 3);
+
+    const StringRef charset = "\r\n\t{}[]\":,;/";
+    const std::string_view sv_charset(charset.data(), charset.size()); // keel-lint: ignore
+
+    const f64 keel_ffo_ms = measure_ms([&]() {
+        usize pos = 0;
+        usize cnt = 0;
+        while ((pos = k_hay.find_first_of(charset, pos)) != StringRef::npos) {
+            ++cnt;
+            ++pos;
+        }
+        KEEL_ASSERT(cnt > 1000);
+    }, 5);
+
+    const f64 std_ffo_ms = measure_ms([&]() {
+        usize pos = 0;
+        usize cnt = 0;
+        while ((pos = as<usize>(sv_hay.find_first_of(sv_charset, pos))) != StringRef::npos) {
+            ++cnt;
+            ++pos;
+        }
+        KEEL_ASSERT(cnt > 1000);
+    }, 5);
+
     println("=== keel vs std Benchmark ===");
-    println("Array<i32> push_back (500k)           : %6.2f ms (std::vector: %6.2f ms)", keel_arr_ms, std_vec_ms);
+    println("Array<i32> push_back (500k)           : %6.2f ms (std::vector:        %6.2f ms)", keel_arr_ms, std_vec_ms);
     println("HashMap<i64,i64> put+get (200k)       : %6.2f ms (std::unordered_map: %6.2f ms)", keel_map_ms, std_map_ms);
+    println("StringRef::find rare (200 x 1 MiB)    : %6.2f ms (std::string_view:   %6.2f ms, %.2fx)",
+            keel_find_ms, std_find_ms, std_find_ms / keel_find_ms);
+    println("StringRef::find JSON key (200 x 1 MiB): %6.2f ms (std::string_view:   %6.2f ms, %.2fx)",
+            keel_find_json_ms, std_find_json_ms, std_find_json_ms / keel_find_json_ms);
+    println("StringRef::find_first_of (1 MiB)      : %6.2f ms (std::string_view:   %6.2f ms, %.2fx)",
+            keel_ffo_ms, std_ffo_ms, std_ffo_ms / keel_ffo_ms);
     return 0;
 }

@@ -1,9 +1,17 @@
 #include "keel/memory.h"
 #include "keel/arena.h"
+#include "keel/bits.h"
 #include "keel/io.h"
+#include "keel/sysinfo.h"
 
 #include <cstdlib>
 #include <cstring>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 #if defined(_WIN32)
 #include "win32_compat.h"
@@ -48,6 +56,11 @@ void mem_set(void* dst, u8 val, usize bytes) noexcept {
 i32 mem_cmp(const void* a, const void* b, usize bytes) noexcept {
     if (bytes == 0) return 0;
     return as<i32>(std::memcmp(a, b, bytes));
+}
+
+const void* mem_chr(const void* hay, u8 byte, usize bytes) noexcept {
+    if (bytes == 0) return nullptr;
+    return std::memchr(hay, as<i32>(byte), bytes);
 }
 
 namespace detail {
@@ -623,6 +636,768 @@ ArenaTemp get_scratch(const Allocator* conflict_alloc) noexcept {
         return get_scratch(&conflict, 1);
     }
     return get_scratch(nullptr, 0);
+}
+
+// ============================================================================
+// SIMD/SWAR + Crochemore–Perrin Two-Way O(N + M) Search Engine
+// ============================================================================
+
+namespace {
+
+// Approximate English / UTF-8 / code / JSON byte rarity rank (higher = rarer = fewer false positives).
+constexpr u8 kMemSearchByteRank[256] = {
+    240, 250, 250, 250, 250, 250, 250, 250, 250, 140, 90,  245, 240, 130, 250, 250,
+    250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250,
+    10,  210, 80,  200, 205, 195, 190, 175, 135, 135, 180, 185, 75,  110, 85,  115,
+    95,  95,  105, 115, 120, 120, 125, 125, 125, 125, 85,  150, 170, 130, 170, 200,
+    205, 130, 160, 135, 145, 120, 155, 165, 155, 130, 215, 195, 145, 150, 140, 145,
+    150, 225, 140, 130, 130, 160, 185, 175, 210, 180, 225, 155, 190, 155, 220, 100,
+    220, 25,  110, 55,  65,  15,  90,  95,  65,  30,  210, 140, 50,  75,  35,  30,
+    80,  215, 35,  35,  20,  60,  125, 100, 175, 95,  205, 140, 185, 140, 220, 250,
+    190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+    190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+    190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+    190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190, 190,
+    210, 210, 180, 170, 195, 195, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
+    160, 160, 195, 195, 205, 205, 210, 210, 210, 210, 210, 210, 210, 210, 210, 210,
+    185, 185, 175, 185, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195, 195,
+    215, 220, 220, 220, 225, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+};
+
+inline void pick_rare_pair(const u8* needle, usize needle_len, usize& off1, usize& off2) noexcept {
+    const usize scan_end = keel::min<usize>(needle_len, 64);
+    usize r1 = needle_len - 1;
+    u8 best1 = kMemSearchByteRank[needle[r1]];
+    usize r2 = 0;
+    u8 best2 = kMemSearchByteRank[needle[0]];
+    if (best2 > best1) {
+        keel::swap(r1, r2);
+        keel::swap(best1, best2);
+    }
+    for (usize i = 1; i + 1 < scan_end; ++i) {
+        const u8 rk = kMemSearchByteRank[needle[i]];
+        if (rk > best1) {
+            if (needle[i] != needle[r1]) {
+                r2 = r1;
+                best2 = best1;
+            }
+            r1 = i;
+            best1 = rk;
+        } else if (rk > best2 && i != r1 && needle[i] != needle[r1]) {
+            r2 = i;
+            best2 = rk;
+        }
+    }
+    if (r1 == r2) {
+        r1 = 0;
+        r2 = needle_len - 1;
+    }
+    off1 = r1;
+    off2 = r2;
+}
+
+struct FwdByteAccessor {
+    const u8* base;
+    [[nodiscard]] inline u8 operator[](usize i) const noexcept { return base[i]; }
+};
+
+struct RevByteAccessor {
+    const u8* last;
+    [[nodiscard]] inline u8 operator[](usize i) const noexcept { return *(last - i); }
+};
+
+template <typename Accessor>
+void two_way_maximal_suffix(Accessor s, usize n, bool order_gt, usize& out_crit, usize& out_period) noexcept {
+    usize ms = kInvalidIndex;
+    usize j = 0;
+    usize k = 1;
+    usize p = 1;
+    while (j + k < n) {
+        const u8 a = s[j + k];
+        const u8 b = s[ms + k];
+        const bool less = order_gt ? (a > b) : (a < b);
+        if (less) {
+            j += k;
+            k = 1;
+            p = j - ms;
+        } else if (a == b) {
+            if (k != p) {
+                ++k;
+            } else {
+                j += p;
+                k = 1;
+            }
+        } else {
+            ms = j;
+            j = ms + 1;
+            k = 1;
+            p = 1;
+        }
+    }
+    out_crit = ms + 1;
+    out_period = p;
+}
+
+template <typename Accessor>
+[[nodiscard]] usize two_way_search(Accessor hay, usize hay_len, Accessor needle, usize needle_len) noexcept {
+    if (needle_len == 0) return 0;
+    if (hay_len < needle_len) return kInvalidIndex;
+
+    usize crit_lt = 0;
+    usize per_lt = 1;
+    usize crit_gt = 0;
+    usize per_gt = 1;
+    two_way_maximal_suffix(needle, needle_len, false, crit_lt, per_lt);
+    two_way_maximal_suffix(needle, needle_len, true, crit_gt, per_gt);
+
+    const usize crit = (crit_gt > crit_lt) ? crit_gt : crit_lt;
+    const usize period = (crit_gt > crit_lt) ? per_gt : per_lt;
+
+    bool periodic = (period <= needle_len - crit);
+    for (usize i = 0; periodic && i < crit; ++i) {
+        if (needle[i] != needle[period + i]) {
+            periodic = false;
+        }
+    }
+
+    const usize limit = hay_len - needle_len;
+    if (periodic) {
+        usize pos = 0;
+        usize memory = 0;
+        while (pos <= limit) {
+            usize i = keel::max(crit, memory);
+            while (i < needle_len && needle[i] == hay[pos + i]) {
+                ++i;
+            }
+            if (i < needle_len) {
+                pos += (i - crit + 1);
+                memory = 0;
+                continue;
+            }
+            usize j = crit;
+            while (j > memory && needle[j - 1] == hay[pos + j - 1]) {
+                --j;
+            }
+            if (j <= memory) {
+                return pos;
+            }
+            pos += period;
+            memory = needle_len - period;
+        }
+        return kInvalidIndex;
+    }
+
+    const usize shift_period = keel::max(crit, needle_len - crit) + 1;
+    usize pos = 0;
+    while (pos <= limit) {
+        usize i = crit;
+        while (i < needle_len && needle[i] == hay[pos + i]) {
+            ++i;
+        }
+        if (i < needle_len) {
+            pos += (i - crit + 1);
+            continue;
+        }
+        usize j = crit;
+        while (j > 0 && needle[j - 1] == hay[pos + j - 1]) {
+            --j;
+        }
+        if (j == 0) {
+            return pos;
+        }
+        pos += shift_period;
+    }
+    return kInvalidIndex;
+}
+
+[[nodiscard]] usize two_way_find_fwd(const u8* hay, usize hay_len, const u8* needle, usize needle_len) noexcept {
+    return two_way_search(FwdByteAccessor{hay}, hay_len, FwdByteAccessor{needle}, needle_len);
+}
+
+[[nodiscard]] usize two_way_find_rev(const u8* hay, usize hay_len, const u8* needle, usize needle_len) noexcept {
+    const usize rpos = two_way_search(RevByteAccessor{hay + hay_len - 1}, hay_len,
+                                      RevByteAccessor{needle + needle_len - 1}, needle_len);
+    return (rpos == kInvalidIndex) ? kInvalidIndex : ((hay_len - needle_len) - rpos);
+}
+
+#if defined(__x86_64__) || defined(_M_X64)
+#if defined(__GNUC__) || defined(__clang__)
+#define KEEL_MEM_TARGET_AVX2 __attribute__((target("avx2")))
+#else
+#define KEEL_MEM_TARGET_AVX2
+#endif
+
+KEEL_MEM_TARGET_AVX2 const void* mem_rchr_avx2(const u8* base, u8 byte, usize len) noexcept {
+    const __m256i splat = _mm256_set1_epi8(as<char>(byte));
+    usize rem = len;
+    while (rem >= 32) {
+        rem -= 32;
+        const __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(base + rem));
+        const u32 mask = as<u32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(chunk, splat)));
+        if (mask != 0) {
+            const usize hi_bit = 31u - as<usize>(countl_zero(mask));
+            return base + rem + hi_bit;
+        }
+    }
+    while (rem > 0) {
+        --rem;
+        if (base[rem] == byte) return base + rem;
+    }
+    return nullptr;
+}
+
+const void* mem_rchr_sse2(const u8* base, u8 byte, usize len) noexcept {
+    const __m128i splat = _mm_set1_epi8(as<char>(byte));
+    usize rem = len;
+    while (rem >= 16) {
+        rem -= 16;
+        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(base + rem));
+        const u32 mask = as<u32>(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, splat)));
+        if (mask != 0) {
+            const usize hi_bit = 31u - as<usize>(countl_zero(mask));
+            return base + rem + hi_bit;
+        }
+    }
+    while (rem > 0) {
+        --rem;
+        if (base[rem] == byte) return base + rem;
+    }
+    return nullptr;
+}
+
+KEEL_MEM_TARGET_AVX2 usize mem_find_avx2(const u8* hay, usize hay_len,
+                                         const u8* needle, usize needle_len,
+                                         usize off1, usize off2) noexcept {
+    const __m256i v1 = _mm256_set1_epi8(as<char>(needle[off1]));
+    const __m256i v2 = _mm256_set1_epi8(as<char>(needle[off2]));
+    const usize limit = hay_len - needle_len;
+    usize i = 0;
+    usize verify_budget = 0;
+    usize dense_streak = 0;
+
+    while (i + 128 <= limit + 1 && dense_streak < 4) {
+        const __m256i eq0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + off1)), v1);
+        const __m256i eq1 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + 32 + off1)), v1);
+        const __m256i eq2 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + 64 + off1)), v1);
+        const __m256i eq3 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + 96 + off1)), v1);
+        const __m256i any = _mm256_or_si256(_mm256_or_si256(eq0, eq1), _mm256_or_si256(eq2, eq3));
+        if (_mm256_testz_si256(any, any)) [[likely]] {
+            dense_streak = 0;
+            i += 128;
+            continue;
+        }
+        ++dense_streak;
+        const __m256i eqs[4] = {eq0, eq1, eq2, eq3};
+        for (usize blk = 0; blk < 4; ++blk) {
+            if (_mm256_testz_si256(eqs[blk], eqs[blk])) {
+                continue;
+            }
+            const usize blk_pos = i + blk * 32u;
+            const __m256i c2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + blk_pos + off2));
+            u32 mask = as<u32>(_mm256_movemask_epi8(_mm256_and_si256(eqs[blk], _mm256_cmpeq_epi8(c2, v2))));
+            while (mask != 0) {
+                const usize bit = as<usize>(countr_zero(mask));
+                const usize pos = blk_pos + bit;
+                if (mem_eq(hay + pos, needle, needle_len)) {
+                    return pos;
+                }
+                verify_budget += needle_len;
+                if (verify_budget > 128u + pos * 2u) [[unlikely]] {
+                    const usize tw = two_way_find_fwd(hay + pos + 1, hay_len - (pos + 1), needle, needle_len);
+                    return (tw == kInvalidIndex) ? kInvalidIndex : (pos + 1 + tw);
+                }
+                mask &= (mask - 1u);
+            }
+        }
+        i += 128;
+    }
+
+    while (i + 32 <= limit + 1) {
+        const __m256i c1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + off1));
+        const __m256i c2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + i + off2));
+        u32 mask = as<u32>(_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpeq_epi8(c1, v1),
+                                                                  _mm256_cmpeq_epi8(c2, v2))));
+        while (mask != 0) {
+            const usize bit = as<usize>(countr_zero(mask));
+            const usize pos = i + bit;
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            if (verify_budget > 128u + pos * 2u) [[unlikely]] {
+                const usize tw = two_way_find_fwd(hay + pos + 1, hay_len - (pos + 1), needle, needle_len);
+                return (tw == kInvalidIndex) ? kInvalidIndex : (pos + 1 + tw);
+            }
+            mask &= (mask - 1u);
+        }
+        i += 32;
+    }
+
+    for (; i <= limit; ++i) {
+        if (hay[i + off1] == needle[off1] && hay[i + off2] == needle[off2] &&
+            mem_eq(hay + i, needle, needle_len)) {
+            return i;
+        }
+    }
+    return kInvalidIndex;
+}
+
+usize mem_find_sse2(const u8* hay, usize hay_len,
+                    const u8* needle, usize needle_len,
+                    usize off1, usize off2) noexcept {
+    const __m128i v1 = _mm_set1_epi8(as<char>(needle[off1]));
+    const __m128i v2 = _mm_set1_epi8(as<char>(needle[off2]));
+    const usize limit = hay_len - needle_len;
+    usize i = 0;
+    usize verify_budget = 0;
+
+    while (i + 16 <= limit + 1) {
+        const __m128i c1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hay + i + off1));
+        const __m128i c2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hay + i + off2));
+        u32 mask = as<u32>(_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(c1, v1),
+                                                           _mm_cmpeq_epi8(c2, v2))));
+        while (mask != 0) {
+            const usize bit = as<usize>(countr_zero(mask));
+            const usize pos = i + bit;
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            if (verify_budget > 128u + pos * 2u) [[unlikely]] {
+                const usize tw = two_way_find_fwd(hay + pos + 1, hay_len - (pos + 1), needle, needle_len);
+                return (tw == kInvalidIndex) ? kInvalidIndex : (pos + 1 + tw);
+            }
+            mask &= (mask - 1u);
+        }
+        i += 16;
+    }
+
+    for (; i <= limit; ++i) {
+        if (hay[i + off1] == needle[off1] && hay[i + off2] == needle[off2] &&
+            mem_eq(hay + i, needle, needle_len)) {
+            return i;
+        }
+    }
+    return kInvalidIndex;
+}
+
+KEEL_MEM_TARGET_AVX2 usize mem_rfind_avx2(const u8* hay, usize hay_len,
+                                          const u8* needle, usize needle_len,
+                                          usize off1, usize off2) noexcept {
+    const __m256i v1 = _mm256_set1_epi8(as<char>(needle[off1]));
+    const __m256i v2 = _mm256_set1_epi8(as<char>(needle[off2]));
+    usize rem = (hay_len - needle_len) + 1;
+    usize verify_budget = 0;
+    usize dense_streak = 0;
+
+    while (rem >= 128 && dense_streak < 4) {
+        rem -= 128;
+        const __m256i eq0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + off1)), v1);
+        const __m256i eq1 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + 32 + off1)), v1);
+        const __m256i eq2 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + 64 + off1)), v1);
+        const __m256i eq3 =
+            _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + 96 + off1)), v1);
+        const __m256i any = _mm256_or_si256(_mm256_or_si256(eq0, eq1), _mm256_or_si256(eq2, eq3));
+        if (_mm256_testz_si256(any, any)) [[likely]] {
+            dense_streak = 0;
+            continue;
+        }
+        ++dense_streak;
+        const __m256i eqs[4] = {eq0, eq1, eq2, eq3};
+        for (usize rev_blk = 0; rev_blk < 4; ++rev_blk) {
+            const usize blk = 3u - rev_blk;
+            if (_mm256_testz_si256(eqs[blk], eqs[blk])) {
+                continue;
+            }
+            const usize blk_pos = rem + blk * 32u;
+            const __m256i c2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + blk_pos + off2));
+            u32 mask = as<u32>(_mm256_movemask_epi8(_mm256_and_si256(eqs[blk], _mm256_cmpeq_epi8(c2, v2))));
+            while (mask != 0) {
+                const u32 bit = 31u - as<u32>(countl_zero(mask));
+                const usize pos = blk_pos + as<usize>(bit);
+                if (mem_eq(hay + pos, needle, needle_len)) {
+                    return pos;
+                }
+                verify_budget += needle_len;
+                const usize scanned = (hay_len - needle_len) - pos;
+                if (verify_budget > 128u + scanned * 2u) [[unlikely]] {
+                    if (pos == 0) return kInvalidIndex;
+                    return two_way_find_rev(hay, pos + needle_len - 1, needle, needle_len);
+                }
+                mask ^= (u32{1u} << bit);
+            }
+        }
+    }
+
+    while (rem >= 32) {
+        rem -= 32;
+        const __m256i c1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + off1));
+        const __m256i c2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(hay + rem + off2));
+        u32 mask = as<u32>(_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpeq_epi8(c1, v1),
+                                                                 _mm256_cmpeq_epi8(c2, v2))));
+        while (mask != 0) {
+            const u32 bit = 31u - as<u32>(countl_zero(mask));
+            const usize pos = rem + as<usize>(bit);
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            const usize scanned = (hay_len - needle_len) - pos;
+            if (verify_budget > 128u + scanned * 2u) [[unlikely]] {
+                if (pos == 0) return kInvalidIndex;
+                return two_way_find_rev(hay, pos + needle_len - 1, needle, needle_len);
+            }
+            mask ^= (u32{1u} << bit);
+        }
+    }
+
+    while (rem > 0) {
+        --rem;
+        if (hay[rem + off1] == needle[off1] && hay[rem + off2] == needle[off2] &&
+            mem_eq(hay + rem, needle, needle_len)) {
+            return rem;
+        }
+    }
+    return kInvalidIndex;
+}
+
+usize mem_rfind_sse2(const u8* hay, usize hay_len,
+                     const u8* needle, usize needle_len,
+                     usize off1, usize off2) noexcept {
+    const __m128i v1 = _mm_set1_epi8(as<char>(needle[off1]));
+    const __m128i v2 = _mm_set1_epi8(as<char>(needle[off2]));
+    usize rem = (hay_len - needle_len) + 1;
+    usize verify_budget = 0;
+
+    while (rem >= 16) {
+        rem -= 16;
+        const __m128i c1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hay + rem + off1));
+        const __m128i c2 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(hay + rem + off2));
+        u32 mask = as<u32>(_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(c1, v1),
+                                                           _mm_cmpeq_epi8(c2, v2))));
+        while (mask != 0) {
+            const u32 bit = 31u - as<u32>(countl_zero(mask));
+            const usize pos = rem + as<usize>(bit);
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            const usize scanned = (hay_len - needle_len) - pos;
+            if (verify_budget > 128u + scanned * 2u) [[unlikely]] {
+                if (pos == 0) return kInvalidIndex;
+                return two_way_find_rev(hay, pos + needle_len - 1, needle, needle_len);
+            }
+            mask ^= (u32{1u} << bit);
+        }
+    }
+
+    while (rem > 0) {
+        --rem;
+        if (hay[rem + off1] == needle[off1] && hay[rem + off2] == needle[off2] &&
+            mem_eq(hay + rem, needle, needle_len)) {
+            return rem;
+        }
+    }
+    return kInvalidIndex;
+}
+
+#undef KEEL_MEM_TARGET_AVX2
+
+#elif defined(__aarch64__) || defined(_M_ARM64)
+
+const void* mem_rchr_neon(const u8* base, u8 byte, usize len) noexcept {
+    const uint8x16_t splat = vdupq_n_u8(byte);
+    usize rem = len;
+    while (rem >= 16) {
+        rem -= 16;
+        const uint8x16_t chunk = vld1q_u8(base + rem);
+        const uint8x8_t narrowed = vshrn_n_u16(vreinterpretq_u16_u8(vceqq_u8(chunk, splat)), 4);
+        const u64 mask64 = vget_lane_u64(vreinterpret_u64_u8(narrowed), 0);
+        if (mask64 != 0) {
+            const usize lane = 15u - as<usize>(countl_zero(mask64) >> 2);
+            return base + rem + lane;
+        }
+    }
+    while (rem > 0) {
+        --rem;
+        if (base[rem] == byte) return base + rem;
+    }
+    return nullptr;
+}
+
+usize mem_find_neon(const u8* hay, usize hay_len,
+                    const u8* needle, usize needle_len,
+                    usize off1, usize off2) noexcept {
+    const uint8x16_t v1 = vdupq_n_u8(needle[off1]);
+    const uint8x16_t v2 = vdupq_n_u8(needle[off2]);
+    const usize limit = hay_len - needle_len;
+    usize i = 0;
+    usize verify_budget = 0;
+
+    while (i + 16 <= limit + 1) {
+        const uint8x16_t c1 = vld1q_u8(hay + i + off1);
+        const uint8x16_t c2 = vld1q_u8(hay + i + off2);
+        const uint8x16_t both = vandq_u8(vceqq_u8(c1, v1), vceqq_u8(c2, v2));
+        u64 mask64 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(both), 4)), 0);
+        while (mask64 != 0) {
+            const usize bit = as<usize>(countr_zero(mask64)) & ~usize{3u};
+            const usize pos = i + (bit >> 2);
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            if (verify_budget > 128u + pos * 2u) [[unlikely]] {
+                const usize tw = two_way_find_fwd(hay + pos + 1, hay_len - (pos + 1), needle, needle_len);
+                return (tw == kInvalidIndex) ? kInvalidIndex : (pos + 1 + tw);
+            }
+            mask64 &= ~(u64{0xFu} << bit);
+        }
+        i += 16;
+    }
+
+    for (; i <= limit; ++i) {
+        if (hay[i + off1] == needle[off1] && hay[i + off2] == needle[off2] &&
+            mem_eq(hay + i, needle, needle_len)) {
+            return i;
+        }
+    }
+    return kInvalidIndex;
+}
+
+usize mem_rfind_neon(const u8* hay, usize hay_len,
+                     const u8* needle, usize needle_len,
+                     usize off1, usize off2) noexcept {
+    const uint8x16_t v1 = vdupq_n_u8(needle[off1]);
+    const uint8x16_t v2 = vdupq_n_u8(needle[off2]);
+    usize rem = (hay_len - needle_len) + 1;
+    usize verify_budget = 0;
+
+    while (rem >= 16) {
+        rem -= 16;
+        const uint8x16_t c1 = vld1q_u8(hay + rem + off1);
+        const uint8x16_t c2 = vld1q_u8(hay + rem + off2);
+        const uint8x16_t both = vandq_u8(vceqq_u8(c1, v1), vceqq_u8(c2, v2));
+        u64 mask64 = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(both), 4)), 0);
+        while (mask64 != 0) {
+            const usize bit = (63u - as<usize>(countl_zero(mask64))) & ~usize{3u};
+            const usize pos = rem + (bit >> 2);
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            const usize scanned = (hay_len - needle_len) - pos;
+            if (verify_budget > 128u + scanned * 2u) [[unlikely]] {
+                if (pos == 0) return kInvalidIndex;
+                return two_way_find_rev(hay, pos + needle_len - 1, needle, needle_len);
+            }
+            mask64 &= ~(u64{0xFu} << bit);
+        }
+    }
+
+    while (rem > 0) {
+        --rem;
+        if (hay[rem + off1] == needle[off1] && hay[rem + off2] == needle[off2] &&
+            mem_eq(hay + rem, needle, needle_len)) {
+            return rem;
+        }
+    }
+    return kInvalidIndex;
+}
+
+#else
+
+[[nodiscard]] inline u64 mem_search_read_le64(const u8* p) noexcept {
+    u64 v = 0;
+    mem_copy(&v, p, sizeof(v));
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    v = byteswap(v);
+#endif
+    return v;
+}
+
+[[nodiscard]] inline u64 swar_zero_bytes_mask(u64 x) noexcept {
+    return (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+}
+
+const void* mem_rchr_swar(const u8* base, u8 byte, usize len) noexcept {
+    const u64 splat = as<u64>(byte) * 0x0101010101010101ULL;
+    usize rem = len;
+    while (rem >= 8) {
+        rem -= 8;
+        const u64 m = swar_zero_bytes_mask(mem_search_read_le64(base + rem) ^ splat);
+        if (m != 0) {
+            const usize lane = 7u - as<usize>(countl_zero(m) >> 3);
+            return base + rem + lane;
+        }
+    }
+    while (rem > 0) {
+        --rem;
+        if (base[rem] == byte) return base + rem;
+    }
+    return nullptr;
+}
+
+usize mem_find_swar(const u8* hay, usize hay_len,
+                    const u8* needle, usize needle_len,
+                    usize off1, usize off2) noexcept {
+    const u64 s1 = as<u64>(needle[off1]) * 0x0101010101010101ULL;
+    const u64 s2 = as<u64>(needle[off2]) * 0x0101010101010101ULL;
+    const usize limit = hay_len - needle_len;
+    usize i = 0;
+    usize verify_budget = 0;
+
+    while (i + 8 <= limit + 1) {
+        const u64 x1 = mem_search_read_le64(hay + i + off1) ^ s1;
+        const u64 x2 = mem_search_read_le64(hay + i + off2) ^ s2;
+        u64 m = swar_zero_bytes_mask(x1) & swar_zero_bytes_mask(x2);
+        while (m != 0) {
+            const usize lane = as<usize>(countr_zero(m) >> 3);
+            const usize pos = i + lane;
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            if (verify_budget > 128u + pos * 2u) [[unlikely]] {
+                const usize tw = two_way_find_fwd(hay + pos + 1, hay_len - (pos + 1), needle, needle_len);
+                return (tw == kInvalidIndex) ? kInvalidIndex : (pos + 1 + tw);
+            }
+            m &= (m - 1u);
+        }
+        i += 8;
+    }
+
+    for (; i <= limit; ++i) {
+        if (hay[i + off1] == needle[off1] && hay[i + off2] == needle[off2] &&
+            mem_eq(hay + i, needle, needle_len)) {
+            return i;
+        }
+    }
+    return kInvalidIndex;
+}
+
+usize mem_rfind_swar(const u8* hay, usize hay_len,
+                     const u8* needle, usize needle_len,
+                     usize off1, usize off2) noexcept {
+    const u64 s1 = as<u64>(needle[off1]) * 0x0101010101010101ULL;
+    const u64 s2 = as<u64>(needle[off2]) * 0x0101010101010101ULL;
+    usize rem = (hay_len - needle_len) + 1;
+    usize verify_budget = 0;
+
+    while (rem >= 8) {
+        rem -= 8;
+        const u64 x1 = mem_search_read_le64(hay + rem + off1) ^ s1;
+        const u64 x2 = mem_search_read_le64(hay + rem + off2) ^ s2;
+        u64 m = swar_zero_bytes_mask(x1) & swar_zero_bytes_mask(x2);
+        while (m != 0) {
+            const usize lane = 7u - as<usize>(countl_zero(m) >> 3);
+            const usize pos = rem + lane;
+            if (mem_eq(hay + pos, needle, needle_len)) {
+                return pos;
+            }
+            verify_budget += needle_len;
+            const usize scanned = (hay_len - needle_len) - pos;
+            if (verify_budget > 128u + scanned * 2u) [[unlikely]] {
+                if (pos == 0) return kInvalidIndex;
+                return two_way_find_rev(hay, pos + needle_len - 1, needle, needle_len);
+            }
+            m ^= (u64{0x80u} << (lane * 8u));
+        }
+    }
+
+    while (rem > 0) {
+        --rem;
+        if (hay[rem + off1] == needle[off1] && hay[rem + off2] == needle[off2] &&
+            mem_eq(hay + rem, needle, needle_len)) {
+            return rem;
+        }
+    }
+    return kInvalidIndex;
+}
+
+#endif
+
+} // namespace
+
+const void* mem_rchr(const void* hay, u8 byte, usize bytes) noexcept {
+    if (bytes == 0 || !hay) return nullptr;
+    const u8* base = static_cast<const u8*>(hay);
+#if defined(__x86_64__) || defined(_M_X64)
+    if (bytes >= 32 && sys_cpu_features().avx2) [[likely]] {
+        return mem_rchr_avx2(base, byte, bytes);
+    }
+    return mem_rchr_sse2(base, byte, bytes);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return mem_rchr_neon(base, byte, bytes);
+#else
+    return mem_rchr_swar(base, byte, bytes);
+#endif
+}
+
+usize mem_find(const void* hay, usize hay_len, const void* needle, usize needle_len) noexcept {
+    if (needle_len == 0) return 0;
+    if (hay_len < needle_len || !hay || !needle) return kInvalidIndex;
+
+    const u8* h = static_cast<const u8*>(hay);
+    const u8* n = static_cast<const u8*>(needle);
+
+    if (needle_len == 1) {
+        const void* p = mem_chr(h, n[0], hay_len);
+        return p ? as<usize>(static_cast<const u8*>(p) - h) : kInvalidIndex;
+    }
+    if (hay_len == needle_len) {
+        return mem_eq(h, n, needle_len) ? 0 : kInvalidIndex;
+    }
+
+    usize off1 = 0;
+    usize off2 = needle_len - 1;
+    pick_rare_pair(n, needle_len, off1, off2);
+
+#if defined(__x86_64__) || defined(_M_X64)
+    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().avx2) [[likely]] {
+        return mem_find_avx2(h, hay_len, n, needle_len, off1, off2);
+    }
+    return mem_find_sse2(h, hay_len, n, needle_len, off1, off2);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return mem_find_neon(h, hay_len, n, needle_len, off1, off2);
+#else
+    return mem_find_swar(h, hay_len, n, needle_len, off1, off2);
+#endif
+}
+
+usize mem_rfind(const void* hay, usize hay_len, const void* needle, usize needle_len) noexcept {
+    if (needle_len == 0) return hay_len;
+    if (hay_len < needle_len || !hay || !needle) return kInvalidIndex;
+
+    const u8* h = static_cast<const u8*>(hay);
+    const u8* n = static_cast<const u8*>(needle);
+
+    if (needle_len == 1) {
+        const void* p = mem_rchr(h, n[0], hay_len);
+        return p ? as<usize>(static_cast<const u8*>(p) - h) : kInvalidIndex;
+    }
+    if (hay_len == needle_len) {
+        return mem_eq(h, n, needle_len) ? 0 : kInvalidIndex;
+    }
+
+    usize off1 = 0;
+    usize off2 = needle_len - 1;
+    pick_rare_pair(n, needle_len, off1, off2);
+
+#if defined(__x86_64__) || defined(_M_X64)
+    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().avx2) [[likely]] {
+        return mem_rfind_avx2(h, hay_len, n, needle_len, off1, off2);
+    }
+    return mem_rfind_sse2(h, hay_len, n, needle_len, off1, off2);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return mem_rfind_neon(h, hay_len, n, needle_len, off1, off2);
+#else
+    return mem_rfind_swar(h, hay_len, n, needle_len, off1, off2);
+#endif
 }
 
 } // namespace keel
