@@ -179,19 +179,23 @@ private:
 #define KEEL_CONCAT_INNER_(a, b) a##b
 #define KEEL_CONCAT_(a, b) KEEL_CONCAT_INNER_(a, b)
 
-#define KEEL_TRY(expr)                                                                                                 \
+#define KEEL_TRY_IMPL_(var, expr)                                                                                      \
     do {                                                                                                               \
-        auto KEEL_CONCAT_(_keel_try_, __LINE__) = (expr);                                                              \
-        if (!KEEL_CONCAT_(_keel_try_, __LINE__).is_ok()) [[unlikely]] {                                                \
-            return KEEL_CONCAT_(_keel_try_, __LINE__).error();                                                         \
+        auto var = (expr);                                                                                             \
+        if (!var.is_ok()) [[unlikely]] {                                                                               \
+            return var.error();                                                                                        \
         }                                                                                                              \
     } while (0)
 
-#define KEEL_TRY_ASSIGN(lhs, expr)                                                                                     \
-    auto KEEL_CONCAT_(_keel_res_, __LINE__) = (expr);                                                                  \
-    if (!KEEL_CONCAT_(_keel_res_, __LINE__).is_ok()) [[unlikely]] {                                                    \
-        return KEEL_CONCAT_(_keel_res_, __LINE__).error();                                                             \
+#define KEEL_TRY(expr) KEEL_TRY_IMPL_(KEEL_CONCAT_(_keel_try_, __COUNTER__), expr)
+
+#define KEEL_TRY_ASSIGN_IMPL_(var, lhs, expr)                                                                          \
+    auto var = (expr);                                                                                                 \
+    if (!var.is_ok()) [[unlikely]] {                                                                                   \
+        return var.error();                                                                                            \
     }                                                                                                                  \
-    lhs = ::keel::move(KEEL_CONCAT_(_keel_res_, __LINE__).value())
+    lhs = ::keel::move(var.value())
+
+#define KEEL_TRY_ASSIGN(lhs, expr) KEEL_TRY_ASSIGN_IMPL_(KEEL_CONCAT_(_keel_res_, __COUNTER__), lhs, expr)
 
 } // namespace keel

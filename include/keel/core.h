@@ -3,7 +3,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#if defined(_MSC_VER)
+#include <vcruntime_new.h>
+#else
 #include <new>
+#endif
 
 #define KEEL_VERSION_MAJOR 1
 #define KEEL_VERSION_MINOR 5

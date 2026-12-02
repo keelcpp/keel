@@ -4159,6 +4159,29 @@ void test_v1_5_search_and_iterators() {
         TEST_CHECK(lru.size() == 4 && lru.contains(1) && lru.contains(2) && lru.contains(4) && lru.contains(5));
         TEST_CHECK(keel::erase_if(lru, [](i32 k, i32) { return k < 4; }) == 2 && lru.size() == 2);
     }
+
+    // Nested KEEL_TRY + multiple KEEL_TRY_ASSIGN inside multi-line macro arguments (MSVC preprocessor regression)
+    {
+        auto step_ok = [](i32 v) -> Result<i32> { return v + 10; };
+        auto run_cb = [](FunctionRef<Result<bool>()> cb) -> Result<void> {
+            KEEL_TRY_ASSIGN(const bool cont, cb());
+            (void)cont;
+            return {};
+        };
+        auto outer = [&]() -> Result<i32> {
+            i32 acc = 0;
+            KEEL_TRY(run_cb([&]() -> Result<bool> {
+                KEEL_TRY_ASSIGN(const i32 a, step_ok(1));
+                KEEL_TRY_ASSIGN(const i32 b, step_ok(2));
+                acc = a + b;
+                return true;
+            }));
+            KEEL_TRY_ASSIGN(const i32 c, step_ok(3)); KEEL_TRY_ASSIGN(const i32 d, step_ok(4));
+            return acc + c + d;
+        };
+        const Result<i32> r = outer();
+        TEST_CHECK(r.is_ok() && r.value() == (11 + 12 + 13 + 14));
+    }
 }
 
 } // namespace

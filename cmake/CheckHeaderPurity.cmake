@@ -12,7 +12,7 @@ endif()
 file(GLOB KEEL_PUBLIC_HEADERS "${KEEL_INCLUDE_DIR}/keel/*.h")
 list(FILTER KEEL_PUBLIC_HEADERS EXCLUDE REGEX "interop_std\\.h$")
 
-set(ALLOWED_STD_HEADERS "cstddef" "cstdint" "exception" "initializer_list" "new")
+set(ALLOWED_STD_HEADERS "cstddef" "cstdint" "exception" "initializer_list" "new" "vcruntime_new.h")
 
 foreach(HDR IN LISTS KEEL_PUBLIC_HEADERS)
     get_filename_component(HDR_NAME "${HDR}" NAME)
