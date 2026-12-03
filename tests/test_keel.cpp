@@ -3549,9 +3549,9 @@ void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
     static_assert(KEEL_VERSION_MINOR == 5);
-    static_assert(KEEL_VERSION_PATCH == 0);
-    static_assert(KEEL_VERSION_CODE == 10500);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10500);
+    static_assert(KEEL_VERSION_PATCH == 1);
+    static_assert(KEEL_VERSION_CODE == 10501);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10501);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -4334,6 +4334,34 @@ int main(int argc, char** argv) {
     test_os_signal(self_exe);
     test_v1_1_guikit_improvements();
     test_v1_5_search_and_iterators();
+    {
+        auto td = fs_temp_dir();
+        TEST_CHECK(td.is_ok());
+        const PathBuf tmp_dir = path_join_buf(td->as_ref(), "keel_resize_prealloc_test");
+        (void)fs_create_dirs(tmp_dir);
+        const PathBuf p = path_join_buf(tmp_dir, "prealloc.bin");
+        {
+            auto f = File::open(p, FileMode::ReadWrite);
+            TEST_CHECK(f.is_ok());
+            if (f.is_ok()) {
+                TEST_CHECK(f->resize(0u).is_ok());
+                TEST_CHECK(f->preallocate(1024u * 1024u).is_ok());
+                // Preallocate reserves clusters without changing logical EOF!
+                auto sz0 = f->size();
+                TEST_CHECK(sz0.is_ok() && *sz0 == 0);
+                const StaticArray<u8, 4> hdr{1u, 2u, 3u, 4u};
+                TEST_CHECK(f->pwrite(0u, hdr).is_ok());
+                TEST_CHECK(f->resize(4096u).is_ok());
+                auto sz1 = f->size();
+                TEST_CHECK(sz1.is_ok() && *sz1 == 4096);
+                TEST_CHECK(f->resize(4u).is_ok());
+                auto sz2 = f->size();
+                TEST_CHECK(sz2.is_ok() && *sz2 == 4);
+                TEST_CHECK(f->close().is_ok());
+            }
+        }
+        (void)fs_remove_all(tmp_dir);
+    }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

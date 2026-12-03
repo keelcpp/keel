@@ -363,6 +363,58 @@ Result<i64> File::size() const noexcept {
 #endif
 }
 
+Error File::resize(u64 new_size) noexcept {
+    if (!is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (new_size > as<u64>(Limits<i64>::kMax)) return Error{ErrorCode::OutOfRange, 0};
+
+#if defined(_WIN32)
+    HANDLE h = reinterpret_cast<HANDLE>(static_cast<isize>(m_handle));
+    FILE_END_OF_FILE_INFO eof_info{};
+    eof_info.EndOfFile.QuadPart = static_cast<LONGLONG>(new_size);
+    if (!SetFileInformationByHandle(h, FileEndOfFileInfo, &eof_info, sizeof(eof_info))) {
+        return detail::win32_error_to_keel(GetLastError());
+    }
+    return Error::ok();
+#else
+    const int fd = as<int>(m_handle);
+    for (;;) {
+        if (::ftruncate(fd, static_cast<off_t>(new_size)) == 0) {
+            return Error::ok();
+        }
+        if (errno == EINTR) continue;
+        return detail::errno_to_keel(errno);
+    }
+#endif
+}
+
+Error File::preallocate(u64 total_bytes) noexcept {
+    if (!is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (total_bytes == 0u) return Error::ok();
+    if (total_bytes > as<u64>(Limits<i64>::kMax)) return Error{ErrorCode::OutOfRange, 0};
+
+#if defined(_WIN32)
+    HANDLE h = reinterpret_cast<HANDLE>(static_cast<isize>(m_handle));
+    FILE_ALLOCATION_INFO alloc_info{};
+    alloc_info.AllocationSize.QuadPart = static_cast<LONGLONG>(total_bytes);
+    if (!SetFileInformationByHandle(h, FileAllocationInfo, &alloc_info, sizeof(alloc_info))) {
+        return detail::win32_error_to_keel(GetLastError());
+    }
+    return Error::ok();
+#elif defined(__linux__) && defined(FALLOC_FL_KEEP_SIZE)
+    const int fd = as<int>(m_handle);
+    for (;;) {
+        if (::fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, static_cast<off_t>(total_bytes)) == 0) {
+            return Error::ok();
+        }
+        if (errno == EINTR) continue;
+        if (errno == EOPNOTSUPP || errno == ENOSYS) return Error::ok();
+        return detail::errno_to_keel(errno);
+    }
+#else
+    return Error::ok();
+#endif
+}
+
 Error File::close() noexcept {
     const Error sticky = m_sticky_error;
     m_sticky_error = Error::ok();

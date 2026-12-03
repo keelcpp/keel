@@ -71,6 +71,12 @@ public:
     [[nodiscard]] Result<i64> tell() const noexcept;
     [[nodiscard]] Result<i64> size() const noexcept;
 
+    // Resizes (grows or truncates) the file to `new_size` bytes without disturbing the seek cursor.
+    [[nodiscard]] Error resize(u64 new_size) noexcept;
+
+    // Hints the OS filesystem to reserve `total_bytes` of disk blocks ahead of sequential writes without moving EOF.
+    [[nodiscard]] Error preallocate(u64 total_bytes) noexcept;
+
     [[nodiscard]] Error sticky_error() const noexcept { return m_sticky_error; }
 
     // Flushes and closes the file, returning any sticky write error or close error.

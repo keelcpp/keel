@@ -2,6 +2,15 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.5.1] - 2026-12-03
+
+### Added
+- **File resize & filesystem block preallocation (`keel/io.h`, `src/io.cpp`)**:
+  - `File::resize(u64 new_size)` (`SetFileInformationByHandle(FileEndOfFileInfo)` on Windows, `ftruncate` on POSIX) for `O(1)` sparse growth and exact EOF truncation without disturbing the seek cursor.
+  - `File::preallocate(u64 total_bytes)` (`SetFileInformationByHandle(FileAllocationInfo)` on Windows, `fallocate(FALLOC_FL_KEEP_SIZE)` on Linux) for reserving contiguous filesystem extents ahead of high-rate sequential writes without advancing logical EOF.
+- **Locale queries & localized number formatting (`keel/sysinfo.h`, `keel/number.h`, `src/sysinfo.cpp`, `src/number.cpp`)**:
+  - BCP-47 locale detection/canonicalization and grouped localized number formatting/parsing.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added
