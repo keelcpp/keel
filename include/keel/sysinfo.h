@@ -3,6 +3,7 @@
 #include "keel/atomic.h"
 #include "keel/core.h"
 #include "keel/memory.h"
+#include "keel/optional.h"
 #include "keel/string.h"
 
 namespace keel {
@@ -131,7 +132,20 @@ struct CpuFeatures {
 // Human-readable OS / kernel version string (e.g. "6.8.0-generic", "10.0.22631", "14.5", "Web").
 [[nodiscard]] String sys_os_version(Allocator* alloc = nullptr);
 
-// Active user locale identifier (e.g. "en_US", "ru_RU", "en-US"; empty string if indeterminate).
+// Active user locale identifier (e.g. "en_US", "ru_RU", "en-US"; "C" or empty string if indeterminate).
 [[nodiscard]] String sys_locale(Allocator* alloc = nullptr);
+
+// Canonicalizes a POSIX or BCP-47 locale identifier into RFC 5646 / BCP-47 form
+// (e.g. "RU_ru.UTF-8@euro" -> "ru-RU", "zh_hans_cn" -> "zh-Hans-CN", "de_DE:en_US" -> "de-DE").
+// Returns kNullOpt if empty, malformed, or "C" / "POSIX" / "Invariant".
+[[nodiscard]] Optional<FixedString<32>> normalize_locale_bcp47(StringRef raw) noexcept;
+
+// Active user regional/system locale tag in canonical BCP-47 form (e.g. "en-US", "ru-RU"),
+// or kNullOpt if indeterminate ("C" / "POSIX"). Zero heap allocations.
+[[nodiscard]] Optional<FixedString<32>> sys_locale_bcp47() noexcept;
+
+// Preferred user UI display language tag in canonical BCP-47 form (e.g. "en-US", "de-DE"),
+// falling back to sys_locale_bcp47() when no distinct UI language is configured. Zero heap allocations.
+[[nodiscard]] Optional<FixedString<32>> sys_ui_locale_bcp47() noexcept;
 
 } // namespace keel

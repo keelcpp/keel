@@ -14,7 +14,11 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 #endif
+#ifndef MUI_LANGUAGE_NAME
+#define MUI_LANGUAGE_NAME 0x8
+#endif
 #else
+#include <cstdlib>
 #include <sys/utsname.h>
 #include <unistd.h>
 #if defined(__linux__)
@@ -22,6 +26,7 @@
 #include <sys/auxv.h>
 #include <sys/prctl.h>
 #elif defined(__APPLE__)
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
 #elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
@@ -869,7 +874,156 @@ inline usize populate_cpu_brand_once(char out[128]) noexcept {
     return n;
 }
 
+constexpr bool is_ascii_alpha(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+constexpr bool is_ascii_alnum(char c) noexcept {
+    return is_ascii_alpha(c) || (c >= '0' && c <= '9');
+}
+
+constexpr char to_ascii_lower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? as<char>(c + ('a' - 'A')) : c;
+}
+
+constexpr char to_ascii_upper(char c) noexcept {
+    return (c >= 'a' && c <= 'z') ? as<char>(c - ('a' - 'A')) : c;
+}
+
+Optional<FixedString<32>> normalize_single_locale_token(StringRef seg) noexcept {
+    while (!seg.empty() && (seg[0] == ' ' || seg[0] == '\t' || seg[0] == '\r' || seg[0] == '\n')) {
+        seg = seg.substr(1u);
+    }
+    const usize dot = seg.find('.');
+    if (dot != kInvalidIndex) {
+        seg = seg.substr(0u, dot);
+    }
+    const usize at = seg.find('@');
+    if (at != kInvalidIndex) {
+        seg = seg.substr(0u, at);
+    }
+    while (!seg.empty() &&
+           (seg.back() == ' ' || seg.back() == '\t' || seg.back() == '\r' || seg.back() == '\n')) {
+        seg = seg.substr(0u, seg.size() - 1u);
+    }
+
+    if (seg.size() < 2u ||
+        seg.equals_ignore_ascii_case("C") ||
+        seg.equals_ignore_ascii_case("POSIX") ||
+        seg.equals_ignore_ascii_case("INVARIANT")) {
+        return kNullOpt;
+    }
+
+    char out[32]{};
+    usize out_len = 0u;
+    usize subtag_idx = 0u;
+    bool after_singleton = false;
+
+    usize pos = 0u;
+    while (pos <= seg.size()) {
+        usize sep = pos;
+        while (sep < seg.size() && seg[sep] != '-' && seg[sep] != '_') {
+            ++sep;
+        }
+        const StringRef sub = seg.substr(pos, sep - pos);
+        if (sub.empty() || sub.size() > 8u) {
+            return kNullOpt;
+        }
+
+        if (subtag_idx == 0u) {
+            if (sub.size() < 2u) {
+                return kNullOpt;
+            }
+            for (usize i = 0u; i < sub.size(); ++i) {
+                if (!is_ascii_alpha(sub[i])) {
+                    return kNullOpt;
+                }
+            }
+        } else {
+            for (usize i = 0u; i < sub.size(); ++i) {
+                if (!is_ascii_alnum(sub[i])) {
+                    return kNullOpt;
+                }
+            }
+        }
+
+        const usize need = (out_len == 0u ? 0u : 1u) + sub.size();
+        if (out_len + need >= sizeof(out)) {
+            if (out_len == 0u) {
+                return kNullOpt;
+            }
+            break;
+        }
+
+        if (out_len > 0u) {
+            out[out_len++] = '-';
+        }
+
+        bool all_alpha = true;
+        for (usize i = 0u; i < sub.size(); ++i) {
+            if (!is_ascii_alpha(sub[i])) {
+                all_alpha = false;
+                break;
+            }
+        }
+
+        if (subtag_idx == 0u) {
+            for (usize i = 0u; i < sub.size(); ++i) {
+                out[out_len++] = to_ascii_lower(sub[i]);
+            }
+        } else if (sub.size() == 1u) {
+            after_singleton = true;
+            out[out_len++] = to_ascii_lower(sub[0]);
+        } else if (!after_singleton && sub.size() == 4u && all_alpha) {
+            // ISO 15924 script subtag -> Titlecase (e.g. "Latn", "Hans")
+            out[out_len++] = to_ascii_upper(sub[0]);
+            for (usize i = 1u; i < 4u; ++i) {
+                out[out_len++] = to_ascii_lower(sub[i]);
+            }
+        } else if (!after_singleton && sub.size() == 2u && all_alpha) {
+            // ISO 3166-1 region subtag -> UPPERCASE (e.g. "US", "RU", "DE")
+            out[out_len++] = to_ascii_upper(sub[0]);
+            out[out_len++] = to_ascii_upper(sub[1]);
+        } else {
+            for (usize i = 0u; i < sub.size(); ++i) {
+                out[out_len++] = to_ascii_lower(sub[i]);
+            }
+        }
+
+        ++subtag_idx;
+        if (sep >= seg.size()) {
+            break;
+        }
+        pos = sep + 1u;
+    }
+
+    if (out_len < 2u) {
+        return kNullOpt;
+    }
+    out[out_len] = '\0';
+    return FixedString<32>(StringRef(out, out_len));
+}
+
 } // namespace detail::sysinfo_impl
+
+Optional<FixedString<32>> normalize_locale_bcp47(StringRef raw) noexcept {
+    usize pos = 0u;
+    while (pos <= raw.size()) {
+        usize colon = raw.find(':', pos);
+        if (colon == kInvalidIndex) {
+            colon = raw.size();
+        }
+        const StringRef candidate = raw.substr(pos, colon - pos);
+        if (const auto norm = detail::sysinfo_impl::normalize_single_locale_token(candidate); norm.has_value()) {
+            return norm;
+        }
+        if (colon >= raw.size()) {
+            break;
+        }
+        pos = colon + 1u;
+    }
+    return kNullOpt;
+}
 
 u32 sys_cpu_count() noexcept { return hardware_concurrency(); }
 
@@ -946,14 +1100,17 @@ String sys_cpu_brand(Allocator* alloc) {
 namespace detail::sysinfo_impl {
 
 EM_JS(f64, keel_js_heap_bytes, (), {
-    if (typeof HEAPU8 !== 'undefined' && HEAPU8.buffer) return HEAPU8.buffer.byteLength;
+    if (typeof HEAPU8 !== "undefined" && HEAPU8.buffer) return HEAPU8.buffer.byteLength;
     return 0;
 });
 
 EM_JS(usize, keel_js_get_locale, (char* out, usize cap), {
-    if (typeof navigator === 'undefined' || !navigator.language) return 0;
-    var bytes = new TextEncoder().encode(navigator.language);
+    if (typeof navigator === "undefined") return 0;
+    var lang = navigator.language || (navigator.languages && navigator.languages[0]) || "";
+    if (!lang || typeof lang !== "string") return 0;
+    var bytes = new TextEncoder().encode(lang);
     var n = Math.min(bytes.length, cap);
+    if (n <= 0) return 0;
     HEAPU8.set(bytes.subarray(0, n), out);
     return n;
 });
@@ -972,6 +1129,19 @@ String sys_locale(Allocator* alloc) {
     char buf[64]{};
     const usize n = detail::sysinfo_impl::keel_js_get_locale(buf, sizeof(buf));
     return String::from(StringRef(buf, n), alloc);
+}
+
+Optional<FixedString<32>> sys_locale_bcp47() noexcept {
+    char buf[64]{};
+    const usize n = detail::sysinfo_impl::keel_js_get_locale(buf, sizeof(buf));
+    if (n == 0u) {
+        return kNullOpt;
+    }
+    return normalize_locale_bcp47(StringRef(buf, n));
+}
+
+Optional<FixedString<32>> sys_ui_locale_bcp47() noexcept {
+    return sys_locale_bcp47();
 }
 
 #elif defined(_WIN32)
@@ -1047,6 +1217,40 @@ String sys_locale(Allocator* alloc) {
     return out;
 }
 
+Optional<FixedString<32>> sys_locale_bcp47() noexcept {
+    wchar_t wloc[LOCALE_NAME_MAX_LENGTH]{};
+    const int n = GetUserDefaultLocaleName(wloc, LOCALE_NAME_MAX_LENGTH);
+    if (n <= 1) {
+        return kNullOpt;
+    }
+    char utf8[64]{};
+    const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wloc, n - 1, utf8, 63, nullptr, nullptr);
+    if (utf8_len <= 0) {
+        return kNullOpt;
+    }
+    return normalize_locale_bcp47(StringRef(utf8, as<usize>(utf8_len)));
+}
+
+Optional<FixedString<32>> sys_ui_locale_bcp47() noexcept {
+    ULONG num_langs = 0;
+    wchar_t wbuf[128]{};
+    ULONG cch_buf = 128;
+    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, wbuf, &cch_buf) && num_langs > 0 && wbuf[0] != L'\0') {
+        int wlen = 0;
+        while (wlen < 127 && wbuf[wlen] != L'\0') {
+            ++wlen;
+        }
+        char utf8[64]{};
+        const int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wbuf, wlen, utf8, 63, nullptr, nullptr);
+        if (utf8_len > 0) {
+            if (const auto norm = normalize_locale_bcp47(StringRef(utf8, as<usize>(utf8_len))); norm.has_value()) {
+                return norm;
+            }
+        }
+    }
+    return sys_locale_bcp47();
+}
+
 #else // POSIX (Linux, macOS, BSD)
 
 namespace detail::sysinfo_impl {
@@ -1076,6 +1280,71 @@ inline u64 parse_meminfo_kb(StringRef content, StringRef key) noexcept {
         }
     }
     return 0ULL;
+}
+#endif
+
+#if defined(__APPLE__)
+Optional<FixedString<32>> query_macos_cf_locale(bool preferred_ui) noexcept {
+    void* cf = ::dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_LOCAL);
+    if (!cf) {
+        return kNullOpt;
+    }
+
+    using CFTypeRef = const void*;
+    using CFStringRef = const void*;
+    using CFArrayRef = const void*;
+    using CFLocaleRef = const void*;
+    using CFIndex = isize;
+    using CFStringEncoding = u32;
+    constexpr CFStringEncoding kCFStringEncodingUTF8 = 0x08000100u;
+
+    using PfnCopyCurrent = CFLocaleRef (*)();
+    using PfnGetIdentifier = CFStringRef (*)(CFLocaleRef);
+    using PfnCopyPrefLangs = CFArrayRef (*)();
+    using PfnArrayGetCount = CFIndex (*)(CFArrayRef);
+    using PfnArrayGetValue = const void* (*)(CFArrayRef, CFIndex);
+    using PfnStringGetCString = unsigned char (*)(CFStringRef, char*, CFIndex, CFStringEncoding);
+    using PfnRelease = void (*)(CFTypeRef);
+
+    auto fn_get_cstr = reinterpret_cast<PfnStringGetCString>(::dlsym(cf, "CFStringGetCString"));
+    auto fn_release = reinterpret_cast<PfnRelease>(::dlsym(cf, "CFRelease"));
+
+    Optional<FixedString<32>> result = kNullOpt;
+    char buf[64]{};
+
+    if (preferred_ui) {
+        auto fn_pref = reinterpret_cast<PfnCopyPrefLangs>(::dlsym(cf, "CFLocaleCopyPreferredLanguages"));
+        auto fn_count = reinterpret_cast<PfnArrayGetCount>(::dlsym(cf, "CFArrayGetCount"));
+        auto fn_val = reinterpret_cast<PfnArrayGetValue>(::dlsym(cf, "CFArrayGetValueAtIndex"));
+        if (fn_pref && fn_count && fn_val && fn_get_cstr && fn_release) {
+            if (CFArrayRef arr = fn_pref()) {
+                if (fn_count(arr) > 0) {
+                    if (CFStringRef s = static_cast<CFStringRef>(fn_val(arr, 0))) {
+                        if (fn_get_cstr(s, buf, static_cast<CFIndex>(sizeof(buf)), kCFStringEncodingUTF8)) {
+                            result = normalize_locale_bcp47(StringRef(buf));
+                        }
+                    }
+                }
+                fn_release(arr);
+            }
+        }
+    } else {
+        auto fn_cur = reinterpret_cast<PfnCopyCurrent>(::dlsym(cf, "CFLocaleCopyCurrent"));
+        auto fn_id = reinterpret_cast<PfnGetIdentifier>(::dlsym(cf, "CFLocaleGetIdentifier"));
+        if (fn_cur && fn_id && fn_get_cstr && fn_release) {
+            if (CFLocaleRef loc = fn_cur()) {
+                if (CFStringRef s = fn_id(loc)) {
+                    if (fn_get_cstr(s, buf, static_cast<CFIndex>(sizeof(buf)), kCFStringEncodingUTF8)) {
+                        result = normalize_locale_bcp47(StringRef(buf));
+                    }
+                }
+                fn_release(loc);
+            }
+        }
+    }
+
+    ::dlclose(cf);
+    return result;
 }
 #endif
 
@@ -1166,7 +1435,62 @@ String sys_locale(Allocator* alloc) {
             }
         }
     }
+#if defined(__APPLE__)
+    if (const auto cf = detail::sysinfo_impl::query_macos_cf_locale(/*preferred_ui=*/false); cf.has_value()) {
+        return String::from(cf->as_ref(), alloc);
+    }
+#endif
     return String::from("C", alloc);
+}
+
+Optional<FixedString<32>> sys_locale_bcp47() noexcept {
+    static constexpr const char* kEnvKeys[3] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+    for (usize i = 0u; i < 3u; ++i) {
+        if (const char* val = ::getenv(kEnvKeys[i]); val != nullptr && val[0] != '\0') {
+            return normalize_locale_bcp47(StringRef(val));
+        }
+    }
+#if defined(__APPLE__)
+    return detail::sysinfo_impl::query_macos_cf_locale(/*preferred_ui=*/false);
+#else
+    return kNullOpt;
+#endif
+}
+
+Optional<FixedString<32>> sys_ui_locale_bcp47() noexcept {
+    // Honor POSIX/gettext rule: an explicit LC_ALL=C/POSIX disables LANGUAGE overrides.
+    if (const char* lc_all = ::getenv("LC_ALL"); lc_all != nullptr && lc_all[0] != '\0') {
+        const auto norm_all = normalize_locale_bcp47(StringRef(lc_all));
+        if (!norm_all.has_value()) {
+            return kNullOpt;
+        }
+        if (const char* lang_list = ::getenv("LANGUAGE"); lang_list != nullptr && lang_list[0] != '\0') {
+            if (const auto norm_list = normalize_locale_bcp47(StringRef(lang_list)); norm_list.has_value()) {
+                return norm_list;
+            }
+        }
+        return norm_all;
+    }
+
+    if (const char* lang_list = ::getenv("LANGUAGE"); lang_list != nullptr && lang_list[0] != '\0') {
+        if (const auto norm_list = normalize_locale_bcp47(StringRef(lang_list)); norm_list.has_value()) {
+            return norm_list;
+        }
+    }
+
+    static constexpr const char* kFallbackKeys[2] = {"LC_MESSAGES", "LANG"};
+    for (usize i = 0u; i < 2u; ++i) {
+        if (const char* val = ::getenv(kFallbackKeys[i]); val != nullptr && val[0] != '\0') {
+            return normalize_locale_bcp47(StringRef(val));
+        }
+    }
+
+#if defined(__APPLE__)
+    if (const auto ui = detail::sysinfo_impl::query_macos_cf_locale(/*preferred_ui=*/true); ui.has_value()) {
+        return ui;
+    }
+#endif
+    return sys_locale_bcp47();
 }
 
 #endif

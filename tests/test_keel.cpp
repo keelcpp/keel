@@ -4182,6 +4182,101 @@ void test_v1_5_search_and_iterators() {
         const Result<i32> r = outer();
         TEST_CHECK(r.is_ok() && r.value() == (11 + 12 + 13 + 14));
     }
+
+    // BCP-47 locale canonicalization, zero-heap OS locale queries, and localized number formatting/parsing
+    {
+        const auto t1 = normalize_locale_bcp47("ru_RU.UTF-8");
+        TEST_CHECK(t1.has_value() && t1->as_ref() == "ru-RU");
+
+        const auto t2 = normalize_locale_bcp47("  RU_ru.utf8@euro  ");
+        TEST_CHECK(t2.has_value() && t2->as_ref() == "ru-RU");
+
+        const auto t3 = normalize_locale_bcp47("zh_hans_cn.UTF-8");
+        TEST_CHECK(t3.has_value() && t3->as_ref() == "zh-Hans-CN");
+
+        const auto t4 = normalize_locale_bcp47("sr_Latn_RS");
+        TEST_CHECK(t4.has_value() && t4->as_ref() == "sr-Latn-RS");
+
+        const auto t5 = normalize_locale_bcp47("es_419");
+        TEST_CHECK(t5.has_value() && t5->as_ref() == "es-419");
+
+        const auto t6 = normalize_locale_bcp47("C:de_DE.UTF-8:en_US");
+        TEST_CHECK(t6.has_value() && t6->as_ref() == "de-DE");
+
+        const auto t7 = normalize_locale_bcp47("en_US_u_hc_h23");
+        TEST_CHECK(t7.has_value() && t7->as_ref() == "en-US-u-hc-h23");
+
+        TEST_CHECK(!normalize_locale_bcp47("").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("C").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("C.UTF-8").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("POSIX").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("Invariant").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("1").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("_RU").has_value());
+        TEST_CHECK(!normalize_locale_bcp47("en--US").has_value());
+
+        const auto os_reg = sys_locale_bcp47();
+        const auto os_ui = sys_ui_locale_bcp47();
+        if (os_reg.has_value()) {
+            TEST_CHECK(os_reg->size() >= 2u);
+        }
+        if (os_ui.has_value()) {
+            TEST_CHECK(os_ui->size() >= 2u);
+        }
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        {
+            const Optional<String> prev_lc = env_get("LC_ALL");
+            const Optional<String> prev_language = env_get("LANGUAGE");
+            TEST_CHECK(env_set("LC_ALL", "C").is_ok());
+            TEST_CHECK(env_set("LANGUAGE", "de_DE:en_US").is_ok());
+            TEST_CHECK(!sys_locale_bcp47().has_value());
+            TEST_CHECK(!sys_ui_locale_bcp47().has_value());
+
+            (void)env_unset("LC_ALL");
+            TEST_CHECK(sys_ui_locale_bcp47().has_value() && sys_ui_locale_bcp47()->as_ref() == "de-DE");
+
+            if (prev_lc.has_value()) (void)env_set("LC_ALL", prev_lc->as_ref());
+            else (void)env_unset("LC_ALL");
+            if (prev_language.has_value()) (void)env_set("LANGUAGE", prev_language->as_ref());
+            else (void)env_unset("LANGUAGE");
+        }
+#endif
+
+        char buf[64]{};
+        TEST_CHECK(format_u64_grouped_to(0ULL, ' ', buf) == "0");
+        TEST_CHECK(format_u64_grouped_to(999ULL, ' ', buf) == "999");
+        TEST_CHECK(format_u64_grouped_to(1234567ULL, ' ', buf) == "1 234 567");
+        TEST_CHECK(format_i64_grouped_to(-1234567LL, '\'', buf) == "-1'234'567");
+        TEST_CHECK(format_i64_grouped_to(INT64_MIN, ' ', buf) == "-9 223 372 036 854 775 808");
+
+        TEST_CHECK(format_f64_grouped_to(12845.75, 2, NumberSeparators{',', ' '}, buf) == "12 845,75");
+        TEST_CHECK(format_f64_grouped_to(-12845.75, 2, NumberSeparators{',', '.'}, buf) == "-12.845,75");
+        TEST_CHECK(format_f64_grouped_to(12845.75, 0, NumberSeparators{'.', ','}, buf) == "12,846");
+        TEST_CHECK(format_f64_grouped_to(0.5, 3, NumberSeparators{',', ' '}, buf) == "0,500");
+        TEST_CHECK(format_f64_grouped_to(kNaN, 2, NumberSeparators{',', ' '}, buf) == "nan");
+        TEST_CHECK(format_f64_grouped_to(-kInf, 2, NumberSeparators{',', ' '}, buf) == "-inf");
+
+        auto pi1 = parse_i64_localized("-9 223 372 036 854 775 808", ' ');
+        TEST_CHECK(pi1.is_ok() && *pi1 == INT64_MIN);
+        auto pi2 = parse_i64_localized("12\xC2\xA0" "345\xE2\x80\xAF" "678", ' ');
+        TEST_CHECK(pi2.is_ok() && *pi2 == 12345678LL);
+        TEST_CHECK(!parse_i64_localized(" 123", ' ').is_ok());
+        TEST_CHECK(!parse_i64_localized("123 ", ' ').is_ok());
+        TEST_CHECK(!parse_i64_localized("- 123", ' ').is_ok());
+        TEST_CHECK(!parse_i64_localized("12  345", ' ').is_ok());
+
+        auto pf1 = parse_f64_localized("12 845,75", NumberSeparators{',', ' '});
+        TEST_CHECK(pf1.is_ok() && keel::abs(*pf1 - 12845.75) < 1e-12);
+        auto pf2 = parse_f64_localized("-12\xE2\x80\xAF" "845,75", NumberSeparators{',', ' '});
+        TEST_CHECK(pf2.is_ok() && keel::abs(*pf2 + 12845.75) < 1e-12);
+        auto pf3 = parse_f64_localized("1,25e-3", NumberSeparators{',', '.'});
+        TEST_CHECK(pf3.is_ok() && keel::abs(*pf3 - 0.00125) < 1e-15);
+        TEST_CHECK(!parse_f64_localized("12,34", NumberSeparators{',', ','}).is_ok());
+        TEST_CHECK(!parse_f64_localized(",123.4", NumberSeparators{'.', ','}).is_ok());
+        TEST_CHECK(!parse_f64_localized("123,.4", NumberSeparators{'.', ','}).is_ok());
+        TEST_CHECK(!parse_f64_localized("12,34 5", NumberSeparators{',', ' '}).is_ok());
+    }
 }
 
 } // namespace

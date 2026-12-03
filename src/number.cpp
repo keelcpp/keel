@@ -249,6 +249,115 @@ Result<u64, ParseError> parse_u64(StringRef str, i32 base) noexcept {
 }
 
 Result<f64, ParseError> parse_f64(StringRef str) noexcept {
+    return parse_f64_localized(str, NumberSeparators{'.', '\0'});
+}
+
+namespace detail::number_impl {
+
+constexpr bool is_invalid_group_sep(char g) noexcept {
+    return (g >= '0' && g <= '9') || g == '+' || g == '-' || g == 'e' || g == 'E';
+}
+
+constexpr bool is_invalid_decimal_sep(char d) noexcept {
+    return d == '\0' || (d >= '0' && d <= '9') || d == '+' || d == '-' || d == 'e' || d == 'E';
+}
+
+usize match_group_sep(StringRef str, usize pos, char group_sep) noexcept {
+    if (group_sep == '\0' || pos >= str.size()) {
+        return 0u;
+    }
+    if (str[pos] == group_sep) {
+        return 1u;
+    }
+    if (group_sep == ' ') {
+        if (pos + 1u < str.size() &&
+            as<u8>(str[pos]) == 0xC2u &&
+            as<u8>(str[pos + 1u]) == 0xA0u) {
+            return 2u;
+        }
+        if (pos + 2u < str.size() &&
+            as<u8>(str[pos]) == 0xE2u &&
+            as<u8>(str[pos + 1u]) == 0x80u &&
+            as<u8>(str[pos + 2u]) == 0xAFu) {
+            return 3u;
+        }
+    }
+    return 0u;
+}
+
+} // namespace detail::number_impl
+
+Result<i64, ParseError> parse_i64_localized(StringRef str, char group_sep) noexcept {
+    if (detail::number_impl::is_invalid_group_sep(group_sep)) {
+        return ParseError{ErrorCode::InvalidArgument, 0};
+    }
+    if (group_sep == '\0') {
+        return parse_i64(str, 10);
+    }
+    if (str.empty()) {
+        return ParseError{ErrorCode::InvalidData, 0};
+    }
+
+    usize i = 0u;
+    bool negative = false;
+    if (str[0] == '-') {
+        negative = true;
+        ++i;
+    } else if (str[0] == '+') {
+        ++i;
+    }
+    if (i >= str.size()) {
+        return ParseError{ErrorCode::InvalidData, i};
+    }
+
+    const u64 max_abs = negative ? (as<u64>(INT64_MAX) + 1ULL) : as<u64>(INT64_MAX);
+    const u64 cutoff = max_abs / 10ULL;
+    const u64 cutlim = max_abs % 10ULL;
+
+    u64 acc = 0ULL;
+    bool prev_digit = false;
+    bool any_digits = false;
+
+    while (i < str.size()) {
+        const char c = str[i];
+        if (c >= '0' && c <= '9') {
+            const u64 ud = as<u64>(c - '0');
+            if (acc > cutoff || (acc == cutoff && ud > cutlim)) {
+                return ParseError{ErrorCode::Overflow, i};
+            }
+            acc = acc * 10ULL + ud;
+            prev_digit = true;
+            any_digits = true;
+            ++i;
+            continue;
+        }
+        if (prev_digit) {
+            const usize gs_len = detail::number_impl::match_group_sep(str, i, group_sep);
+            if (gs_len > 0u && (i + gs_len) < str.size() &&
+                str[i + gs_len] >= '0' && str[i + gs_len] <= '9') {
+                prev_digit = false;
+                i += gs_len;
+                continue;
+            }
+        }
+        return ParseError{ErrorCode::InvalidData, i};
+    }
+
+    if (!any_digits) {
+        return ParseError{ErrorCode::InvalidData, i};
+    }
+    if (negative) {
+        if (acc == as<u64>(INT64_MAX) + 1ULL) return INT64_MIN;
+        return -as<i64>(acc);
+    }
+    return as<i64>(acc);
+}
+
+Result<f64, ParseError> parse_f64_localized(StringRef str, NumberSeparators sep) noexcept {
+    if (detail::number_impl::is_invalid_decimal_sep(sep.decimal) ||
+        (sep.group != '\0' && (sep.group == sep.decimal || detail::number_impl::is_invalid_group_sep(sep.group)))) {
+        return ParseError{ErrorCode::InvalidArgument, 0};
+    }
     if (str.empty()) return ParseError{ErrorCode::InvalidData, 0};
 
     usize i = 0;
@@ -273,28 +382,45 @@ Result<f64, ParseError> parse_f64(StringRef str) noexcept {
     i32 exp10 = 0;
     i32 sig_digits = 0;
     bool any_digits = false;
-    bool seen_dot = false;
+    bool seen_dec = false;
+    bool prev_int_digit = false;
     bool truncated = false;
 
-    for (; i < str.size(); ++i) {
+    while (i < str.size()) {
         const char c = str[i];
         if (c >= '0' && c <= '9') {
             any_digits = true;
+            if (!seen_dec) {
+                prev_int_digit = true;
+            }
             const u32 d = as<u32>(c - '0');
             if (sig_digits == 0 && d == 0) {
-                if (seen_dot) --exp10;
+                if (seen_dec) --exp10;
+                ++i;
                 continue;
             }
             if (sig_digits < 19) {
                 mantissa = mantissa * 10ULL + d;
                 ++sig_digits;
-                if (seen_dot) --exp10;
+                if (seen_dec) --exp10;
             } else {
-                if (!seen_dot) ++exp10;
+                if (!seen_dec) ++exp10;
                 if (d != 0) truncated = true;
             }
-        } else if (c == '.' && !seen_dot) {
-            seen_dot = true;
+            ++i;
+        } else if (c == sep.decimal && !seen_dec) {
+            seen_dec = true;
+            prev_int_digit = false;
+            ++i;
+        } else if (!seen_dec && prev_int_digit && sep.group != '\0') {
+            const usize gs_len = detail::number_impl::match_group_sep(str, i, sep.group);
+            if (gs_len > 0u && (i + gs_len) < str.size() &&
+                str[i + gs_len] >= '0' && str[i + gs_len] <= '9') {
+                prev_int_digit = false;
+                i += gs_len;
+            } else {
+                break;
+            }
         } else {
             break;
         }
@@ -721,6 +847,124 @@ usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept 
         if (prec_u > 0) {
             tmp[pos++] = '.';
             for (usize i = 0; i < prec_u; ++i) tmp[pos++] = digit_at(int_digits + i);
+        }
+    }
+
+    const usize copy_len = min(pos, cap);
+    mem_copy(buf, tmp, copy_len);
+    return copy_len;
+}
+
+usize format_u64_grouped(u64 value, char group_sep, char* buf, usize cap) noexcept {
+    if (cap == 0u) return 0u;
+    if (group_sep == '\0') {
+        return format_u64(value, 10, false, buf, cap);
+    }
+    char digits[24];
+    const usize d_len = format_u64(value, 10, false, digits, sizeof(digits));
+    char tmp[36];
+    usize pos = 0u;
+    for (usize i = 0u; i < d_len; ++i) {
+        if (i > 0u && ((d_len - i) % 3u) == 0u) {
+            tmp[pos++] = group_sep;
+        }
+        tmp[pos++] = digits[i];
+    }
+    const usize copy_len = min(pos, cap);
+    mem_copy(buf, tmp, copy_len);
+    return copy_len;
+}
+
+usize format_i64_grouped(i64 value, char group_sep, char* buf, usize cap) noexcept {
+    if (cap == 0u) return 0u;
+    if (group_sep == '\0') {
+        return format_i64(value, 10, false, buf, cap);
+    }
+    char raw[24];
+    const usize raw_len = format_i64(value, 10, false, raw, sizeof(raw));
+    if (raw_len == 0u) return 0u;
+
+    const usize int_start = (raw[0] == '-') ? 1u : 0u;
+    const usize d_len = raw_len - int_start;
+    char tmp[36];
+    usize pos = 0u;
+    if (int_start == 1u) {
+        tmp[pos++] = '-';
+    }
+    for (usize i = 0u; i < d_len; ++i) {
+        if (i > 0u && ((d_len - i) % 3u) == 0u) {
+            tmp[pos++] = group_sep;
+        }
+        tmp[pos++] = raw[int_start + i];
+    }
+    const usize copy_len = min(pos, cap);
+    mem_copy(buf, tmp, copy_len);
+    return copy_len;
+}
+
+usize format_f64_grouped(f64 value, i32 precision, NumberSeparators sep, char* buf, usize cap) noexcept {
+    if (cap == 0u) return 0u;
+    const char dec_sep = (sep.decimal != '\0') ? sep.decimal : '.';
+    const char grp_sep = sep.group;
+
+    char raw[96];
+    const usize raw_len = format_f64_fixed(value, precision, raw, sizeof(raw));
+    if (raw_len == 0u) return 0u;
+
+    const usize int_start = (raw[0] == '-' || raw[0] == '+') ? 1u : 0u;
+    usize dot_pos = raw_len;
+    bool is_plain_fixed = (int_start < raw_len);
+    for (usize i = int_start; i < raw_len; ++i) {
+        if (raw[i] == '.') {
+            dot_pos = i;
+            break;
+        }
+        if (raw[i] < '0' || raw[i] > '9') {
+            is_plain_fixed = false;
+            break;
+        }
+    }
+    if (is_plain_fixed && dot_pos < raw_len) {
+        for (usize i = dot_pos + 1u; i < raw_len; ++i) {
+            if (raw[i] < '0' || raw[i] > '9') {
+                is_plain_fixed = false;
+                break;
+            }
+        }
+    }
+
+    if (!is_plain_fixed) {
+        // Scientific fallback (> 1e18) or non-finite ("nan", "inf", "-inf"):
+        // substitute decimal point only if surrounded by digits, no thousands grouping.
+        if (dec_sep != '.') {
+            for (usize i = 1u; i + 1u < raw_len; ++i) {
+                if (raw[i] == '.' && raw[i - 1u] >= '0' && raw[i - 1u] <= '9' &&
+                    raw[i + 1u] >= '0' && raw[i + 1u] <= '9') {
+                    raw[i] = dec_sep;
+                }
+            }
+        }
+        const usize copy_len = min(raw_len, cap);
+        mem_copy(buf, raw, copy_len);
+        return copy_len;
+    }
+
+    const usize int_digits = dot_pos - int_start;
+    char tmp[128];
+    usize pos = 0u;
+    if (int_start == 1u) {
+        tmp[pos++] = raw[0];
+    }
+    for (usize i = 0u; i < int_digits; ++i) {
+        if (i > 0u && grp_sep != '\0' && ((int_digits - i) % 3u) == 0u) {
+            tmp[pos++] = grp_sep;
+        }
+        tmp[pos++] = raw[int_start + i];
+    }
+    if (dot_pos < raw_len) {
+        tmp[pos++] = dec_sep;
+        for (usize i = dot_pos + 1u; i < raw_len; ++i) {
+            tmp[pos++] = raw[i];
         }
     }
 
