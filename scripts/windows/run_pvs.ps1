@@ -51,7 +51,12 @@ New-Item -ItemType Directory -Force -Path $ReportDir | Out-Null
 
 # 1. Configure & build repository targets (build ensures custom rules/headers are ready)
 Write-Host ("==> [{0}] Configuring CMake solution in build-pvs..." -f $RepoName) -ForegroundColor Cyan
-cmake -S $RepoRoot -B $BuildDir "-DCMAKE_BUILD_TYPE=Release"
+$CmakeCfgArgs = @('-S', $RepoRoot, '-B', $BuildDir, '-DCMAKE_BUILD_TYPE=Release')
+$LocalHwy = Join-Path $RepoRoot 'build\_deps\highway-src\CMakeLists.txt'
+if (Test-Path $LocalHwy) {
+    $CmakeCfgArgs += ('-DFETCHCONTENT_SOURCE_DIR_HIGHWAY=' + (Split-Path -Parent $LocalHwy))
+}
+cmake @CmakeCfgArgs
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed for $RepoName" }
 
 $SlnFile = Get-ChildItem -Path $BuildDir -Filter '*.sln' | Select-Object -First 1
