@@ -4,6 +4,12 @@
 
 It complements the C++ standard library where `std` is heavy in compile time, Debug runtime overhead, or hidden allocations, while transparently accepting `std` types at API boundaries via non-owning `Ref` views.
 
+## SAST Tools
+
+[![PVS-Studio](https://img.shields.io/badge/PVS--Studio-SAST%20Verified-01a8e5?style=for-the-badge)](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source)
+
+[PVS-Studio](https://pvs-studio.com/pvs-studio/?utm_source=website&utm_medium=github&utm_campaign=open_source) - static code analyzer for Enterprise (C, C++, C#, Go, and Java) and Web (JS and TS) development.
+
 ## Design Principles
 
 1. **Featherweight Headers**: Every public header (`include/keel/*.h`) is ~100–250 lines and transitively includes **only** `<cstddef>`, `<cstdint>`, and `<new>` (enforced in CI via `/showIncludes` and `-H`).
