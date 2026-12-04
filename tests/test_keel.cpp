@@ -3549,9 +3549,9 @@ void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
     static_assert(KEEL_VERSION_MINOR == 5);
-    static_assert(KEEL_VERSION_PATCH == 1);
-    static_assert(KEEL_VERSION_CODE == 10501);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10501);
+    static_assert(KEEL_VERSION_PATCH == 2);
+    static_assert(KEEL_VERSION_CODE == 10502);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10502);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -4361,6 +4361,85 @@ int main(int argc, char** argv) {
             }
         }
         (void)fs_remove_all(tmp_dir);
+    }
+    {
+        // v1.5.2: Move-only error types, template commas, parenthesized LHS, ParseError, lvalue Result, and KEEL_TRY_SET
+        struct MoveOnlyErr {
+            ErrorCode code = ErrorCode::Ok;
+            UniquePtr<i32> detail;
+
+            MoveOnlyErr() noexcept = default;
+            MoveOnlyErr(ErrorCode c, i32 d) : code(c), detail(make_unique<i32>(d)) {}
+            MoveOnlyErr(const MoveOnlyErr&) = delete;
+            MoveOnlyErr& operator=(const MoveOnlyErr&) = delete;
+            MoveOnlyErr(MoveOnlyErr&&) noexcept = default;
+            MoveOnlyErr& operator=(MoveOnlyErr&&) noexcept = default;
+
+            [[nodiscard]] bool is_ok() const noexcept { return code == ErrorCode::Ok; }
+        };
+
+        auto make_pair_t = []<typename A, typename B>(A a, B b, bool ok) -> Result<Pair<A, B>, MoveOnlyErr> {
+            if (!ok) return MoveOnlyErr(ErrorCode::InvalidData, 77);
+            return make_pair(a, b);
+        };
+
+        auto void_step = [](bool ok) -> Result<void, MoveOnlyErr> {
+            if (!ok) return MoveOnlyErr(ErrorCode::TimedOut, 99);
+            return {};
+        };
+
+        auto run_pipeline = [&](bool fail_void, bool fail_pair) -> Result<i64, MoveOnlyErr> {
+            KEEL_TRY(void_step(!fail_void));
+            // Template commas in RHS + parenthesized multi-param template & structured binding in LHS!
+            KEEL_TRY_ASSIGN((Pair<i32, i64> p1), make_pair_t.template operator()<i32, i64>(10, 20LL, !fail_pair));
+            KEEL_TRY_ASSIGN((auto [x, y]), make_pair_t.template operator()<i32, i64>(p1.first + 5, p1.second + 1, true));
+            return as<i64>(x) + y;
+        };
+
+        auto ok_res = run_pipeline(false, false);
+        TEST_CHECK(ok_res.is_ok() && *ok_res == 36);
+
+        auto err_v = run_pipeline(true, false);
+        TEST_CHECK(err_v.is_err() && err_v.error().code == ErrorCode::TimedOut && *err_v.error().detail == 99);
+        MoveOnlyErr moved_out = keel::move(err_v).error();
+        TEST_CHECK(moved_out.detail && *moved_out.detail == 99);
+
+        auto err_p = run_pipeline(false, true);
+        TEST_CHECK(err_p.is_err() && err_p.error().code == ErrorCode::InvalidData && *err_p.error().detail == 77);
+
+        // ParseError direct propagation + nested IIFE KEEL_TRY (no -Wshadow!)
+        auto parse_fn = [](bool ok) -> ParseError {
+            KEEL_TRY([&]() -> ParseError {
+                return ok ? ParseError::ok() : ParseError{ErrorCode::InvalidData, 13u};
+            }());
+            return ParseError::ok();
+        };
+        TEST_CHECK(parse_fn(true).is_ok());
+        const ParseError pe = parse_fn(false);
+        TEST_CHECK(pe.is_err() && pe.offset == 13u);
+
+        // Lvalue Result<TrackedObj> zero-copy check + KEEL_TRY_SET single-statement lifetime & unbraced if/else safety!
+        const i32 base_live = TrackedObj::live_count;
+        auto set_and_lifetime = [&]() -> Result<i32> {
+            Result<TrackedObj> lv(TrackedObj(42));
+            const i32 after_lv = TrackedObj::live_count;
+            TEST_CHECK(after_lv == base_live + 1);
+            KEEL_TRY(lv); // Must bind by reference without copying TrackedObj!
+            TEST_CHECK(TrackedObj::live_count == after_lv);
+
+            TrackedObj dst(1);
+            const i32 before_set = TrackedObj::live_count;
+            if (true)
+                KEEL_TRY_SET(dst, Result<TrackedObj>(TrackedObj(88)));
+            else
+                dst.value = -999;
+            // Temporary Result<TrackedObj> inside KEEL_TRY_SET must ALREADY be destroyed here!
+            TEST_CHECK(TrackedObj::live_count == before_set);
+            return dst.value + lv.value().value;
+        };
+        auto sr = set_and_lifetime();
+        TEST_CHECK(sr.is_ok() && *sr == 130);
+        TEST_CHECK(TrackedObj::live_count == base_live);
     }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);

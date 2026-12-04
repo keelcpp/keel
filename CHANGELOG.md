@@ -2,6 +2,20 @@
 
 All notable changes to `keelcpp/keel` are documented in this file.
 
+## [1.5.2] - 2026-12-04
+
+### Added
+- **`KEEL_TRY_SET(lhs, ...)` & parenthesized LHS support in `KEEL_TRY_ASSIGN` (`keel/result.h`)**:
+  - `KEEL_TRY_SET` single-statement macro (`do { ... } while (0)`) for assigning into an existing variable with immediate temporary `Result` destruction and safe use inside unbraced `if`/`else` branches.
+  - Parenthesized LHS unwrapping (`KEEL_UNPAREN_`) in `KEEL_TRY_ASSIGN` / `KEEL_TRY_SET` supporting multi-parameter template declarations and structured bindings containing commas (e.g., `KEEL_TRY_ASSIGN((Pair<u64, u16> p), ...)` and `KEEL_TRY_ASSIGN((auto [a, b]), ...)`).
+- **`ParseError::ok()` & `error()` propagation (`keel/error.h`)**:
+  - `ParseError` now works directly with `KEEL_TRY(...)` alongside `Error` and `Result`.
+
+### Changed
+- **Zero-copy `auto&&` binding & ref-qualified `error()` across `Result`, `Error`, and `ParseError` (`keel/result.h`, `keel/error.h`)**:
+  - Added full `&`, `const&`, `&&`, and `const&&` ref-qualified `error()` overloads on `Result<T, E>`, `Result<void, E>` (plus `Result<void, E>(E&&)` move constructor), `Error`, and `ParseError`, enabling move-only error types `E` without copying.
+  - Converted `KEEL_TRY`, `KEEL_TRY_ASSIGN`, and `KEEL_TRY_SET` right-hand expressions to variadic `__VA_ARGS__` (accepting template arguments with commas) and `auto&&` + `keel::forward` binding (zero extra copies when inspecting lvalue `Result`s).
+
 ## [1.5.1] - 2026-12-03
 
 ### Added

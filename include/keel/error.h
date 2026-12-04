@@ -38,7 +38,10 @@ struct [[nodiscard]] Error {
     [[nodiscard]] constexpr bool is_err() const noexcept { return code != ErrorCode::Ok; }
     [[nodiscard]] explicit constexpr operator bool() const noexcept { return code == ErrorCode::Ok; }
 
-    [[nodiscard]] constexpr const Error& error() const noexcept { return *this; }
+    [[nodiscard]] constexpr Error& error() & noexcept { return *this; }
+    [[nodiscard]] constexpr const Error& error() const& noexcept { return *this; }
+    [[nodiscard]] constexpr Error&& error() && noexcept { return keel::move(*this); }
+    [[nodiscard]] constexpr const Error&& error() const&& noexcept { return static_cast<const Error&&>(*this); }
 
     [[nodiscard]] constexpr bool operator==(const Error& other) const noexcept = default;
 };
@@ -50,9 +53,18 @@ struct [[nodiscard]] ParseError {
     constexpr ParseError() noexcept = default;
     constexpr ParseError(ErrorCode c, usize off = 0) noexcept : code(c), offset(off) {}
 
+    [[nodiscard]] static constexpr ParseError ok() noexcept { return ParseError{ErrorCode::Ok, 0}; }
+
     [[nodiscard]] constexpr bool is_ok() const noexcept { return code == ErrorCode::Ok; }
     [[nodiscard]] constexpr bool is_err() const noexcept { return code != ErrorCode::Ok; }
     [[nodiscard]] explicit constexpr operator bool() const noexcept { return code == ErrorCode::Ok; }
+
+    [[nodiscard]] constexpr ParseError& error() & noexcept { return *this; }
+    [[nodiscard]] constexpr const ParseError& error() const& noexcept { return *this; }
+    [[nodiscard]] constexpr ParseError&& error() && noexcept { return keel::move(*this); }
+    [[nodiscard]] constexpr const ParseError&& error() const&& noexcept {
+        return static_cast<const ParseError&&>(*this);
+    }
 
     [[nodiscard]] constexpr bool operator==(const ParseError& other) const noexcept = default;
 };
