@@ -1,5 +1,6 @@
 #pragma once
 
+#include "keel/array.h"
 #include "keel/optional.h"
 #include "keel/result.h"
 #include "keel/string.h"
@@ -167,6 +168,105 @@ public:
 private:
     File m_file;
     u64 m_size = 0;
+};
+
+// Sequential byte sink with optional random-access header patching (`write_at`).
+class ByteWriter {
+public:
+    virtual ~ByteWriter() noexcept = default;
+
+    // Current sequential write offset in bytes from the start of the sink.
+    [[nodiscard]] virtual u64 position() const noexcept = 0;
+
+    // Appends `data` sequentially at `position()`, advancing `position()` by `data.size()`.
+    [[nodiscard]] virtual Error write(ByteRef data) = 0;
+
+    // Returns true if `write_at` is supported (e.g. seekable file or in-memory buffer).
+    [[nodiscard]] virtual bool supports_write_at() const noexcept { return false; }
+
+    // Overwrites `data.size()` bytes at `offset` (`offset + data.size() <= position()`) without moving `position()`.
+    [[nodiscard]] virtual Error write_at(u64 offset, ByteRef data) {
+        (void)offset;
+        (void)data;
+        return Error{ErrorCode::NotSupported, 0};
+    }
+
+    [[nodiscard]] virtual Error flush() noexcept { return Error::ok(); }
+};
+
+// ByteWriter backed by a caller-owned `Array<u8>` buffer.
+class MemoryWriter final : public ByteWriter {
+public:
+    explicit MemoryWriter(Array<u8>& buffer) noexcept : m_buf(&buffer) {}
+
+    [[nodiscard]] u64 position() const noexcept override {
+        return m_buf ? as<u64>(m_buf->size()) : u64{0};
+    }
+
+    [[nodiscard]] Error write(ByteRef data) override {
+        if (!m_buf) return Error{ErrorCode::InvalidArgument, 0};
+        if (!data.empty()) {
+            m_buf->append(data);
+        }
+        return Error::ok();
+    }
+
+    [[nodiscard]] bool supports_write_at() const noexcept override { return m_buf != nullptr; }
+
+    [[nodiscard]] Error write_at(u64 offset, ByteRef data) override {
+        if (!m_buf) return Error{ErrorCode::InvalidArgument, 0};
+        if (data.empty()) return Error::ok();
+        const u64 total = as<u64>(m_buf->size());
+        if (offset > total || as<u64>(data.size()) > total - offset) {
+            return Error{ErrorCode::OutOfRange, 0};
+        }
+        mem_copy(m_buf->data() + as<usize>(offset), data.data(), data.size());
+        return Error::ok();
+    }
+
+private:
+    Array<u8>* m_buf = nullptr;
+};
+
+// Buffered sequential + patchable ByteWriter owning a `keel::File` (default 64 KiB user-space buffer).
+class BufferedFileWriter final : public ByteWriter {
+public:
+    static constexpr usize kDefaultBufferBytes = 65536;
+
+    BufferedFileWriter() noexcept = default;
+    ~BufferedFileWriter() noexcept;
+
+    BufferedFileWriter(const BufferedFileWriter&) = delete;
+    BufferedFileWriter& operator=(const BufferedFileWriter&) = delete;
+    BufferedFileWriter(BufferedFileWriter&& other) noexcept;
+    BufferedFileWriter& operator=(BufferedFileWriter&& other) noexcept;
+
+    [[nodiscard]] static Result<BufferedFileWriter> open(StringRef path,
+                                                         usize buffer_bytes = kDefaultBufferBytes,
+                                                         Allocator* alloc = nullptr);
+    [[nodiscard]] static Result<BufferedFileWriter> from_file(File&& file,
+                                                              usize buffer_bytes = kDefaultBufferBytes,
+                                                              Allocator* alloc = nullptr);
+
+    [[nodiscard]] bool is_open() const noexcept { return m_file.is_open(); }
+    [[nodiscard]] u64 position() const noexcept override { return m_pos; }
+
+    [[nodiscard]] Error write(ByteRef data) noexcept override;
+    [[nodiscard]] bool supports_write_at() const noexcept override { return m_file.is_open(); }
+    [[nodiscard]] Error write_at(u64 offset, ByteRef data) noexcept override;
+    [[nodiscard]] Error flush() noexcept override;
+    [[nodiscard]] Error close() noexcept;
+
+private:
+    BufferedFileWriter(File&& file, Array<u8>&& buf, u64 initial_pos) noexcept
+        : m_file(keel::move(file)), m_buf(keel::move(buf)), m_pos(initial_pos) {}
+
+    [[nodiscard]] Error flush_buffer_only() noexcept;
+
+    File m_file;
+    Array<u8> m_buf;
+    usize m_buffered = 0;
+    u64 m_pos = 0;
 };
 
 enum class StdStream : u8 {

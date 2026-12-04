@@ -4564,6 +4564,136 @@ int main(int argc, char** argv) {
         TEST_CHECK(s_rot == "abcdefg");
     }
 
+    // -------------------------------------------------------------------------
+    // ByteWriter (MemoryWriter & BufferedFileWriter) + SpscRing<T>
+    // -------------------------------------------------------------------------
+    {
+        // 1. MemoryWriter sequential write + write_at patching
+        Array<u8> mem_out;
+        MemoryWriter mw(mem_out);
+        const u8 hdr_zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        const u8 payload[6] = {10, 20, 30, 40, 50, 60};
+        TEST_CHECK(mw.write(ByteRef(hdr_zero, 8)).is_ok());
+        TEST_CHECK(mw.write(ByteRef(payload, 6)).is_ok());
+        TEST_CHECK(mw.position() == 14u);
+        const u8 magic[4] = {'R', 'I', 'F', 'F'};
+        TEST_CHECK(mw.supports_write_at());
+        TEST_CHECK(mw.write_at(0, ByteRef(magic, 4)).is_ok());
+        TEST_CHECK(!mw.write_at(12, ByteRef(magic, 4)).is_ok());
+        TEST_CHECK(mw.position() == 14u);
+        TEST_CHECK(mem_out[0] == 'R' && mem_out[3] == 'F' && mem_out[8] == 10 && mem_out[13] == 60);
+
+        // 2. BufferedFileWriter small buffer + multi-chunk overflow + mid-stream write_at + continued write
+        auto tmp_res = fs_temp_dir();
+        TEST_CHECK(tmp_res.is_ok());
+        String tmp_path = path_join(tmp_res.value().as_ref(), "keel_test_buf_writer.bin");
+        {
+            auto bfw_res = BufferedFileWriter::open(tmp_path.as_ref(), 4096);
+            TEST_CHECK(bfw_res.is_ok());
+            BufferedFileWriter bfw = keel::move(bfw_res.value());
+            TEST_CHECK(bfw.write(ByteRef(hdr_zero, 8)).is_ok());
+
+            Array<u8> big_chunk(10000, u8{0});
+            for (usize i = 0; i < big_chunk.size(); ++i) {
+                big_chunk[i] = as<u8>((i * 17u + 3u) & 0xFFu);
+            }
+            TEST_CHECK(bfw.write(big_chunk.as_ref().slice(0, 3000)).is_ok());
+            TEST_CHECK(bfw.write(big_chunk.as_ref().slice(3000, 7000)).is_ok());
+            TEST_CHECK(bfw.write_at(0, ByteRef(magic, 4)).is_ok());
+            TEST_CHECK(bfw.write(ByteRef(payload, 6)).is_ok());
+            TEST_CHECK(bfw.position() == 10014u);
+            TEST_CHECK(bfw.close().is_ok());
+        }
+        {
+            auto rd = fs_read_file(tmp_path.as_ref());
+            TEST_CHECK(rd.is_ok());
+            const Array<u8>& bytes = rd.value();
+            TEST_CHECK(bytes.size() == 10014u);
+            TEST_CHECK(bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F');
+            TEST_CHECK(bytes[4] == 0 && bytes[7] == 0);
+            TEST_CHECK(bytes[8] == 3u && bytes[8 + 9999] == as<u8>((9999u * 17u + 3u) & 0xFFu));
+            TEST_CHECK(bytes[10008] == 10 && bytes[10013] == 60);
+        }
+        (void)fs_remove(tmp_path.as_ref());
+
+        // 3. SpscRing<u64>: wraparound, peek_slice, discard, move, and SPSC multithreaded stress
+        auto ring_res = SpscRing<u64>::create(5);
+        TEST_CHECK(ring_res.is_ok());
+        SpscRing<u64> ring = keel::move(ring_res.value());
+        TEST_CHECK(ring.capacity() == 8u);
+        TEST_CHECK(ring.empty() && !ring.full());
+
+        const u64 in6[6] = {11, 22, 33, 44, 55, 66};
+        TEST_CHECK(ring.push_slice(ArrayRef<u64>(in6, 6)) == 6u);
+        TEST_CHECK(ring.read_available() == 6u && ring.write_available() == 2u);
+
+        u64 peek3[3]{};
+        TEST_CHECK(ring.peek_slice(MutArrayRef<u64>(peek3, 3)) == 3u);
+        TEST_CHECK(peek3[0] == 11u && peek3[2] == 33u);
+        TEST_CHECK(ring.discard(2u) == 2u);
+        TEST_CHECK(ring.read_available() == 4u);
+
+        const u64 in4[4] = {77, 88, 99, 111};
+        TEST_CHECK(ring.push_slice(ArrayRef<u64>(in4, 4)) == 4u);
+        TEST_CHECK(ring.full());
+        u64 dummy = 0;
+        TEST_CHECK(!ring.try_push(999u));
+
+        u64 out8[8]{};
+        TEST_CHECK(ring.pop_slice(MutArrayRef<u64>(out8, 8)) == 8u);
+        TEST_CHECK(out8[0] == 33u && out8[3] == 66u && out8[4] == 77u && out8[7] == 111u);
+        TEST_CHECK(ring.empty() && !ring.try_pop(dummy));
+
+        // Multi-threaded producer-consumer transfer of 100,000 items across wraparound boundaries
+        SpscRing<u64> mt_ring(256);
+        static constexpr usize kTotalItems = 100000;
+        Atomic<bool> cons_ok{true};
+        auto prod_res = Thread::spawn([&]() {
+            u64 batch[13]{};
+            usize sent = 0;
+            while (sent < kTotalItems) {
+                const usize rem = kTotalItems - sent;
+                const usize chunk = (rem < 13u) ? rem : usize{13};
+                for (usize i = 0; i < chunk; ++i) {
+                    batch[i] = as<u64>(sent + i) * 6364136223846793005ULL + 1ULL;
+                }
+                usize off = 0;
+                while (off < chunk) {
+                    const usize n = mt_ring.push_slice(ArrayRef<u64>(batch + off, chunk - off));
+                    if (n == 0) {
+                        thread_yield();
+                    } else {
+                        off += n;
+                    }
+                }
+                sent += chunk;
+            }
+        });
+        auto cons_res = Thread::spawn([&]() {
+            u64 batch[17]{};
+            usize recvd = 0;
+            while (recvd < kTotalItems) {
+                const usize n = mt_ring.pop_slice(MutArrayRef<u64>(batch, 17));
+                if (n == 0) {
+                    thread_yield();
+                    continue;
+                }
+                for (usize i = 0; i < n; ++i) {
+                    const u64 expected = as<u64>(recvd + i) * 6364136223846793005ULL + 1ULL;
+                    if (batch[i] != expected) {
+                        cons_ok.store(false, MemoryOrder::Relaxed);
+                    }
+                }
+                recvd += n;
+            }
+        });
+        TEST_CHECK(prod_res.is_ok() && cons_res.is_ok());
+        prod_res.value().join();
+        cons_res.value().join();
+        TEST_CHECK(cons_ok.load(MemoryOrder::Relaxed));
+        TEST_CHECK(mt_ring.empty());
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

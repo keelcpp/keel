@@ -38,6 +38,7 @@
 #include "keel/rtree.h"
 #include "keel/small_array.h"
 #include "keel/smart_ptr.h"
+#include "keel/spsc_ring.h"
 #include "keel/static_array.h"
 #include "keel/string.h"
 #include "keel/sync.h"

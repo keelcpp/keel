@@ -719,4 +719,115 @@ Result<usize> FileReader::read_at(u64 offset, MutArrayRef<u8> buf) const noexcep
     return total;
 }
 
+BufferedFileWriter::~BufferedFileWriter() noexcept { (void)close(); }
+
+BufferedFileWriter::BufferedFileWriter(BufferedFileWriter&& other) noexcept
+    : m_file(keel::move(other.m_file)),
+      m_buf(keel::move(other.m_buf)),
+      m_buffered(other.m_buffered),
+      m_pos(other.m_pos) {
+    other.m_buffered = 0;
+    other.m_pos = 0;
+}
+
+BufferedFileWriter& BufferedFileWriter::operator=(BufferedFileWriter&& other) noexcept {
+    if (this != &other) {
+        (void)close();
+        m_file = keel::move(other.m_file);
+        m_buf = keel::move(other.m_buf);
+        m_buffered = other.m_buffered;
+        m_pos = other.m_pos;
+        other.m_buffered = 0;
+        other.m_pos = 0;
+    }
+    return *this;
+}
+
+Result<BufferedFileWriter> BufferedFileWriter::open(StringRef path, usize buffer_bytes, Allocator* alloc) {
+    KEEL_TRY_ASSIGN(File file, File::open(path, FileMode::Write));
+    return from_file(keel::move(file), buffer_bytes, alloc);
+}
+
+Result<BufferedFileWriter> BufferedFileWriter::from_file(File&& file, usize buffer_bytes, Allocator* alloc) {
+    if (!file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    KEEL_TRY_ASSIGN(i64 cur, file.tell());
+    if (cur < 0) return Error{ErrorCode::IoError, 0};
+    const usize cap = (buffer_bytes >= 4096u) ? buffer_bytes : usize{4096};
+    Array<u8> buf(cap, u8{0}, alloc);
+    return BufferedFileWriter(keel::move(file), keel::move(buf), as<u64>(cur));
+}
+
+Error BufferedFileWriter::flush_buffer_only() noexcept {
+    if (m_buffered == 0) return m_file.sticky_error();
+    if (!m_file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    m_file.write(ByteRef(m_buf.data(), m_buffered));
+    m_buffered = 0;
+    return m_file.sticky_error();
+}
+
+Error BufferedFileWriter::write(ByteRef data) noexcept {
+    if (!m_file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (m_file.sticky_error().is_err()) return m_file.sticky_error();
+    if (data.empty()) return Error::ok();
+
+    const usize cap = m_buf.size();
+    if (data.size() <= cap - m_buffered) {
+        mem_copy(m_buf.data() + m_buffered, data.data(), data.size());
+        m_buffered += data.size();
+        m_pos += as<u64>(data.size());
+        return Error::ok();
+    }
+
+    KEEL_TRY(flush_buffer_only());
+    if (data.size() >= cap) {
+        m_file.write(data);
+        if (m_file.sticky_error().is_err()) return m_file.sticky_error();
+    } else {
+        mem_copy(m_buf.data(), data.data(), data.size());
+        m_buffered = data.size();
+    }
+    m_pos += as<u64>(data.size());
+    return Error::ok();
+}
+
+Error BufferedFileWriter::write_at(u64 offset, ByteRef data) noexcept {
+    if (!m_file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    if (data.empty()) return Error::ok();
+    if (offset > m_pos || as<u64>(data.size()) > m_pos - offset) {
+        return Error{ErrorCode::OutOfRange, 0};
+    }
+    const u64 max_i64 = as<u64>(Limits<i64>::kMax);
+    if (m_pos > max_i64) return Error{ErrorCode::OutOfRange, 0};
+
+    KEEL_TRY(flush_buffer_only());
+
+    usize written = 0;
+    while (written < data.size()) {
+        auto pw = m_file.pwrite(offset + as<u64>(written),
+                                ByteRef(data.data() + written, data.size() - written));
+        if (pw.is_err()) return pw.error();
+        if (pw.value() == 0) return Error{ErrorCode::IoError, 0};
+        written += pw.value();
+    }
+
+    // Restore sequential file cursor (Win32 synchronous handles move cursor during pwrite).
+    auto sk = m_file.seek(as<i64>(m_pos), SeekOrigin::Begin);
+    if (sk.is_err()) return sk.error();
+    return Error::ok();
+}
+
+Error BufferedFileWriter::flush() noexcept {
+    if (!m_file.is_open()) return Error{ErrorCode::InvalidArgument, 0};
+    KEEL_TRY(flush_buffer_only());
+    return m_file.flush();
+}
+
+Error BufferedFileWriter::close() noexcept {
+    if (!m_file.is_open()) return Error::ok();
+    const Error fl_err = flush_buffer_only();
+    const Error cl_err = m_file.close();
+    m_buffered = 0;
+    return fl_err.is_err() ? fl_err : cl_err;
+}
+
 } // namespace keel
