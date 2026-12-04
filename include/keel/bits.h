@@ -125,8 +125,8 @@ template <typename T = u64>
 }
 
 [[nodiscard]] constexpr u64 bit_floor(u64 x) noexcept {
-    if (x == 0) return 0;
-    return u64{1} << (bit_width(x) - 1);
+    const i32 w = bit_width(x);
+    return (w <= 0) ? 0 : (u64{1} << (w - 1));
 }
 
 [[nodiscard]] constexpr u32 rotl(u32 x, i32 s) noexcept {

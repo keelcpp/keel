@@ -383,7 +383,8 @@ void* Arena::try_alloc(usize size, usize align) noexcept {
                         const usize target_commit = min(aligned_commit, m_reserved);
 #if defined(_WIN32)
                         const usize commit_bytes = target_commit - m_committed;
-                        if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT,
+                        // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
+                        if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, //-V773
                                           PAGE_READWRITE)) [[unlikely]] {
                             return nullptr;
                         }
@@ -463,7 +464,8 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
             const usize target_commit = min(aligned_commit, m_reserved);
 #if defined(_WIN32)
             const usize commit_bytes = target_commit - m_committed;
-            if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, PAGE_READWRITE)) {
+            // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
+            if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, PAGE_READWRITE)) { //-V773
                 return false;
             }
 #elif !defined(__EMSCRIPTEN__)
@@ -616,10 +618,12 @@ ArenaTemp get_scratch(Arena* const* conflicts, usize conflict_count) noexcept {
     for (int i = 0; i < 2; ++i) {
         Arena* candidate = &pool.arenas[i];
         bool has_conflict = false;
-        for (usize c = 0; c < conflict_count; ++c) {
-            if (conflicts[c] == candidate) {
-                has_conflict = true;
-                break;
+        if (conflicts) {
+            for (usize c = 0; c < conflict_count; ++c) {
+                if (conflicts[c] == candidate) {
+                    has_conflict = true;
+                    break;
+                }
             }
         }
         if (!has_conflict) {

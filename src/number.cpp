@@ -622,7 +622,7 @@ void decompose_f64_shortest(f64 abs_val, u64 ieee_exp, u64 ieee_mant, u64& out_d
             continue;
         }
         const u64 alt = (r >= 5ULL) ? q : (q + 1ULL);
-        if (alt > 0 && f64_to_bits(mantissa_exp10_to_f64(alt, exp10 + 1, false, false)) == target_bits) {
+        if (f64_to_bits(mantissa_exp10_to_f64(alt, exp10 + 1, false, false)) == target_bits) {
             dec = alt;
             ++exp10;
             continue;
@@ -740,7 +740,7 @@ usize format_f32(f32 value, char* buf, usize cap) noexcept {
             continue;
         }
         const u64 alt = (r >= 5ULL) ? q : (q + 1ULL);
-        if (alt > 0 && round_trips_f32(alt, exp10 + 1)) {
+        if (round_trips_f32(alt, exp10 + 1)) {
             dec = alt;
             ++exp10;
             continue;
@@ -835,12 +835,10 @@ usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept 
         }
     } else if (total_digits <= prec_u) {
         tmp[pos++] = '0';
-        if (prec_u > 0) {
-            tmp[pos++] = '.';
-            const usize lead_zeros = prec_u - total_digits;
-            for (usize i = 0; i < lead_zeros; ++i) tmp[pos++] = '0';
-            for (usize i = 0; i < total_digits; ++i) tmp[pos++] = digit_at(i);
-        }
+        tmp[pos++] = '.';
+        const usize lead_zeros = prec_u - total_digits;
+        for (usize i = 0; i < lead_zeros; ++i) tmp[pos++] = '0';
+        for (usize i = 0; i < total_digits; ++i) tmp[pos++] = digit_at(i);
     } else {
         const usize int_digits = total_digits - prec_u;
         for (usize i = 0; i < int_digits; ++i) tmp[pos++] = digit_at(i);

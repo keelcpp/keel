@@ -517,7 +517,7 @@ template <typename To, typename From>
             return static_cast<u64>(val) <= static_cast<u64>(int_max_val<ToT>());
         }
     } else if constexpr (IsIntegral<ToT> && IsFloatingPoint<FromT>) {
-        if (val != val) {
+        if (val != val) { //-V501
             return false; // NaN
         }
         const f64 d = static_cast<f64>(val);
@@ -537,7 +537,7 @@ template <typename To, typename From>
         if constexpr (sizeof(ToT) >= sizeof(FromT)) {
             return true;
         } else {
-            if (val != val) {
+            if (val != val) { //-V501
                 return true; // NaN preserved
             }
             const f64 d = static_cast<f64>(val);
@@ -673,7 +673,7 @@ template <typename To, typename From>
             return static_cast<ToT>(val);
         }
     } else if constexpr (IsIntegral<ToT> && IsFloatingPoint<FromT>) {
-        if (val != val) {
+        if (val != val) { //-V501
             return static_cast<ToT>(0); // NaN -> 0
         }
         const f64 d = static_cast<f64>(val);
@@ -701,14 +701,14 @@ template <typename To, typename From>
         if constexpr (sizeof(ToT) >= sizeof(FromT)) {
             return static_cast<ToT>(val);
         } else {
-            if (val != val) {
+            if (val != val) { //-V501
                 return Limits<ToT>::quiet_nan(); // NaN -> NaN
             }
             constexpr f64 kF32Max = 3.4028234663852886e+38;
             const f64 d = static_cast<f64>(val);
             if (d > kF32Max) return Limits<ToT>::kMax;
             if (d < -kF32Max) return Limits<ToT>::kLowest;
-            const f64 clamped = (d > kF32Max) ? kF32Max : ((d < -kF32Max) ? -kF32Max : d);
+            const f64 clamped = (d > kF32Max) ? kF32Max : ((d < -kF32Max) ? -kF32Max : d); //-V547
             return static_cast<ToT>(clamped);
         }
     }

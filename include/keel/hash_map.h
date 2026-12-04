@@ -205,8 +205,9 @@ public:
             while (m_idx < m_cap && !is_occupied(m_ctrl[m_idx])) ++m_idx;
         }
 
-        constexpr ValueIterator(const ValueIterator<false>& other) noexcept
-            requires IsConstVal
+        template <bool OtherConst>
+            requires(IsConstVal && !OtherConst)
+        constexpr ValueIterator(const ValueIterator<OtherConst>& other) noexcept
             : m_ctrl(other.ctrl_ptr()), m_vals(other.vals_ptr()), m_idx(other.slot_index()), m_cap(other.cap()) {}
 
         [[nodiscard]] constexpr const u8* ctrl_ptr() const noexcept { return m_ctrl; }

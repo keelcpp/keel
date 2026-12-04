@@ -405,11 +405,11 @@ private:
             m_cap = new_cap;
         } else {
             T* new_data = m_alloc->alloc_array<T>(new_cap);
-            for (usize i = 0; i < m_size; ++i) {
-                ::new (new_data + i) T(keel::move(m_data[i]));
-                m_data[i].~T();
-            }
             if (m_data) {
+                for (usize i = 0; i < m_size; ++i) {
+                    ::new (new_data + i) T(keel::move(m_data[i]));
+                    m_data[i].~T();
+                }
                 m_alloc->free_array(m_data, m_cap);
             }
             m_data = new_data;

@@ -443,7 +443,6 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
                 kind = WatchEventKind::Renamed;
                 break;
             default:
-                kind = WatchEventKind::Modified;
                 break;
             }
             const WatchEvent we{kind, full.as_ref()};

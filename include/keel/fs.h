@@ -55,7 +55,7 @@ template <usize N> void path_append_small(SmallString<N>& base, StringRef seg) {
         return;
     }
     const char* cur = base.data();
-    if (cur && seg.data() >= cur && seg.data() <= cur + base.size()) {
+    if (seg.data() >= cur && seg.data() <= cur + base.size()) {
         const usize off = as<usize>(seg.data() - cur);
         const usize len = seg.size();
         base.reserve(base.size() + 1 + len);
@@ -92,8 +92,8 @@ void path_join_into(StringRef a, StringRef b, String& out);
 template <usize N> void path_join_into(StringRef a, StringRef b, SmallString<N>& out) {
     const char* cur = out.data();
     const usize cur_len = out.size();
-    const bool a_aliases = cur && a.data() >= cur && a.data() <= cur + cur_len;
-    const bool b_aliases = cur && b.data() >= cur && b.data() <= cur + cur_len;
+    const bool a_aliases = a.data() >= cur && a.data() <= cur + cur_len;
+    const bool b_aliases = b.data() >= cur && b.data() <= cur + cur_len;
     if (a_aliases || b_aliases) {
         PathBuf tmp;
         path_join_into(a, b, tmp);

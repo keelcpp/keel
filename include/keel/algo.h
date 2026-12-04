@@ -1191,7 +1191,7 @@ inline T* stable_partition_runtime(T* first, T* last, Pred& pred, Allocator* all
     }
 
     struct DestroyGuard {
-        T* ptr;
+        T* ptr = nullptr;
         usize constructed = 0;
         ~DestroyGuard() {
             if constexpr (!IsTriviallyDestructible<T>) {
@@ -1425,7 +1425,7 @@ void buffered_merge_range(T* first, T* mid, T* last, T* buf, LessFn& less) {
     if (!less(*mid, *(mid - 1))) return;
     const usize left_len = as<usize>(mid - first);
     struct DestroyGuard {
-        T* ptr;
+        T* ptr = nullptr;
         usize constructed = 0;
         ~DestroyGuard() {
             if constexpr (!IsTriviallyDestructible<T>) {

@@ -123,7 +123,7 @@ public:
 private:
     static constexpr u32 kInvalidSlot = 0xFFFFFFFFu;
 
-    struct Slot {
+    struct Slot { //-V730
         alignas(T) u8 storage[sizeof(T)];
         u32 generation = 1;
         u32 next_free = kInvalidSlot;
@@ -143,25 +143,37 @@ private:
         new_slots[new_idx].next_free = kInvalidSlot;
         new_slots[new_idx].alive = true;
 
-        for (usize i = 0; i < m_cap; ++i) {
-            new_slots[i].generation = m_slots[i].generation;
-            new_slots[i].next_free = m_slots[i].next_free;
-            new_slots[i].alive = m_slots[i].alive;
-            if (m_slots[i].alive) {
-                ::new (new_slots[i].storage) T(keel::move(*m_slots[i].ptr()));
-                m_slots[i].ptr()->~T();
+        if (m_slots) {
+            for (usize i = 0; i < m_cap; ++i) {
+                new_slots[i].generation = m_slots[i].generation;
+                new_slots[i].next_free = m_slots[i].next_free;
+                new_slots[i].alive = m_slots[i].alive;
+                if (m_slots[i].alive) {
+                    ::new (new_slots[i].storage) T(keel::move(*m_slots[i].ptr()));
+                    m_slots[i].ptr()->~T();
+                }
+            }
+            for (usize i = m_cap + 1; i < new_cap; ++i) {
+                new_slots[i].generation = 1;
+                new_slots[i].next_free = kInvalidSlot;
+                new_slots[i].alive = false;
+            }
+            for (usize i = new_cap; i > m_cap + 1; --i) {
+                new_slots[i - 1].next_free = m_free_head;
+                m_free_head = as<u32>(i - 1);
+            }
+            m_alloc->free_array(m_slots, m_cap);
+        } else {
+            for (usize i = 1; i < new_cap; ++i) {
+                new_slots[i].generation = 1;
+                new_slots[i].next_free = kInvalidSlot;
+                new_slots[i].alive = false;
+            }
+            for (usize i = new_cap; i > 1; --i) {
+                new_slots[i - 1].next_free = m_free_head;
+                m_free_head = as<u32>(i - 1);
             }
         }
-        for (usize i = m_cap + 1; i < new_cap; ++i) {
-            new_slots[i].generation = 1;
-            new_slots[i].next_free = kInvalidSlot;
-            new_slots[i].alive = false;
-        }
-        for (usize i = new_cap; i > m_cap + 1; --i) {
-            new_slots[i - 1].next_free = m_free_head;
-            m_free_head = as<u32>(i - 1);
-        }
-        if (m_slots) m_alloc->free_array(m_slots, m_cap);
         m_slots = new_slots;
         m_cap = new_cap;
         ++m_size;

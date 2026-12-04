@@ -14,13 +14,13 @@ template <typename T, usize N> class FixedArray : public detail::SpanReadMixin<F
 public:
     FixedArray() noexcept = default;
 
-    explicit FixedArray(usize count) { resize(count); }
+    explicit FixedArray(usize count) { resize(count); } //-V730
 
-    FixedArray(usize count, const T& fill_value) { assign(count, fill_value); }
+    FixedArray(usize count, const T& fill_value) { assign(count, fill_value); } //-V730
 
-    explicit FixedArray(ArrayRef<T> items) { append(items); }
+    explicit FixedArray(ArrayRef<T> items) { append(items); } //-V730
 
-    FixedArray(std::initializer_list<T> list)
+    FixedArray(std::initializer_list<T> list) //-V730
         requires IsCopyConstructible<T>
     {
         append(ArrayRef<T>(list.begin(), list.size()));
@@ -320,35 +320,35 @@ template <typename T, usize N> class SmallArray : public detail::SpanReadMixin<S
     static_assert(IsNothrowDestructible<T>, "SmallArray<T, N> requires noexcept destructor");
 
 public:
-    SmallArray() noexcept : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(default_allocator()) {}
+    SmallArray() noexcept : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(default_allocator()) {} //-V730
 
-    explicit SmallArray(Allocator* alloc) noexcept
+    explicit SmallArray(Allocator* alloc) noexcept //-V730
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {}
 
-    explicit SmallArray(usize count)
+    explicit SmallArray(usize count) //-V730
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(default_allocator()) {
         resize(count);
     }
 
     template <typename A>
         requires(IsSame<Decay<A>, Allocator*> || IsSame<Decay<A>, decltype(nullptr)>)
-    SmallArray(usize count, A alloc)
+    SmallArray(usize count, A alloc) //-V730
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(alloc ? static_cast<Allocator*>(alloc) : default_allocator()) {
         resize(count);
     }
 
-    SmallArray(usize count, const T& fill_value, Allocator* alloc = nullptr)
+    SmallArray(usize count, const T& fill_value, Allocator* alloc = nullptr) //-V730
         requires IsCopyConstructible<T>
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {
         assign(count, fill_value);
     }
 
-    explicit SmallArray(ArrayRef<T> items, Allocator* alloc = nullptr)
+    explicit SmallArray(ArrayRef<T> items, Allocator* alloc = nullptr) //-V730
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {
         append(items);
     }
 
-    SmallArray(std::initializer_list<T> list, Allocator* alloc = nullptr)
+    SmallArray(std::initializer_list<T> list, Allocator* alloc = nullptr) //-V730
         requires IsCopyConstructible<T>
         : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {
         append(ArrayRef<T>(list.begin(), list.size()));
@@ -374,7 +374,7 @@ public:
     SmallArray(const SmallArray&) = delete;
     SmallArray& operator=(const SmallArray&) = delete;
 
-    SmallArray(SmallArray&& other) noexcept : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(other.m_alloc) {
+    SmallArray(SmallArray&& other) noexcept : m_heap(nullptr), m_size(0), m_cap(N), m_alloc(other.m_alloc) { //-V730
         move_from(other);
     }
 

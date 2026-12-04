@@ -421,9 +421,9 @@ public:
     using size_type = usize;
     using difference_type = isize;
 
-    SmallRing() noexcept : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(default_allocator()) {}
+    SmallRing() noexcept : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(default_allocator()) {} //-V730
 
-    explicit SmallRing(Allocator* alloc) noexcept
+    explicit SmallRing(Allocator* alloc) noexcept //-V730
         : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(alloc ? alloc : default_allocator()) {}
 
     explicit SmallRing(ArrayRef<T> items, Allocator* alloc = nullptr) : SmallRing(alloc) {
@@ -453,7 +453,7 @@ public:
     SmallRing(const SmallRing&) = delete;
     SmallRing& operator=(const SmallRing&) = delete;
 
-    SmallRing(SmallRing&& other) noexcept
+    SmallRing(SmallRing&& other) noexcept //-V730
         : m_heap(nullptr), m_head(0), m_size(0), m_cap(N), m_alloc(other.m_alloc) {
         move_from(other);
     }
@@ -1019,14 +1019,14 @@ private:
         const usize new_cap = (m_cap == 0) ? 8 : (m_cap * 2);
         T* new_data = m_alloc->alloc_array<T>(new_cap);
         T* slot = ::new (new_data + m_size) T(keel::forward<Args>(args)...);
-        for (usize i = 0; i < m_size; ++i) {
-            const usize old_idx = phys_index(i);
-            ::new (new_data + i) T(keel::move(m_data[old_idx]));
-            if constexpr (!IsTriviallyDestructible<T>) {
-                m_data[old_idx].~T();
-            }
-        }
         if (m_data) {
+            for (usize i = 0; i < m_size; ++i) {
+                const usize old_idx = phys_index(i);
+                ::new (new_data + i) T(keel::move(m_data[old_idx]));
+                if constexpr (!IsTriviallyDestructible<T>) {
+                    m_data[old_idx].~T();
+                }
+            }
             m_alloc->free_array(m_data, m_cap);
         }
         m_data = new_data;
@@ -1040,14 +1040,14 @@ private:
         const usize new_cap = (m_cap == 0) ? 8 : (m_cap * 2);
         T* new_data = m_alloc->alloc_array<T>(new_cap);
         T* slot = ::new (new_data) T(keel::forward<Args>(args)...);
-        for (usize i = 0; i < m_size; ++i) {
-            const usize old_idx = phys_index(i);
-            ::new (new_data + i + 1) T(keel::move(m_data[old_idx]));
-            if constexpr (!IsTriviallyDestructible<T>) {
-                m_data[old_idx].~T();
-            }
-        }
         if (m_data) {
+            for (usize i = 0; i < m_size; ++i) {
+                const usize old_idx = phys_index(i);
+                ::new (new_data + i + 1) T(keel::move(m_data[old_idx]));
+                if constexpr (!IsTriviallyDestructible<T>) {
+                    m_data[old_idx].~T();
+                }
+            }
             m_alloc->free_array(m_data, m_cap);
         }
         m_data = new_data;
@@ -1059,14 +1059,14 @@ private:
 
     void reallocate(usize new_cap) {
         T* new_data = m_alloc->alloc_array<T>(new_cap);
-        for (usize i = 0; i < m_size; ++i) {
-            const usize old_idx = phys_index(i);
-            ::new (new_data + i) T(keel::move(m_data[old_idx]));
-            if constexpr (!IsTriviallyDestructible<T>) {
-                m_data[old_idx].~T();
-            }
-        }
         if (m_data) {
+            for (usize i = 0; i < m_size; ++i) {
+                const usize old_idx = phys_index(i);
+                ::new (new_data + i) T(keel::move(m_data[old_idx]));
+                if constexpr (!IsTriviallyDestructible<T>) {
+                    m_data[old_idx].~T();
+                }
+            }
             m_alloc->free_array(m_data, m_cap);
         }
         m_data = new_data;
