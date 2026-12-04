@@ -588,13 +588,196 @@ constexpr void reverse(R& range) noexcept {
     keel::reverse(range.data(), range.data() + as<usize>(range.size()));
 }
 
-template <typename T> constexpr T* rotate(T* first, T* middle, T* last) noexcept {
+template <typename T>
+constexpr T* swap_ranges(T* first1, T* last1, T* first2) noexcept {
+    static_assert(!IsConst<T>, "keel::swap_ranges requires non-const element type");
+    if (first1 >= last1) return first2;
+    const usize count = as<usize>(last1 - first1);
+    if (first1 == first2) return first2 + count;
+    if constexpr (IsTriviallyCopyable<T>) {
+        if (!__builtin_is_constant_evaluated()) {
+            const usize p1 = reinterpret_cast<usize>(first1);
+            const usize p2 = reinterpret_cast<usize>(first2);
+            const usize total_bytes = count * sizeof(T);
+            const bool disjoint = (p1 < p2) ? (p2 - p1 >= total_bytes) : (p1 - p2 >= total_bytes);
+            if (disjoint) {
+                constexpr usize kBufBytes = 512;
+                alignas(64) u8 tmp[kBufBytes];
+                u8* b1 = reinterpret_cast<u8*>(first1);
+                u8* b2 = reinterpret_cast<u8*>(first2);
+                usize rem = total_bytes;
+                while (rem > 0) {
+                    const usize chunk = (rem < kBufBytes) ? rem : kBufBytes;
+                    mem_copy(tmp, b1, chunk);
+                    mem_copy(b1, b2, chunk);
+                    mem_copy(b2, tmp, chunk);
+                    b1 += chunk;
+                    b2 += chunk;
+                    rem -= chunk;
+                }
+                return first2 + count;
+            }
+        }
+    }
+    for (usize i = 0; i < count; ++i) {
+        keel::swap(first1[i], first2[i]);
+    }
+    return first2 + count;
+}
+
+template <typename T>
+constexpr void swap_ranges(MutArrayRef<T> a, MutArrayRef<T> b) noexcept {
+    KEEL_BOUNDS_ASSERT(a.size() == b.size());
+    (void)keel::swap_ranges(a.data(), a.data() + a.size(), b.data());
+}
+
+template <typename R1, typename R2>
+    requires(MutContiguousRange<R1> && MutContiguousRange<R2> &&
+             !(detail::kIsArrayRef<RemoveCvRef<R1>> && detail::kIsArrayRef<RemoveCvRef<R2>>))
+constexpr void swap_ranges(R1& a, R2& b) noexcept {
+    using T1 = RemoveReference<decltype(*a.data())>;
+    using T2 = RemoveReference<decltype(*b.data())>;
+    static_assert(IsSame<T1, T2> && !IsConst<T1>,
+                  "keel::swap_ranges requires mutable ranges with matching element types");
+    const usize n = as<usize>(a.size());
+    KEEL_BOUNDS_ASSERT(n == as<usize>(b.size()));
+    (void)keel::swap_ranges(a.data(), a.data() + n, b.data());
+}
+
+template <typename T, usize N>
+constexpr void swap_ranges(T (&a)[N], T (&b)[N]) noexcept {
+    static_assert(!IsConst<T>, "keel::swap_ranges requires non-const element type");
+    (void)keel::swap_ranges(a, a + N, b);
+}
+
+template <typename T>
+constexpr T* rotate(T* first, T* middle, T* last) noexcept {
+    static_assert(!IsConst<T>, "keel::rotate requires non-const element type");
+    KEEL_BOUNDS_ASSERT(first <= middle && middle <= last);
     if (first == middle) return last;
     if (middle == last) return first;
-    keel::reverse(first, middle);
-    keel::reverse(middle, last);
-    keel::reverse(first, last);
-    return first + (last - middle);
+
+    T* const ret = first + (last - middle);
+
+    while (true) {
+        const usize left = as<usize>(middle - first);
+        const usize right = as<usize>(last - middle);
+
+        if (left == right) {
+            (void)keel::swap_ranges(first, middle, middle);
+            break;
+        }
+
+        if constexpr (IsTriviallyCopyable<T>) {
+            if (!__builtin_is_constant_evaluated()) {
+                constexpr usize kBufBytes = 512;
+                const usize min_len = (left < right) ? left : right;
+                if (min_len <= kBufBytes / sizeof(T)) {
+                    alignas(64) u8 buf[kBufBytes];
+                    const usize left_bytes = left * sizeof(T);
+                    const usize right_bytes = right * sizeof(T);
+                    if (left < right) {
+                        mem_copy(buf, first, left_bytes);
+                        mem_move(first, middle, right_bytes);
+                        mem_copy(first + right, buf, left_bytes);
+                    } else {
+                        mem_copy(buf, middle, right_bytes);
+                        mem_move(first + right, first, left_bytes);
+                        mem_copy(first, buf, right_bytes);
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (left == 1) {
+            T tmp = keel::move(*first);
+            keel::move_n(middle, right, first);
+            *(last - 1) = keel::move(tmp);
+            break;
+        }
+        if (right == 1) {
+            T tmp = keel::move(*(last - 1));
+            keel::move_n(first, left, first + 1);
+            *first = keel::move(tmp);
+            break;
+        }
+
+        if (left < right) {
+            (void)keel::swap_ranges(first, middle, middle);
+            first = middle;
+            middle += left;
+        } else {
+            (void)keel::swap_ranges(middle - right, middle, middle);
+            last = middle;
+            middle -= right;
+        }
+    }
+
+    return ret;
+}
+
+template <typename T>
+constexpr usize rotate(MutArrayRef<T> slice, usize middle) noexcept {
+    KEEL_BOUNDS_ASSERT(middle <= slice.size());
+    T* const p = slice.data();
+    T* const new_first = keel::rotate(p, p + middle, p + slice.size());
+    return as<usize>(new_first - p);
+}
+
+template <detail::NonSliceMutContiguousRange R>
+constexpr usize rotate(R& range, usize middle) noexcept {
+    auto* const p = range.data();
+    const usize n = as<usize>(range.size());
+    KEEL_BOUNDS_ASSERT(middle <= n);
+    auto* const new_first = keel::rotate(p, p + middle, p + n);
+    return as<usize>(new_first - p);
+}
+
+template <typename T, usize N>
+constexpr usize rotate(T (&arr)[N], usize middle) noexcept {
+    KEEL_BOUNDS_ASSERT(middle <= N);
+    T* const new_first = keel::rotate(arr, arr + middle, arr + N);
+    return as<usize>(new_first - arr);
+}
+
+template <typename T>
+constexpr void rotate_left(MutArrayRef<T> slice, usize count) noexcept {
+    KEEL_BOUNDS_ASSERT(count <= slice.size());
+    if (slice.size() <= 1 || count == 0 || count == slice.size()) return;
+    T* const p = slice.data();
+    (void)keel::rotate(p, p + count, p + slice.size());
+}
+
+template <detail::NonSliceMutContiguousRange R>
+constexpr void rotate_left(R& range, usize count) noexcept {
+    using Elem = RemoveReference<decltype(*range.data())>;
+    keel::rotate_left(MutArrayRef<Elem>(range.data(), as<usize>(range.size())), count);
+}
+
+template <typename T, usize N>
+constexpr void rotate_left(T (&arr)[N], usize count) noexcept {
+    keel::rotate_left(MutArrayRef<T>(arr, N), count);
+}
+
+template <typename T>
+constexpr void rotate_right(MutArrayRef<T> slice, usize count) noexcept {
+    KEEL_BOUNDS_ASSERT(count <= slice.size());
+    if (slice.size() <= 1 || count == 0 || count == slice.size()) return;
+    T* const p = slice.data();
+    const usize n = slice.size();
+    (void)keel::rotate(p, p + (n - count), p + n);
+}
+
+template <detail::NonSliceMutContiguousRange R>
+constexpr void rotate_right(R& range, usize count) noexcept {
+    using Elem = RemoveReference<decltype(*range.data())>;
+    keel::rotate_right(MutArrayRef<Elem>(range.data(), as<usize>(range.size())), count);
+}
+
+template <typename T, usize N>
+constexpr void rotate_right(T (&arr)[N], usize count) noexcept {
+    keel::rotate_right(MutArrayRef<T>(arr, N), count);
 }
 
 template <typename T, typename V> constexpr void fill(T* first, T* last, const V& value) {
@@ -634,6 +817,49 @@ constexpr DstPtr copy(SrcPtr first, SrcPtr last, DstPtr dst) {
         dst[i] = first[i];
     }
     return dst + count;
+}
+
+template <typename SrcPtr, typename DstPtr>
+    requires(IsPointer<SrcPtr> && IsPointer<DstPtr>)
+constexpr DstPtr rotate_copy(SrcPtr first, SrcPtr middle, SrcPtr last, DstPtr dst) {
+    KEEL_BOUNDS_ASSERT(first <= middle && middle <= last);
+    dst = keel::copy(middle, last, dst);
+    return keel::copy(first, middle, dst);
+}
+
+template <typename T>
+constexpr void rotate_copy(ArrayRef<T> src, usize middle, MutArrayRef<T> dst) noexcept(IsTriviallyCopyable<T>) {
+    const usize n = src.size();
+    KEEL_BOUNDS_ASSERT(middle <= n);
+    KEEL_BOUNDS_ASSERT(dst.size() >= n);
+    if (n == 0) return;
+    if (!__builtin_is_constant_evaluated()) {
+        const usize ps = reinterpret_cast<usize>(src.data());
+        const usize pd = reinterpret_cast<usize>(dst.data());
+        const usize total_bytes = n * sizeof(T);
+        KEEL_BOUNDS_ASSERT((ps < pd) ? (pd - ps >= total_bytes) : (ps - pd >= total_bytes));
+    }
+    const T* const p = src.data();
+    (void)keel::rotate_copy(p, p + middle, p + n, dst.data());
+}
+
+template <typename SrcR, typename DstR>
+    requires(ContiguousRange<const SrcR> && MutContiguousRange<DstR> &&
+             !(detail::kIsArrayRef<RemoveCvRef<SrcR>> && detail::kIsArrayRef<RemoveCvRef<DstR>>))
+constexpr void rotate_copy(const SrcR& src, usize middle, DstR& dst) {
+    using SrcElem = RemoveCv<RemovePointer<decltype(src.data())>>;
+    using DstElem = RemoveCv<RemovePointer<decltype(dst.data())>>;
+    static_assert(IsSame<SrcElem, DstElem>,
+                  "keel::rotate_copy requires source and destination ranges with matching element types");
+    keel::rotate_copy(ArrayRef<SrcElem>(src.data(), as<usize>(src.size())),
+                      middle,
+                      MutArrayRef<DstElem>(dst.data(), as<usize>(dst.size())));
+}
+
+template <typename T, usize N1, usize N2>
+constexpr void rotate_copy(const T (&src)[N1], usize middle, T (&dst)[N2]) noexcept(IsTriviallyCopyable<T>) {
+    static_assert(!IsConst<T>, "keel::rotate_copy destination array must not be const");
+    keel::rotate_copy(ArrayRef<T>(src, N1), middle, MutArrayRef<T>(dst, N2));
 }
 
 template <typename SrcPtr1, typename SrcPtr2>

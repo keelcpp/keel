@@ -3549,9 +3549,9 @@ void test_v1_1_guikit_improvements() {
     // K-03: KEEL_VERSION_* and KEEL_DEBUG_ASSERT
     static_assert(KEEL_VERSION_MAJOR == 1);
     static_assert(KEEL_VERSION_MINOR == 5);
-    static_assert(KEEL_VERSION_PATCH == 2);
-    static_assert(KEEL_VERSION_CODE == 10502);
-    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10502);
+    static_assert(KEEL_VERSION_PATCH == 3);
+    static_assert(KEEL_VERSION_CODE == 10503);
+    KEEL_DEBUG_ASSERT(KEEL_VERSION_CODE >= 10503);
 
     // K-05: constexpr & runtime StringRef cstr_len / char_cmp
     static_assert(StringRef("keel_constexpr").size() == 14);
@@ -4440,6 +4440,128 @@ int main(int argc, char** argv) {
         auto sr = set_and_lifetime();
         TEST_CHECK(sr.is_ok() && *sr == 130);
         TEST_CHECK(TrackedObj::live_count == base_live);
+    }
+
+    // 14. swap_ranges, rotate, rotate_left, rotate_right, and rotate_copy (constexpr, large buffers, move-only)
+    {
+        constexpr bool cx_ok = []() constexpr {
+            i32 a[7] = {0, 1, 2, 3, 4, 5, 6};
+            const usize new_zero = keel::rotate(a, 3);
+            if (new_zero != 4) return false;
+            const i32 exp1[7] = {3, 4, 5, 6, 0, 1, 2};
+            for (usize i = 0; i < 7; ++i) {
+                if (a[i] != exp1[i]) return false;
+            }
+
+            keel::rotate_right(a, 3);
+            for (usize i = 0; i < 7; ++i) {
+                if (a[i] != as<i32>(i)) return false;
+            }
+
+            keel::rotate_left(a, 1);
+            if (a[0] != 1 || a[6] != 0) return false;
+            keel::rotate_right(a, 1);
+            for (usize i = 0; i < 7; ++i) {
+                if (a[i] != as<i32>(i)) return false;
+            }
+
+            i32 b[7] = {10, 11, 12, 13, 14, 15, 16};
+            keel::swap_ranges(a, b);
+            if (a[0] != 10 || b[6] != 6) return false;
+
+            i32 c[7] = {};
+            keel::rotate_copy(b, 5, c);
+            const i32 exp2[7] = {5, 6, 0, 1, 2, 3, 4};
+            for (usize i = 0; i < 7; ++i) {
+                if (c[i] != exp2[i]) return false;
+            }
+            return true;
+        }();
+        static_assert(cx_ok);
+        TEST_CHECK(cx_ok);
+
+        // Exhaustive small & medium sizes + large > 512B buffers (exercises mem_move, symmetric swap_ranges, and Gries-Mills)
+        for (const usize n : {usize{0}, usize{1}, usize{2}, usize{7}, usize{16}, usize{257}, usize{600}}) {
+            Array<u64> base;
+            base.resize(n);
+            for (usize i = 0; i < n; ++i) base[i] = as<u64>(i + 100u);
+
+            const usize pivots[] = {
+                usize{0},
+                n > 0 ? usize{1} : usize{0},
+                n / 2,
+                (n + 1) / 2,
+                n > 1 ? (n - 1) : usize{0},
+                (n >= 200) ? usize{173} : (n / 3),
+                (n >= 400) ? (n - usize{173}) : ((2 * n) / 3),
+                n,
+            };
+
+            for (const usize k : pivots) {
+                Array<u64> work = base.clone();
+                const usize pos = keel::rotate(work, k);
+                const usize expected_pos = (k == 0) ? n : (n - k);
+                TEST_CHECK(pos == expected_pos);
+
+                for (usize i = 0; i < n; ++i) {
+                    const usize src_idx = (n == 0) ? 0 : ((i + k) % n);
+                    if (work[i] != base[src_idx]) {
+                        TEST_CHECK(work[i] == base[src_idx]);
+                        break;
+                    }
+                }
+
+                // Round-trip via rotate_right on MutArrayRef slice
+                keel::rotate_right(work.as_mut_ref(), k);
+                TEST_CHECK(work == base);
+
+                // rotate_copy verification
+                Array<u64> copied;
+                copied.resize(n);
+                keel::rotate_copy(base, k, copied);
+                keel::rotate_left(work, k);
+                TEST_CHECK(copied == work);
+            }
+        }
+
+        // Large > 512B swap_ranges check (exercises 512-byte chunked mem_copy loop + remainder)
+        Array<u64> sr_a;
+        Array<u64> sr_b;
+        sr_a.resize(150); // 1200 bytes
+        sr_b.resize(150);
+        for (usize i = 0; i < 150; ++i) {
+            sr_a[i] = as<u64>(i);
+            sr_b[i] = as<u64>(i + 1000u);
+        }
+        keel::swap_ranges(sr_a, sr_b);
+        TEST_CHECK(sr_a[0] == 1000u && sr_a[149] == 1149u);
+        TEST_CHECK(sr_b[0] == 0u && sr_b[149] == 149u);
+        keel::swap_ranges(sr_a.as_mut_ref().slice(10, 100), sr_b.as_mut_ref().slice(10, 100));
+        TEST_CHECK(sr_a[9] == 1009u && sr_a[10] == 10u && sr_a[109] == 109u && sr_a[110] == 1110u);
+
+        // Move-only UniquePtr<i32> verification across left=1, right=1, symmetric, and coprime multi-step Gries-Mills
+        for (const usize k : {usize{0}, usize{1}, usize{9}, usize{11}, usize{14}, usize{22}, usize{23}}) {
+            Array<UniquePtr<i32>> ptrs;
+            for (i32 i = 0; i < 23; ++i) {
+                ptrs.push_back(make_unique<i32>(i + 1));
+            }
+            keel::rotate_left(ptrs, k);
+            for (usize i = 0; i < 23; ++i) {
+                const i32 exp_v = as<i32>((i + k) % 23u) + 1;
+                TEST_CHECK(ptrs[i] && *ptrs[i] == exp_v);
+            }
+            keel::rotate_right(ptrs, k);
+            for (usize i = 0; i < 23; ++i) {
+                TEST_CHECK(ptrs[i] && *ptrs[i] == as<i32>(i) + 1);
+            }
+        }
+
+        // String rotation
+        String s_rot("abcdefg");
+        keel::rotate_left(s_rot, 2);
+        TEST_CHECK(s_rot == "cdefgab");
+        keel::rotate_right(s_rot, 2);
+        TEST_CHECK(s_rot == "abcdefg");
     }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
