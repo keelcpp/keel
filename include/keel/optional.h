@@ -209,6 +209,16 @@ public:
         return a.m_has_value && (a.m_value == val);
     }
 
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const Optional& opt) noexcept
+        requires requires(H& hasher, const T& v) { hasher.add(v); }
+    {
+        h.add_int(opt.m_has_value);
+        if (opt.m_has_value) {
+            h.add(opt.m_value);
+        }
+    }
+
 private:
     union {
         char m_dummy;
@@ -307,6 +317,16 @@ public:
         return (a.m_ptr != nullptr) && (*a.m_ptr == val);
     }
 
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const Optional& opt) noexcept
+        requires requires(H& hasher, const T& v) { hasher.add(v); }
+    {
+        h.add_int(opt.m_ptr != nullptr);
+        if (opt.m_ptr != nullptr) {
+            h.add(*opt.m_ptr);
+        }
+    }
+
 private:
     T* m_ptr{nullptr};
 };
@@ -346,6 +366,17 @@ public:
     [[nodiscard]] friend constexpr bool operator==(SentinelOptional a, NullOptT) noexcept { return !a.has_value(); }
     [[nodiscard]] friend constexpr bool operator==(SentinelOptional a, T val) noexcept {
         return a.has_value() && a.m_value == val;
+    }
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, SentinelOptional opt) noexcept
+        requires requires(H& hasher, const T& v) { hasher.add(v); }
+    {
+        const bool present = opt.has_value();
+        h.add_int(present);
+        if (present) {
+            h.add(opt.m_value);
+        }
     }
 
 private:

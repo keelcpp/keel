@@ -857,6 +857,16 @@ constexpr StringSplitAnyView StringRef::split_any(StringRef delims, bool skip_em
 }
 constexpr StringLinesView StringRef::lines() const noexcept { return StringLinesView(*this); }
 
+[[nodiscard]] constexpr u64 fnv1a64(StringRef s, u64 hash = kFnv1aOffsetBasis) noexcept {
+    return fnv1a64_chars(s.data(), s.size(), hash);
+}
+
+template <typename H>
+constexpr void keel_hash(H& h, StringRef s) noexcept {
+    h.add_int(s.size());
+    h.add_chars(s.data(), s.size());
+}
+
 template <> struct Hash<StringRef> {
     [[nodiscard]] u64 operator()(StringRef s) const noexcept {
         return hash_bytes(s.data(), s.size());
@@ -1158,6 +1168,28 @@ public:
         }
     {
         return !(a == b);
+    }
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, ArrayRef a) noexcept
+        requires Hashable<T, H>
+    {
+        h.add_int(a.size());
+        if constexpr (IsSame<RemoveCv<T>, char>) {
+            h.add_chars(a.m_data, a.m_size);
+        } else if constexpr ((IsIntegral<RemoveCv<T>> && !IsSame<RemoveCv<T>, bool>) || IsEnum<RemoveCv<T>>) {
+            if (is_constant_evaluated()) {
+                for (usize i = 0; i < a.m_size; ++i) {
+                    h.add(a.m_data[i]);
+                }
+            } else {
+                h.add_bytes(a.m_data, a.m_size * sizeof(T));
+            }
+        } else {
+            for (usize i = 0; i < a.m_size; ++i) {
+                h.add(a.m_data[i]);
+            }
+        }
     }
 
 private:
@@ -1480,6 +1512,13 @@ public:
     [[nodiscard]] constexpr usize rfind_slice(ArrayRef<T> needle, usize from = kInvalidIndex) const {
         return view().rfind_slice(needle, from);
     }
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const Derived& c) noexcept
+        requires Hashable<T, H>
+    {
+        keel_hash(h, ArrayRef<T>(c.data(), c.size()));
+    }
 };
 
 } // namespace detail
@@ -1643,6 +1682,13 @@ public:
         }
     {
         return a.as_ref() == b;
+    }
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, MutArrayRef a) noexcept
+        requires Hashable<T, H>
+    {
+        keel_hash(h, a.as_ref());
     }
 
 private:

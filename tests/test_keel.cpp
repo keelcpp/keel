@@ -4279,6 +4279,19 @@ void test_v1_5_search_and_iterators() {
     }
 }
 
+struct CustomCompositeKey {
+    u8 tag = 0;
+    f32 weight = 0.0f;
+    FixedString<16> name{};
+
+    constexpr bool operator==(const CustomCompositeKey&) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const CustomCompositeKey& k) noexcept {
+        h.add(k.tag, k.weight, k.name);
+    }
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4692,6 +4705,114 @@ int main(int argc, char** argv) {
         cons_res.value().join();
         TEST_CHECK(cons_ok.load(MemoryOrder::Relaxed));
         TEST_CHECK(mt_ring.empty());
+    }
+
+    // ------------------------------------------------------------------------
+    // Algorithm-agnostic value-hashing protocol (`keel_hash`, `HashAppend<T>`,
+    // `hash_args`, `hash_append`, padding-safety, framing, float canonicalization)
+    // ------------------------------------------------------------------------
+    {
+        enum class SampleMode : u8 { Alpha = 1, Beta = 2 };
+
+        struct PackedUnannotated {
+            u32 a = 0;
+            u32 b = 0;
+        };
+        static_assert(HasUniqueObjectRepresentations<PackedUnannotated>);
+        static_assert(!Hashable<PackedUnannotated>); // Must explicitly opt in via keel_hash!
+
+        struct PaddedUnannotated {
+            u8 tag = 0;
+            u32 payload = 0;
+        };
+        static_assert(!HasUniqueObjectRepresentations<PaddedUnannotated>);
+        static_assert(!Hashable<PaddedUnannotated>);
+        static_assert(Hashable<CustomCompositeKey>);
+
+        struct LocalStyleState {
+            u8 mode = 0;
+            f32 glow = 0.0f;
+            constexpr void keel_hash(Hasher& h) const noexcept { h.add(mode, glow); }
+        };
+        static_assert(Hashable<LocalStyleState>);
+        static_assert(hash_args(LocalStyleState{1, -0.0f}) == hash_args(LocalStyleState{1, +0.0f}));
+
+        // 1. Compile-time constexpr evaluation + bit-exact parity with runtime + keel vocabulary types
+        constexpr u64 ct_int = hash_args(u64{0x0102030405060708ULL}, i32{-42}, true, SampleMode::Beta);
+        const u64 rt_int = hash_args(u64{0x0102030405060708ULL}, i32{-42}, true, SampleMode::Beta);
+        static_assert(ct_int != kFnv1aOffsetBasis);
+        TEST_CHECK(ct_int == rt_int);
+
+        constexpr SourceLocation loc_a("widget.cpp", 42, 7);
+        constexpr SourceLocation loc_b("widget.cpp", 42, 7);
+        constexpr SourceLocation loc_c("other.cpp", 42, 7);
+        static_assert(hash_args(loc_a) == hash_args(loc_b));
+        static_assert(hash_args(loc_a) != hash_args(loc_c));
+        static_assert(hash_args(make_pair(i32{1}, StringRef("ab"))) != hash_args(make_pair(i32{1}, StringRef("ac"))));
+        static_assert(hash_args(make_tuple(i32{1}, -0.0f, true)) == hash_args(make_tuple(i32{1}, +0.0f, true)));
+        static_assert(hash_args(Handle<i32>{3u, 1u}) != hash_args(Handle<i32>{1u, 3u}));
+        static_assert(hash_args(Error{ErrorCode::NotFound, 2}) != hash_args(Error{ErrorCode::IoError, 2}));
+        static_assert(hash_args(ParseError{ErrorCode::InvalidData, 10}) != hash_args(ParseError{ErrorCode::InvalidData, 11}));
+
+        FixedRing<i32, 4> ring_a;
+        ring_a.push_back(10);
+        ring_a.push_back(20);
+        Ring<i32> ring_b;
+        ring_b.push_back(10);
+        ring_b.push_back(20);
+        TEST_CHECK(hash_args(ring_a) == hash_args(ring_b));
+
+        HashMap<Pair<i32, i32>, i32> pair_map;
+        pair_map.put(make_pair(4, 9), 36);
+        TEST_CHECK(pair_map.get(make_pair(4, 9)) != nullptr && *pair_map.get(make_pair(4, 9)) == 36);
+
+        // 2. IEEE-754 -0.0 == +0.0 and NaN canonicalization in constexpr & runtime
+        static_assert(hash_args(-0.0f) == hash_args(+0.0f));
+        static_assert(hash_args(-0.0) == hash_args(+0.0));
+        static_assert(hash_args(Limits<f32>::quiet_nan()) == hash_args(-Limits<f32>::quiet_nan()));
+        static_assert(hash_args(Limits<f64>::quiet_nan()) == hash_args(-Limits<f64>::quiet_nan()));
+
+        // 3. String / slice framing prevents concatenation boundary collisions ("ab","c" != "a","bc")
+        static_assert(hash_args("ab", "c") != hash_args("a", "bc"));
+        static_assert(hash_args(StringRef("ab"), StringRef("c")) != hash_args(StringRef("a"), StringRef("bc")));
+        static_assert(hash_args("Save") == hash_args(StringRef("Save")));
+        static_assert(hash_args("Save") == hash_args(FixedString<32>("Save")));
+
+        String dyn_save = String::from("Save");
+        SmallString<16> small_save("Save");
+        TEST_CHECK(hash_args(dyn_save) == hash_args("Save"));
+        TEST_CHECK(hash_args(small_save) == hash_args("Save"));
+        TEST_CHECK(fnv1a64(StringRef("hello")) == fnv1a64_chars("hello", 5));
+
+        // 4. Optional, SentinelOptional, Complex, ArrayRef
+        constexpr Optional<i32> opt_empty{};
+        constexpr Optional<i32> opt_zero{0};
+        static_assert(hash_args(opt_empty) != hash_args(opt_zero));
+        static_assert(hash_args(Complex<f32>{-0.0f, 1.5f}) == hash_args(Complex<f32>{+0.0f, 1.5f}));
+
+        const i32 nums_a[] = {1, 2, 3};
+        const i32 nums_b[] = {1, 2};
+        Array<i32> dyn_nums;
+        dyn_nums.push_back(1);
+        dyn_nums.push_back(2);
+        dyn_nums.push_back(3);
+        TEST_CHECK(hash_args(ArrayRef<i32>(nums_a, 3)) == hash_args(nums_a));
+        TEST_CHECK(hash_args(dyn_nums) == hash_args(nums_a));
+        static_assert(hash_args(StaticArray<f32, 3>{1.0f, -0.0f, 2.0f}) == hash_args(StaticArray<f32, 3>{1.0f, +0.0f, 2.0f}));
+        TEST_CHECK(hash_args(ArrayRef<i32>(nums_a, 2), i32{3}) != hash_args(ArrayRef<i32>(nums_b, 1), ArrayRef<i32>(nums_a + 1, 2)));
+
+        // 5. Incremental hash_append matches single-shot hash_args
+        u64 stream_h = kFnv1aOffsetBasis;
+        hash_append(stream_h, u32{7}, StringRef("node"));
+        hash_append(stream_h, 3.5f);
+        TEST_CHECK(stream_h == hash_args(u32{7}, StringRef("node"), 3.5f));
+
+        // 6. CustomCompositeKey works directly in HashMap<CustomCompositeKey, i32> without custom Hash functor
+        HashMap<CustomCompositeKey, i32> cmap;
+        cmap.put(CustomCompositeKey{1, -0.0f, FixedString<16>("alpha")}, 100);
+        cmap.put(CustomCompositeKey{2, 2.5f, FixedString<16>("beta")}, 200);
+        const i32* found_alpha = cmap.get(CustomCompositeKey{1, +0.0f, FixedString<16>("alpha")});
+        TEST_CHECK(found_alpha != nullptr && *found_alpha == 100);
     }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);

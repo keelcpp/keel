@@ -226,6 +226,13 @@ inline constexpr bool IsBytewiseEqualityComparable =
 
 template <typename Base, typename Derived> inline constexpr bool IsBaseOf = __is_base_of(Base, Derived);
 
+template <typename T>
+inline constexpr bool HasUniqueObjectRepresentations = __has_unique_object_representations(RemoveCv<T>);
+
+[[nodiscard]] constexpr bool is_constant_evaluated() noexcept {
+    return __builtin_is_constant_evaluated();
+}
+
 namespace detail {
 template <typename T, bool = (IsIntegral<T> || IsFloatingPoint<T>) && !IsSame<RemoveCv<T>, bool>>
 struct IsSignedImpl {
@@ -306,6 +313,11 @@ struct SourceLocation {
     [[nodiscard]] constexpr u32 column() const noexcept { return m_column; }
 
     [[nodiscard]] constexpr bool operator==(const SourceLocation& other) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const SourceLocation& loc) noexcept {
+        h.add(loc.m_file, loc.m_line, loc.m_column);
+    }
 };
 
 // Zero-RTTI unique type identifier (works with -fno-rtti and constexpr).
@@ -444,6 +456,12 @@ template <typename A1, typename B1, typename A2, typename B2>
 template <typename A1, typename B1, typename A2, typename B2>
 [[nodiscard]] constexpr bool operator<(const Pair<A1, B1>& lhs, const Pair<A2, B2>& rhs) {
     return lhs.first < rhs.first || (!(rhs.first < lhs.first) && lhs.second < rhs.second);
+}
+
+template <typename H, typename A, typename B>
+    requires(requires(H& hasher, const A& a, const B& b) { hasher.add(a, b); })
+constexpr void keel_hash(H& h, const Pair<A, B>& p) noexcept {
+    h.add(p.first, p.second);
 }
 
 template <typename A1, typename B1, typename A2, typename B2>

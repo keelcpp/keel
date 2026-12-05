@@ -460,4 +460,14 @@ template <typename T> struct Hash<Arc<T>> {
     [[nodiscard]] u64 operator()(const Arc<T>& p) const noexcept { return Hash<T*>{}(p.get()); }
 };
 
+template <typename H, typename T>
+void keel_hash(H& h, const UniquePtr<T>& p) noexcept {
+    h.add(p.get());
+}
+
+template <typename H, typename T>
+void keel_hash(H& h, const Arc<T>& p) noexcept {
+    h.add(p.get());
+}
+
 } // namespace keel

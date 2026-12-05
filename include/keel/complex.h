@@ -55,6 +55,11 @@ struct Complex {
     [[nodiscard]] constexpr Complex operator+() const noexcept { return *this; }
     [[nodiscard]] constexpr Complex operator-() const noexcept { return {-re, -im}; }
 
+    template <typename H>
+    friend constexpr void keel_hash(H& h, Complex z) noexcept {
+        h.add(z.re, z.im);
+    }
+
     constexpr Complex& operator+=(Complex rhs) noexcept {
         re += rhs.re;
         im += rhs.im;

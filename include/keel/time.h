@@ -29,6 +29,13 @@ struct CalendarTime {
     i32 millisecond = 0; // 0..999
     i32 day_of_week = 0; // 0 = Sunday .. 6 = Saturday
     i32 day_of_year = 1; // 1..366
+
+    [[nodiscard]] constexpr bool operator==(const CalendarTime&) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const CalendarTime& ct) noexcept {
+        h.add(ct.year, ct.month, ct.day, ct.hour, ct.minute, ct.second, ct.millisecond, ct.day_of_week, ct.day_of_year);
+    }
 };
 
 // Thread-safe current local and UTC calendar date/time.

@@ -1083,4 +1083,31 @@ private:
 
 template <typename T> using Deque = Ring<T>;
 
+template <typename H, typename T, usize N>
+    requires Hashable<T, H>
+constexpr void keel_hash(H& h, const FixedRing<T, N>& r) noexcept {
+    h.add_int(r.size());
+    for (usize i = 0; i < r.size(); ++i) {
+        h.add(r[i]);
+    }
+}
+
+template <typename H, typename T, usize N>
+    requires Hashable<T, H>
+void keel_hash(H& h, const SmallRing<T, N>& r) noexcept {
+    h.add_int(r.size());
+    for (usize i = 0; i < r.size(); ++i) {
+        h.add(r[i]);
+    }
+}
+
+template <typename H, typename T>
+    requires Hashable<T, H>
+void keel_hash(H& h, const Ring<T>& r) noexcept {
+    h.add_int(r.size());
+    for (usize i = 0; i < r.size(); ++i) {
+        h.add(r[i]);
+    }
+}
+
 } // namespace keel

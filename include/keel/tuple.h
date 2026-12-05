@@ -629,4 +629,20 @@ template <typename... Ts, typename... Us>
     return !(a < b);
 }
 
+namespace detail {
+template <usize I, typename H, typename... Ts>
+constexpr void tuple_hash_impl(H& h, const Tuple<Ts...>& t) noexcept {
+    if constexpr (I < sizeof...(Ts)) {
+        h.add(keel::get<I>(t));
+        tuple_hash_impl<I + 1>(h, t);
+    }
+}
+} // namespace detail
+
+template <typename H, typename... Ts>
+    requires(requires(H& hasher, const Ts&... elems) { (hasher.add(elems), ...); })
+constexpr void keel_hash(H& h, const Tuple<Ts...>& t) noexcept {
+    detail::tuple_hash_impl<0>(h, t);
+}
+
 } // namespace keel

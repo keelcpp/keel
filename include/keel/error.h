@@ -44,6 +44,11 @@ struct [[nodiscard]] Error {
     [[nodiscard]] constexpr const Error&& error() const&& noexcept { return static_cast<const Error&&>(*this); }
 
     [[nodiscard]] constexpr bool operator==(const Error& other) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, Error err) noexcept {
+        h.add(err.code, err.os_error);
+    }
 };
 
 struct [[nodiscard]] ParseError {
@@ -67,6 +72,11 @@ struct [[nodiscard]] ParseError {
     }
 
     [[nodiscard]] constexpr bool operator==(const ParseError& other) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, ParseError err) noexcept {
+        h.add(err.code, err.offset);
+    }
 };
 
 [[nodiscard]] StringRef error_message(ErrorCode code) noexcept;

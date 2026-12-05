@@ -13,6 +13,11 @@ template <typename T> struct Handle {
     [[nodiscard]] explicit constexpr operator bool() const noexcept { return generation != 0; }
 
     [[nodiscard]] constexpr bool operator==(const Handle& other) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, Handle handle) noexcept {
+        h.add(handle.index, handle.generation);
+    }
 };
 
 // Generational slot pool replacing shared/weak ownership without refcount overhead.

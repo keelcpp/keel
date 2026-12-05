@@ -132,6 +132,13 @@ template <typename T, usize N> struct StaticArray {
         noexcept(noexcept(m_data[0] == other.m_data[0])) {
         return as_ref() == other.as_ref();
     }
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const StaticArray& a) noexcept
+        requires Hashable<T, H>
+    {
+        keel_hash(h, a.as_ref());
+    }
 };
 
 template <typename T> struct StaticArray<T, 0> {
@@ -206,6 +213,13 @@ template <typename T> struct StaticArray<T, 0> {
     }
 
     [[nodiscard]] constexpr bool operator==(const StaticArray&) const noexcept = default;
+
+    template <typename H>
+    friend constexpr void keel_hash(H& h, const StaticArray& a) noexcept
+        requires Hashable<T, H>
+    {
+        keel_hash(h, a.as_ref());
+    }
 };
 
 template <typename T, typename... U>

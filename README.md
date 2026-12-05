@@ -26,7 +26,7 @@ It complements the C++ standard library where `std` is heavy in compile time, De
 | `keel/math.h` | `kPi`/`kTau`, `deg_to_rad`, `Limits<T>`, `constexpr abs`/`sqr`/`sign`, `is_nan`/`is_finite`, `round_i32`/`round_i64`/`round_sat`, `floor_i32`/`ceil_i32`, `lerp`/`remap` |
 | `keel/complex.h` | Flat `Complex<T>`, `c32`/`c64` aliases, `constexpr` arithmetic & Smith division, `conj`, `norm_sq`, `abs`, `arg`, `polar` |
 | `keel/bits.h` | Bit ops (`countl_zero`, `popcount`, `bit_ceil`, `byteswap`), `checked_add`/`sub`/`mul`, `sat_add`/`sub`/`mul`/`sat_cast`, endian `read_le/be*` & `write_le/be*` |
-| `keel/hash.h` | Fast 64-bit `hash_bytes`, `hash_u64`, `hash_combine`, `Hash<T>`, `Equal<T>` |
+| `keel/hash.h` | Fast 64-bit `hash_bytes`, `hash_u64`, `hash_combine`, `constexpr` `Fnv1aHasher` / `hash_args` / `hash_append`, `keel_hash` / `HashAppend<T>`, `Hash<T>`, `Equal<T>` |
 | `keel/memory.h` | `Allocator` (`alloc_bytes`, `try_alloc_bytes`, `kSimdAlign`), `default_allocator`, `set_oom_handler`, raw memory primitives |
 | `keel/arena.h` | Virtual-memory `Arena` (with overflow block spillover & in-place top `realloc`), `ArenaTemp`, `alloc_slice`/`zero_slice`, `ArenaArray<T>`, thread-local `get_scratch` |
 | `keel/pool.h` | Generational slot `Pool<T>` and 64-bit `Handle<T>` |
