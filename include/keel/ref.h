@@ -86,10 +86,10 @@ struct StringSplit;
 class StringSplitView;
 class StringSplitAnyView;
 class StringLinesView;
-template <typename T> class ArrayRef;
-template <typename T> class MutArrayRef;
+template <typename T> class KEEL_LIFETIME_POINTER ArrayRef;
+template <typename T> class KEEL_LIFETIME_POINTER MutArrayRef;
 
-class StringRef {
+class KEEL_LIFETIME_POINTER StringRef {
 public:
     using ValueType = char;
     using Iterator = const char*;
@@ -873,7 +873,7 @@ template <> struct Hash<StringRef> {
     }
 };
 
-template <typename T> class ArrayRef {
+template <typename T> class KEEL_LIFETIME_POINTER ArrayRef {
 public:
     using ValueType = T;
     using Iterator = const T*;
@@ -1523,7 +1523,7 @@ public:
 
 } // namespace detail
 
-template <typename T> class MutArrayRef {
+template <typename T> class KEEL_LIFETIME_POINTER MutArrayRef {
 public:
     using ValueType = T;
     using Iterator = T*;

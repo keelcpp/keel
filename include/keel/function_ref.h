@@ -16,10 +16,10 @@ template <typename T> [[nodiscard]] constexpr bool is_null_callable(const T& fn)
 }
 } // namespace detail
 
-template <typename Sig> class FunctionRef;
+template <typename Sig> class KEEL_LIFETIME_POINTER FunctionRef;
 
 // Non-owning 2-pointer callable view (16 bytes on 64-bit, zero allocations).
-template <typename R, typename... Args> class FunctionRef<R(Args...)> {
+template <typename R, typename... Args> class KEEL_LIFETIME_POINTER FunctionRef<R(Args...)> {
 public:
     constexpr FunctionRef() noexcept = default;
     constexpr FunctionRef(decltype(nullptr)) noexcept {}

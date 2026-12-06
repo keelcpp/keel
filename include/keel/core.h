@@ -22,6 +22,14 @@
 #define KEEL_LIFETIMEBOUND
 #endif
 
+#if defined(__clang__) || defined(_PREFAST_)
+#define KEEL_LIFETIME_POINTER [[gsl::Pointer]]
+#define KEEL_LIFETIME_OWNER   [[gsl::Owner]]
+#else
+#define KEEL_LIFETIME_POINTER
+#define KEEL_LIFETIME_OWNER
+#endif
+
 #if defined(_MSC_VER)
 #define KEEL_FORCEINLINE __forceinline
 #define KEEL_NOINLINE __declspec(noinline)
@@ -179,9 +187,16 @@ template <typename V> struct DecayImpl<const V[], false> {
 template <typename V, usize M> struct DecayImpl<const V[M], false> {
     using Type = const V*;
 };
+
+template <typename T> struct TypeIdentityImpl {
+    using Type = T;
+};
 } // namespace detail
 
 template <typename T> using Decay = typename detail::DecayImpl<RemoveReference<T>>::Type;
+
+// Non-deduced context alias (`TypeIdentity<T>`, equivalent to std::type_identity_t<T>).
+template <typename T> using TypeIdentity = typename detail::TypeIdentityImpl<T>::Type;
 
 template <typename T> inline constexpr bool IsTriviallyCopyable = __is_trivially_copyable(T);
 #if defined(__clang__) || defined(_MSC_VER)
@@ -651,6 +666,30 @@ template <typename E, typename From>
     using U = UnderlyingType<E>;
     KEEL_ASSERT(detail::in_numeric_range<U>(val));
     return static_cast<RemoveCv<E>>(static_cast<U>(val));
+}
+
+// Concept matching any integral or enum index type except `bool`.
+template <typename T>
+concept IndexLike = (IsIntegral<RemoveCvRef<T>> || IsEnum<RemoveCvRef<T>>) &&
+                    !IsSame<RemoveCvRef<T>, bool>;
+
+// Converts an `IndexLike` value (integer or enum) into an integer index `To` (defaults to `usize`).
+template <typename To = usize, IndexLike From>
+    requires(IsIntegral<To> && !IsSame<RemoveCv<To>, bool>)
+[[nodiscard]] constexpr RemoveCv<To> to_index(From val) noexcept {
+    return as<RemoveCv<To>>(val);
+}
+
+// Converts an integral index `From` into an `IndexLike` target `To` (integer or enum).
+template <IndexLike To, typename From>
+    requires(IsIntegral<From> && !IsSame<RemoveCv<From>, bool>)
+[[nodiscard]] constexpr RemoveCvRef<To> from_index(From val) noexcept {
+    using CleanTo = RemoveCvRef<To>;
+    if constexpr (IsEnum<CleanTo>) {
+        return from_underlying<CleanTo>(val);
+    } else {
+        return as<CleanTo>(val);
+    }
 }
 
 // UB-free saturating arithmetic conversion (clamps out-of-range values to [min, max]; NaN -> 0 for integers).

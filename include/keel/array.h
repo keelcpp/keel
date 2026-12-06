@@ -7,7 +7,7 @@
 namespace keel {
 
 // Move-only dynamic array. Pointers to elements may be invalidated on growth.
-template <typename T> class Array : public detail::SpanReadMixin<Array<T>, T> {
+template <typename T> class KEEL_LIFETIME_OWNER Array : public detail::SpanReadMixin<Array<T>, T> {
     static_assert(IsNothrowMoveConstructible<T>, "Array<T> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "Array<T> requires noexcept destructor");
 

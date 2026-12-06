@@ -257,10 +257,10 @@ template <usize Rank>
     return detail::validate_strided_layout(shape, strides, buf_size);
 }
 
-template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class MdRef;
-template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class MutMdRef;
-template <typename T, usize Rank> class StridedMdRef;
-template <typename T, usize Rank> class MutStridedMdRef;
+template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class KEEL_LIFETIME_POINTER MdRef;
+template <typename T, usize Rank, IsMdLayout Layout = LayoutRight> class KEEL_LIFETIME_POINTER MutMdRef;
+template <typename T, usize Rank> class KEEL_LIFETIME_POINTER StridedMdRef;
+template <typename T, usize Rank> class KEEL_LIFETIME_POINTER MutStridedMdRef;
 
 namespace detail {
 template <typename T, usize Rank>
@@ -289,7 +289,7 @@ template <typename T> using StridedVolRef = StridedMdRef<T, 3>;
 template <typename T> using MutStridedVolRef = MutStridedMdRef<T, 3>;
 
 // Non-owning contiguous N-dimensional view (LayoutRight = row-major default; LayoutLeft = column-major).
-template <typename T, usize Rank, IsMdLayout Layout> class MdRef {
+template <typename T, usize Rank, IsMdLayout Layout> class KEEL_LIFETIME_POINTER MdRef {
     static_assert(Rank >= 1, "MdRef requires Rank >= 1");
 
 public:
@@ -549,7 +549,7 @@ private:
 };
 
 // Mutable non-owning contiguous N-dimensional view (LayoutRight = row-major default; LayoutLeft = column-major).
-template <typename T, usize Rank, IsMdLayout Layout> class MutMdRef {
+template <typename T, usize Rank, IsMdLayout Layout> class KEEL_LIFETIME_POINTER MutMdRef {
     static_assert(Rank >= 1, "MutMdRef requires Rank >= 1");
 
 public:
@@ -805,7 +805,7 @@ private:
 };
 
 // Non-owning N-dimensional view supporting arbitrary element strides (ROI crops, column views, decimation, transposes).
-template <typename T, usize Rank> class StridedMdRef {
+template <typename T, usize Rank> class KEEL_LIFETIME_POINTER StridedMdRef {
     static_assert(Rank >= 1, "StridedMdRef requires Rank >= 1");
 
 public:
@@ -1132,7 +1132,7 @@ private:
 };
 
 // Mutable non-owning N-dimensional view supporting arbitrary element strides.
-template <typename T, usize Rank> class MutStridedMdRef {
+template <typename T, usize Rank> class KEEL_LIFETIME_POINTER MutStridedMdRef {
     static_assert(Rank >= 1, "MutStridedMdRef requires Rank >= 1");
 
 public:

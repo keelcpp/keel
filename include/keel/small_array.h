@@ -6,7 +6,7 @@
 namespace keel {
 
 // Fixed-capacity inline array with zero heap allocations.
-template <typename T, usize N> class FixedArray : public detail::SpanReadMixin<FixedArray<T, N>, T> {
+template <typename T, usize N> class KEEL_LIFETIME_OWNER FixedArray : public detail::SpanReadMixin<FixedArray<T, N>, T> {
     static_assert(N > 0, "FixedArray capacity N must be positive");
     static_assert(IsNothrowMoveConstructible<T>, "FixedArray<T, N> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "FixedArray<T, N> requires noexcept destructor");
@@ -74,6 +74,7 @@ public:
     [[nodiscard]] const T* data() const noexcept KEEL_LIFETIMEBOUND { return reinterpret_cast<const T*>(m_storage); }
     [[nodiscard]] usize size() const noexcept { return m_size; }
     [[nodiscard]] static constexpr usize capacity() noexcept { return N; }
+    [[nodiscard]] static constexpr usize max_size() noexcept { return N; }
     [[nodiscard]] static constexpr usize inline_capacity() noexcept { return N; }
     [[nodiscard]] bool empty() const noexcept { return m_size == 0; }
     [[nodiscard]] bool full() const noexcept { return m_size == N; }
@@ -314,7 +315,7 @@ private:
 
 // Small-buffer optimized dynamic array: stores up to N elements inline, spills to Allocator when size > N.
 // Never stores a self-referential pointer to its inline buffer (`m_heap == nullptr` when inline).
-template <typename T, usize N> class SmallArray : public detail::SpanReadMixin<SmallArray<T, N>, T> {
+template <typename T, usize N> class KEEL_LIFETIME_OWNER SmallArray : public detail::SpanReadMixin<SmallArray<T, N>, T> {
     static_assert(N > 0, "SmallArray inline capacity N must be positive");
     static_assert(IsNothrowMoveConstructible<T>, "SmallArray<T, N> requires noexcept move constructor");
     static_assert(IsNothrowDestructible<T>, "SmallArray<T, N> requires noexcept destructor");

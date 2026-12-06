@@ -6,7 +6,7 @@ namespace keel {
 
 // Trivially copyable, constexpr aggregate fixed-size array (replacement for std::array<T, N>).
 // Remains a pure C++20 aggregate (no base classes) so brace initialization `StaticArray<i32, 3>{1, 2, 3}` works.
-template <typename T, usize N> struct StaticArray {
+template <typename T, usize N> struct KEEL_LIFETIME_OWNER StaticArray {
     using ValueType = T;
     using Iterator = T*;
     using ConstIterator = const T*;
@@ -141,7 +141,7 @@ template <typename T, usize N> struct StaticArray {
     }
 };
 
-template <typename T> struct StaticArray<T, 0> {
+template <typename T> struct KEEL_LIFETIME_OWNER StaticArray<T, 0> {
     using value_type = T;
     using pointer = T*;
     using const_pointer = const T*;

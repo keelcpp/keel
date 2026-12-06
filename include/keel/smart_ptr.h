@@ -67,7 +67,7 @@ struct RawSmartPtrGuard {
 } // namespace detail
 
 // Allocator-aware exclusive smart pointer supporting incomplete types and polymorphic base upcasting.
-template <typename T> class UniquePtr {
+template <typename T> class KEEL_LIFETIME_OWNER UniquePtr {
 public:
     constexpr UniquePtr() noexcept = default;
     constexpr UniquePtr(decltype(nullptr)) noexcept {}
@@ -234,7 +234,7 @@ template <typename T, typename... Args> [[nodiscard]] UniquePtr<T> make_unique(A
 }
 
 // Thread-safe atomic reference-counted smart pointer (single-allocation via make_arc<T>).
-template <typename T> class Arc {
+template <typename T> class KEEL_LIFETIME_OWNER Arc {
 public:
     constexpr Arc() noexcept = default;
     constexpr Arc(decltype(nullptr)) noexcept {}

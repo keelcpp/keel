@@ -4970,6 +4970,88 @@ int main(int argc, char** argv) {
         }
     }
 
+    // GSL lifetime annotation macros (KEEL_LIFETIME_POINTER / KEEL_LIFETIME_OWNER)
+    {
+        struct KEEL_LIFETIME_OWNER CustomOwner {
+            i32 val{42};
+        };
+        struct KEEL_LIFETIME_POINTER CustomView {
+            const i32* ptr{nullptr};
+            constexpr explicit CustomView(const CustomOwner& o KEEL_LIFETIMEBOUND) noexcept : ptr(&o.val) {}
+        };
+        CustomOwner owner{};
+        CustomView view(owner);
+        TEST_CHECK(view.ptr != nullptr && *view.ptr == 42);
+    }
+
+    // TypeIdentity, IndexLike, and unified keel/sink.h (ValueSink, StringSink, ListSink, StringListSink)
+    {
+        enum class TabId : u8 { General = 0, Audio = 1, Network = 2 };
+        static_assert(IndexLike<i32> && IndexLike<usize> && IndexLike<TabId>);
+        static_assert(!IndexLike<bool> && !IndexLike<f32>);
+        static_assert(to_index(TabId::Network) == 2u);
+        static_assert(from_index<TabId>(1) == TabId::Audio);
+        static_assert(from_index<i32>(3u) == 3);
+
+        auto add_typed = []<typename T>(T a, TypeIdentity<T> b) constexpr noexcept -> T { return a + b; };
+        static_assert(add_typed(1.5f, 2) == 3.5f);
+
+        // ValueSink<T>
+        i32 count = 10;
+        ValueSink<i32> vs_null = nullptr;
+        ValueSink<i32> vs = count;
+        TEST_CHECK(!vs_null.valid() && vs_null == nullptr && vs_null.value_or(7) == 7);
+        TEST_CHECK(vs.valid() && vs != nullptr && *vs == 10);
+        vs.set(25);
+        TEST_CHECK(count == 25);
+
+        // Implicit StringSink + try_assign
+        FixedString<8> short_str("hi");
+        StringSink ss = short_str;
+        TEST_CHECK(ss.valid() && ss != nullptr && ss.max_size() == 7u);
+        TEST_CHECK(!ss.try_assign("0123456789"));
+        TEST_CHECK(ss.as_ref() == "hi");
+        TEST_CHECK(ss.try_assign("hello"));
+        TEST_CHECK(short_str.as_ref() == "hello");
+
+        // ListSink<T> / IndexListSink across Array, SmallArray, FixedArray
+        FixedArray<usize, 3> fx_idx;
+        IndexListSink ls = fx_idx;
+        TEST_CHECK(ls.valid() && ls.empty() && ls.max_size() == 3u);
+        TEST_CHECK(ls.try_push_back(10u));
+        TEST_CHECK(ls.try_push_back(20u));
+        TEST_CHECK(ls.try_push_back(30u));
+        TEST_CHECK(!ls.try_push_back(40u));
+        ls.erase_at(1u);
+        TEST_CHECK(ls.size() == 2u && ls[0] == 10u && ls[1] == 30u);
+
+        // StringListSink + range-for iterator
+        SmallArray<SmallString<16>, 4> tags;
+        StringListSink sls = tags;
+        TEST_CHECK(sls.valid() && sls.empty());
+        sls.push_back("alpha");
+        sls.push_back("beta");
+        sls.push_back("gamma");
+        sls.erase_at(1u);
+        TEST_CHECK(sls.size() == 2u && sls[0] == "alpha" && sls[1] == "gamma");
+        usize total_chars = 0u;
+        for (StringRef t : sls) {
+            total_chars += t.size();
+        }
+        TEST_CHECK(total_chars == 10u);
+        TEST_CHECK((sls.end() - sls.begin()) == 2);
+        TEST_CHECK((sls.begin() + 1) < sls.end());
+        TEST_CHECK(sls.begin()[1] == "gamma");
+
+        // Move-only ListSink<UniquePtr<i32>>
+        Array<UniquePtr<i32>> ptrs;
+        ListSink<UniquePtr<i32>> move_sink = ptrs;
+        move_sink.push_back(make_unique<i32>(11));
+        move_sink.push_back(make_unique<i32>(22));
+        move_sink.erase_at(0u);
+        TEST_CHECK(move_sink.size() == 1u && *move_sink[0] == 22);
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

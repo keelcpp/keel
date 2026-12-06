@@ -37,6 +37,7 @@
 #include "keel/result.h"
 #include "keel/ring.h"
 #include "keel/rtree.h"
+#include "keel/sink.h"
 #include "keel/small_array.h"
 #include "keel/smart_ptr.h"
 #include "keel/spsc_ring.h"
