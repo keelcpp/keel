@@ -32,6 +32,7 @@
 #include "keel/os_signal.h"
 #include "keel/pool.h"
 #include "keel/process.h"
+#include "keel/radix_sort.h"
 #include "keel/ref.h"
 #include "keel/result.h"
 #include "keel/ring.h"

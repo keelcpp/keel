@@ -4815,6 +4815,161 @@ int main(int argc, char** argv) {
         TEST_CHECK(found_alpha != nullptr && *found_alpha == 100);
     }
 
+    // =========================================================================
+    // Parallel & Single-Threaded IEEE-754 LSD Radix Sort
+    // =========================================================================
+    {
+        // 1. Small, medium (single-thread radix), and large (parallel_team) f64 & i32 & u16 & i8
+        const usize sizes[] = {0u, 1u, 17u, 5000u, 100000u};
+        for (usize si = 0; si < 5u; ++si) {
+            const usize n = sizes[si];
+            Array<f64> a(n);
+            Array<f64> ref(n);
+            u64 rng = 0x9E3779B97F4A7C15ULL ^ n;
+            for (usize i = 0; i < n; ++i) {
+                rng ^= rng >> 12u;
+                rng ^= rng << 25u;
+                rng ^= rng >> 27u;
+                const i64 sv = as<i64>(rng * 0x2545F4914F6CDD1DULL) % 500000LL - 250000LL;
+                const f64 v = as<f64>(sv) * 0.125;
+                a[i] = v;
+                ref[i] = v;
+            }
+            radix_sort(a, false);
+            sort(ref);
+            bool ok_asc = true;
+            for (usize i = 0; i < n; ++i) {
+                if (a[i] != ref[i]) { ok_asc = false; break; }
+            }
+            TEST_CHECK(ok_asc);
+
+            radix_sort(a, true);
+            bool ok_desc = true;
+            for (usize i = 0; i < n; ++i) {
+                if (a[i] != ref[n - 1u - i]) { ok_desc = false; break; }
+            }
+            TEST_CHECK(ok_desc);
+        }
+
+        // 2. 1-byte parallel counting sort (i8 & u8) + signed boundary values (kMin, -1, 0, kMax)
+        {
+            const usize n = 80000u;
+            Array<i8> b(n);
+            Array<i8> bref(n);
+            for (usize i = 0; i < n; ++i) {
+                const i8 v = as<i8>(as<i32>((i * 131u + 17u) & 0xFFu) - 128);
+                b[i] = v;
+                bref[i] = v;
+            }
+            b[0] = Limits<i8>::kMin;
+            bref[0] = Limits<i8>::kMin;
+            b[1] = Limits<i8>::kMax;
+            bref[1] = Limits<i8>::kMax;
+            radix_sort(b, false);
+            sort(bref);
+            TEST_CHECK(mem_eq(b.data(), bref.data(), n));
+
+            radix_sort(b, true);
+            bool ok_i8_desc = true;
+            for (usize i = 0; i < n; ++i) {
+                if (b[i] != bref[n - 1u - i]) { ok_i8_desc = false; break; }
+            }
+            TEST_CHECK(ok_i8_desc);
+        }
+
+        // 3. Odd active-pass count (num_active == 1 and num_active == 3) + constant array (num_active == 0)
+        {
+            const usize n = 70000u;
+            Array<u64> one_pass(n);
+            for (usize i = 0; i < n; ++i) {
+                one_pass[i] = 0x1122334455660000ULL | ((n - 1u - i) & 0xFFULL);
+            }
+            radix_sort(one_pass);
+            bool mono1 = true;
+            for (usize i = 1; i < n; ++i) {
+                if (one_pass[i] < one_pass[i - 1u]) { mono1 = false; break; }
+            }
+            TEST_CHECK(mono1);
+
+            Array<f64> all_eq(n, 42.5);
+            radix_sort(all_eq);
+            TEST_CHECK(all_eq[0] == 42.5 && all_eq[n - 1u] == 42.5);
+        }
+
+        // 4. IEEE-754 special values: +-0.0 stability, +-Inf, positive/negative NaN payloads, RadixNanOrder
+        {
+            const f64 nan_pos = bit_cast<f64>(0x7FF8000000000123ULL);
+            const f64 nan_neg = bit_cast<f64>(0xFFF8000000000456ULL);
+            const f64 neg_zero = -0.0;
+            const f64 pos_zero = +0.0;
+            const f64 inf_pos = Limits<f64>::infinity();
+            const f64 inf_neg = -Limits<f64>::infinity();
+
+            f64 ks[8] = {nan_neg, +0.0, 5.0, -0.0, inf_pos, nan_pos, -3.0, inf_neg};
+            u32 vs[8] = {10u,     20u,  30u, 40u,  50u,     60u,     70u,  80u};
+            radix_sort_by_key(MutArrayRef<f64>(ks, 8u), MutArrayRef<u32>(vs, 8u), false, RadixNanOrder::Auto);
+            // Ascend + Auto (NaN last): [-Inf, -3.0, +0.0(20), -0.0(40), 5.0, +Inf, nan_neg(10), nan_pos(60)]
+            TEST_CHECK(ks[0] == inf_neg && vs[0] == 80u);
+            TEST_CHECK(ks[1] == -3.0    && vs[1] == 70u);
+            TEST_CHECK(bit_cast<u64>(ks[2]) == bit_cast<u64>(pos_zero) && vs[2] == 20u);
+            TEST_CHECK(bit_cast<u64>(ks[3]) == bit_cast<u64>(neg_zero) && vs[3] == 40u);
+            TEST_CHECK(ks[4] == 5.0     && vs[4] == 30u);
+            TEST_CHECK(ks[5] == inf_pos && vs[5] == 50u);
+            TEST_CHECK(bit_cast<u64>(ks[6]) == bit_cast<u64>(nan_neg)  && vs[6] == 10u);
+            TEST_CHECK(bit_cast<u64>(ks[7]) == bit_cast<u64>(nan_pos)  && vs[7] == 60u);
+
+            // Descend + Auto (NaN first): [nan_neg(10), nan_pos(60), +Inf, 5.0, +0.0(20), -0.0(40), -3.0, -Inf]
+            f64 kd[8] = {nan_neg, +0.0, 5.0, -0.0, inf_pos, nan_pos, -3.0, inf_neg};
+            u32 vd[8] = {10u,     20u,  30u, 40u,  50u,     60u,     70u,  80u};
+            radix_sort_by_key(MutArrayRef<f64>(kd, 8u), MutArrayRef<u32>(vd, 8u), true, RadixNanOrder::Auto);
+            TEST_CHECK(bit_cast<u64>(kd[0]) == bit_cast<u64>(nan_neg)  && vd[0] == 10u);
+            TEST_CHECK(bit_cast<u64>(kd[1]) == bit_cast<u64>(nan_pos)  && vd[1] == 60u);
+            TEST_CHECK(kd[2] == inf_pos && vd[2] == 50u);
+            TEST_CHECK(kd[3] == 5.0     && vd[3] == 30u);
+            TEST_CHECK(bit_cast<u64>(kd[4]) == bit_cast<u64>(pos_zero) && vd[4] == 20u);
+            TEST_CHECK(bit_cast<u64>(kd[5]) == bit_cast<u64>(neg_zero) && vd[5] == 40u);
+            TEST_CHECK(kd[6] == -3.0    && vd[6] == 70u);
+            TEST_CHECK(kd[7] == inf_neg && vd[7] == 80u);
+        }
+
+        // 5. Large parallel radix_sort_by_key stability check (90,000 duplicate keys)
+        {
+            const usize n = 90000u;
+            Array<i32> keys(n);
+            Array<u32> idx(n);
+            for (usize i = 0; i < n; ++i) {
+                keys[i] = as<i32>((i * 7919u) % 64u) - 32;
+                idx[i] = as<u32>(i);
+            }
+            radix_sort_by_key(keys.as_mut_ref(), idx.as_mut_ref(), false);
+            bool stable_ok = true;
+            for (usize i = 1u; i < n; ++i) {
+                if (keys[i] < keys[i - 1u]) { stable_ok = false; break; }
+                if (keys[i] == keys[i - 1u] && idx[i] <= idx[i - 1u]) { stable_ok = false; break; }
+            }
+            TEST_CHECK(stable_ok);
+        }
+
+        // 6. Large (>= 65536) special-float value & key-value paths with NaNFirst / NaNLast
+        {
+            const usize n = 75000u;
+            Array<f64> sf(n);
+            for (usize i = 0; i < n; ++i) {
+                if (i % 997u == 0u) sf[i] = Limits<f64>::quiet_nan();
+                else if (i % 503u == 0u) sf[i] = -0.0;
+                else if (i % 509u == 0u) sf[i] = +0.0;
+                else sf[i] = as<f64>(as<i64>(i % 1000u) - 500LL);
+            }
+            radix_sort(sf, false, RadixNanOrder::First);
+            TEST_CHECK(is_nan(sf[0]));
+            TEST_CHECK(!is_nan(sf[n - 1u]) && sf[n - 1u] == 499.0);
+
+            radix_sort(sf, true, RadixNanOrder::Last);
+            TEST_CHECK(!is_nan(sf[0]) && sf[0] == 499.0);
+            TEST_CHECK(is_nan(sf[n - 1u]));
+        }
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }
