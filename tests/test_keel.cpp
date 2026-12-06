@@ -1441,7 +1441,7 @@ void test_math() {
     TEST_CHECK(keel::floor(rv_neg) == -3.0 && keel::ceil(rv_neg) == -2.0 && keel::trunc(rv_neg) == -2.0);
     TEST_CHECK(keel::round(rv_neg) == -2.0 && keel::floor(rv_big) == 1e20 && keel::is_integer(rv_big));
     TEST_CHECK(!keel::is_integer(rv_neg) && keel::floor(rvf) == -1.0f && keel::ceil(rvf) == 0.0f && keel::signbit(keel::ceil(rvf)));
-    TEST_CHECK(keel::fmin(rv_neg, 1.0) == rv_neg && keel::fmax(rv_neg, 1.0) == 1.0);
+    TEST_CHECK(keel::fmin(rv_neg, 1.0) == -2.3 && keel::fmax(rv_neg, 1.0) == 1.0);
 
     // 6. Elementary scalar math (f32 / f64, symmetric with complex.h)
     TEST_CHECK(approx_eq(keel::sqrt(9.0f), 3.0f, 1e-6f) && approx_eq(keel::sqrt(9.0), 3.0, 1e-14));

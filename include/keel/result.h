@@ -224,6 +224,12 @@ private:
 #define KEEL_DETAIL_NOTHING_KEEL_DETAIL_STRIP_
 #define KEEL_UNPAREN_(x) KEEL_DETAIL_EXPAND_(KEEL_CONCAT_(KEEL_DETAIL_NOTHING_, KEEL_DETAIL_UNPAREN_IMPL_ x))
 
+#if defined(__clang__)
+#if __has_warning("-Wcounter-extension")
+#pragma clang diagnostic ignored "-Wcounter-extension"
+#endif
+#endif
+
 #define KEEL_TRY_IMPL_(var, ...)                                                                                       \
     do {                                                                                                               \
         auto&& var = (__VA_ARGS__);                                                                                    \

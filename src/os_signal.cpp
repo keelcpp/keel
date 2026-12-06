@@ -47,10 +47,12 @@ static Atomic<u32> g_pending_mask{0};
 static Atomic<u64> g_sig_counts[kOsSignalCount]{};
 
 // Crash handler state
-static Mutex g_crash_mutex;
 static Atomic<u32> g_crash_installed{0};
+#if !defined(__EMSCRIPTEN__)
+static Mutex g_crash_mutex;
 static Atomic<u32> g_in_crash{0};
 static OsCrashOptions g_crash_opts{};
+#endif
 
 #if defined(_WIN32)
 static Atomic<usize> g_win_event{0};

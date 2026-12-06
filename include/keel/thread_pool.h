@@ -88,7 +88,7 @@ private:
 
     void shutdown_for_process_exit() noexcept;
 
-    Impl* m_impl = nullptr;
+    [[maybe_unused]] Impl* m_impl = nullptr;
     Allocator* m_alloc = nullptr;
     u32 m_num_workers = 1;
 };
