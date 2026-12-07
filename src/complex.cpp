@@ -196,6 +196,9 @@ template <typename T> Complex<T> complex_atan(Complex<T> z) noexcept {
 f32 abs(c32 z) noexcept { return keel::hypot(z.re, z.im); }
 f64 abs(c64 z) noexcept { return keel::hypot(z.re, z.im); }
 
+f32 next_pow2_exp(c32 z) noexcept { return keel::next_pow2_exp(keel::abs(z)); }
+f64 next_pow2_exp(c64 z) noexcept { return keel::next_pow2_exp(keel::abs(z)); }
+
 f32 arg(c32 z) noexcept { return keel::atan2(z.im, z.re); }
 f64 arg(c64 z) noexcept { return keel::atan2(z.im, z.re); }
 

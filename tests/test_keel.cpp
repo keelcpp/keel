@@ -124,6 +124,24 @@ void test_core_and_bits() {
     TEST_CHECK(next_pow2_exp(-kInfF) == kInfF);
     TEST_CHECK(is_nan(next_pow2_exp(kNaNF)));
 
+    static_assert(unsigned_abs(i8{0}) == u8{0});
+    static_assert(unsigned_abs(Limits<i8>::kMin) == u8{128});
+    static_assert(unsigned_abs(Limits<i16>::kMin) == u16{32768});
+    static_assert(unsigned_abs(Limits<i32>::kMin) == u32{0x80000000u});
+    static_assert(unsigned_abs(Limits<i64>::kMin) == (u64{1} << 63));
+    static_assert(unsigned_abs(Limits<u64>::kMax) == Limits<u64>::kMax);
+    static_assert(next_pow2_exp(i8{0}) == i8{0});
+    static_assert(next_pow2_exp(i8{-5}) == i8{3});
+    static_assert(next_pow2_exp(Limits<i8>::kMin) == i8{7});
+    static_assert(next_pow2_exp(Limits<i64>::kMin) == i64{63});
+    static_assert(next_pow2_exp(Limits<u64>::kMax) == u64{64});
+    TEST_CHECK(next_pow2_exp(Limits<i8>::kMin) == i8{7});
+    TEST_CHECK(next_pow2_exp(Limits<i64>::kMin) == i64{63});
+    TEST_CHECK(next_pow2_exp(Limits<u64>::kMax) == u64{64});
+    TEST_CHECK(next_pow2_exp(c32(3.0f, 4.0f)) == 3.0f);
+    TEST_CHECK(next_pow2_exp(c64(-3.0, 4.0)) == 3.0);
+    TEST_CHECK(next_pow2_exp(c64(0.0, 0.0)) == 0.0);
+
     static_assert(ulp(0.0) == Limits<f64>::kDenormMin);
     static_assert(ulp(1.0) == Limits<f64>::kEpsilon);
     static_assert(ulp(-2.0) == 2.0 * Limits<f64>::kEpsilon);

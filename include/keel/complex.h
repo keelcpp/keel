@@ -195,6 +195,8 @@ template <typename T> [[nodiscard]] constexpr T norm(Complex<T> z) noexcept { re
 
 [[nodiscard]] f32 abs(c32 z) noexcept;
 [[nodiscard]] f64 abs(c64 z) noexcept;
+[[nodiscard]] f32 next_pow2_exp(c32 z) noexcept;
+[[nodiscard]] f64 next_pow2_exp(c64 z) noexcept;
 [[nodiscard]] f32 arg(c32 z) noexcept;
 [[nodiscard]] f64 arg(c64 z) noexcept;
 [[nodiscard]] c32 polar(f32 r, f32 theta = 0.0f) noexcept;

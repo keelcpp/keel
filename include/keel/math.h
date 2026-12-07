@@ -194,6 +194,35 @@ template <typename T>
     return __builtin_bit_cast(f64, __builtin_bit_cast(u64, x) & 0x7FFFFFFFFFFFFFFFULL);
 }
 
+namespace detail {
+
+[[nodiscard]] constexpr i32 msb_index_u32(u32 x) noexcept {
+    if (!__builtin_is_constant_evaluated()) {
+#if defined(__clang__) || defined(__GNUC__)
+        return 31 - as<i32>(__builtin_clz(x));
+#endif
+    }
+    i32 msb = 0;
+    if ((x >> 16) != 0u) { msb += 16; x >>= 16; }
+    if ((x >> 8) != 0u) { msb += 8; x >>= 8; }
+    if ((x >> 4) != 0u) { msb += 4; x >>= 4; }
+    if ((x >> 2) != 0u) { msb += 2; x >>= 2; }
+    if ((x >> 1) != 0u) { msb += 1; }
+    return msb;
+}
+
+[[nodiscard]] constexpr i32 msb_index_u64(u64 x) noexcept {
+    if (!__builtin_is_constant_evaluated()) {
+#if defined(__clang__) || defined(__GNUC__)
+        return 63 - as<i32>(__builtin_clzll(x));
+#endif
+    }
+    const u32 hi = as<u32>(x >> 32);
+    return (hi != 0u) ? (32 + msb_index_u32(hi)) : msb_index_u32(as<u32>(x));
+}
+
+} // namespace detail
+
 [[nodiscard]] constexpr f32 next_pow2_exp(f32 x) noexcept {
     const u32 bits = __builtin_bit_cast(u32, x) & 0x7FFFFFFFu;
     if (bits == 0u) return 0.0f;
@@ -203,12 +232,7 @@ template <typename T>
     if (exp_raw != 0) {
         return as<f32>((exp_raw - 127) + (mant != 0u ? 1 : 0));
     }
-    u32 m = mant;
-    i32 msb = 0;
-    while ((m >> 1) != 0u) {
-        m >>= 1;
-        ++msb;
-    }
+    const i32 msb = detail::msb_index_u32(mant);
     const i32 exact = ((mant & (mant - 1u)) == 0u) ? 0 : 1;
     return as<f32>((msb - 149) + exact);
 }
@@ -222,12 +246,7 @@ template <typename T>
     if (exp_raw != 0) {
         return as<f64>((exp_raw - 1023) + (mant != 0ULL ? 1 : 0));
     }
-    u64 m = mant;
-    i32 msb = 0;
-    while ((m >> 1) != 0ULL) {
-        m >>= 1;
-        ++msb;
-    }
+    const i32 msb = detail::msb_index_u64(mant);
     const i32 exact = ((mant & (mant - 1ULL)) == 0ULL) ? 0 : 1;
     return as<f64>((msb - 1074) + exact);
 }

@@ -128,6 +128,43 @@ template <typename T = u64>
     return (x <= 1ULL) ? 0 : bit_width(x - 1ULL);
 }
 
+namespace detail {
+
+template <usize Bytes> struct UnsignedBySize;
+template <> struct UnsignedBySize<1> { using Type = u8; };
+template <> struct UnsignedBySize<2> { using Type = u16; };
+template <> struct UnsignedBySize<4> { using Type = u32; };
+template <> struct UnsignedBySize<8> { using Type = u64; };
+
+} // namespace detail
+
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool> &&
+             (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8))
+using MakeUnsigned = typename detail::UnsignedBySize<sizeof(RemoveCv<T>)>::Type;
+
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
+[[nodiscard]] constexpr MakeUnsigned<T> unsigned_abs(T x) noexcept {
+    using CleanT = RemoveCv<T>;
+    using U = MakeUnsigned<CleanT>;
+    if constexpr (IsUnsigned<CleanT>) {
+        return x;
+    } else {
+        if (x < as<CleanT>(0)) {
+            return as<U>(0ULL - as<u64>(as<i64>(x)));
+        }
+        return as<U>(x);
+    }
+}
+
+template <typename IntT>
+    requires(IsIntegral<IntT> && !IsSame<RemoveCv<IntT>, bool>)
+[[nodiscard]] constexpr RemoveCv<IntT> next_pow2_exp(IntT x) noexcept {
+    using CleanT = RemoveCv<IntT>;
+    return as<CleanT>(bit_ceil_log2(as<u64>(unsigned_abs(x))));
+}
+
 [[nodiscard]] constexpr u64 bit_floor(u64 x) noexcept {
     const i32 w = bit_width(x);
     return (w <= 0) ? 0 : (u64{1} << (w - 1));
@@ -279,8 +316,8 @@ template <typename T>
             return static_cast<CleanT>(0);
         }
         const bool neg = (a < 0) != (b < 0);
-        const u64 ua = (a < 0) ? (0ULL - as<u64>(a)) : as<u64>(a);
-        const u64 ub = (b < 0) ? (0ULL - as<u64>(b)) : as<u64>(b);
+        const u64 ua = as<u64>(unsigned_abs(a));
+        const u64 ub = as<u64>(unsigned_abs(b));
         const u64 max_mag = neg ? (as<u64>(Limits<i64>::kMax) + 1ULL) : as<u64>(Limits<i64>::kMax);
         if (ua > max_mag / ub) return kNullOpt;
         const u64 prod = ua * ub;
