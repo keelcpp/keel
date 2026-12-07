@@ -194,6 +194,62 @@ template <typename T>
     return __builtin_bit_cast(f64, __builtin_bit_cast(u64, x) & 0x7FFFFFFFFFFFFFFFULL);
 }
 
+[[nodiscard]] constexpr f32 next_pow2_exp(f32 x) noexcept {
+    const u32 bits = __builtin_bit_cast(u32, x) & 0x7FFFFFFFu;
+    if (bits == 0u) return 0.0f;
+    if (bits >= 0x7F800000u) return __builtin_bit_cast(f32, bits);
+    const i32 exp_raw = as<i32>(bits >> 23);
+    const u32 mant = bits & 0x007FFFFFu;
+    if (exp_raw != 0) {
+        return as<f32>((exp_raw - 127) + (mant != 0u ? 1 : 0));
+    }
+    u32 m = mant;
+    i32 msb = 0;
+    while ((m >> 1) != 0u) {
+        m >>= 1;
+        ++msb;
+    }
+    const i32 exact = ((mant & (mant - 1u)) == 0u) ? 0 : 1;
+    return as<f32>((msb - 149) + exact);
+}
+
+[[nodiscard]] constexpr f64 next_pow2_exp(f64 x) noexcept {
+    const u64 bits = __builtin_bit_cast(u64, x) & 0x7FFFFFFFFFFFFFFFULL;
+    if (bits == 0ULL) return 0.0;
+    if (bits >= 0x7FF0000000000000ULL) return __builtin_bit_cast(f64, bits);
+    const i32 exp_raw = as<i32>(bits >> 52);
+    const u64 mant = bits & 0x000FFFFFFFFFFFFFULL;
+    if (exp_raw != 0) {
+        return as<f64>((exp_raw - 1023) + (mant != 0ULL ? 1 : 0));
+    }
+    u64 m = mant;
+    i32 msb = 0;
+    while ((m >> 1) != 0ULL) {
+        m >>= 1;
+        ++msb;
+    }
+    const i32 exact = ((mant & (mant - 1ULL)) == 0ULL) ? 0 : 1;
+    return as<f64>((msb - 1074) + exact);
+}
+
+[[nodiscard]] constexpr f32 ulp(f32 x) noexcept {
+    const u32 bits = __builtin_bit_cast(u32, x) & 0x7FFFFFFFu;
+    if (bits >= 0x7F800000u) return kNaNF;
+    const i32 exp_raw = as<i32>(bits >> 23);
+    if (exp_raw > 23) return __builtin_bit_cast(f32, as<u32>(exp_raw - 23) << 23);
+    if (exp_raw == 0) return __builtin_bit_cast(f32, u32{1});
+    return __builtin_bit_cast(f32, u32{1} << as<u32>(exp_raw - 1));
+}
+
+[[nodiscard]] constexpr f64 ulp(f64 x) noexcept {
+    const u64 bits = __builtin_bit_cast(u64, x) & 0x7FFFFFFFFFFFFFFFULL;
+    if (bits >= 0x7FF0000000000000ULL) return kNaN;
+    const i32 exp_raw = as<i32>(bits >> 52);
+    if (exp_raw > 52) return __builtin_bit_cast(f64, as<u64>(exp_raw - 52) << 52);
+    if (exp_raw == 0) return __builtin_bit_cast(f64, u64{1});
+    return __builtin_bit_cast(f64, u64{1} << as<u32>(exp_raw - 1));
+}
+
 [[nodiscard]] constexpr f32 fmin(f32 a, f32 b) noexcept {
 #if defined(__GNUC__) || defined(__clang__)
     if (!__builtin_is_constant_evaluated()) {

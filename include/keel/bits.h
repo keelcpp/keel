@@ -124,6 +124,10 @@ template <typename T = u64>
     return u64{1} << bit_width(x - 1);
 }
 
+[[nodiscard]] constexpr i32 bit_ceil_log2(u64 x) noexcept {
+    return (x <= 1ULL) ? 0 : bit_width(x - 1ULL);
+}
+
 [[nodiscard]] constexpr u64 bit_floor(u64 x) noexcept {
     const i32 w = bit_width(x);
     return (w <= 0) ? 0 : (u64{1} << (w - 1));
@@ -166,6 +170,35 @@ template <typename T = u64>
 #else
     return (as<u64>(byteswap(as<u32>(x))) << 32) | byteswap(as<u32>(x >> 32));
 #endif
+}
+
+[[nodiscard]] constexpr u8 byteswap(u8 x) noexcept { return x; }
+
+template <typename T>
+    requires((IsIntegral<T> || IsFloatingPoint<T>) &&
+             !IsSame<RemoveCv<T>, bool> &&
+             !IsSame<RemoveCv<T>, u8> &&
+             !IsSame<RemoveCv<T>, u16> &&
+             !IsSame<RemoveCv<T>, u32> &&
+             !IsSame<RemoveCv<T>, u64> &&
+             (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8))
+[[nodiscard]] constexpr RemoveCv<T> byteswap(T x) noexcept {
+    using CleanT = RemoveCv<T>;
+    if constexpr (sizeof(CleanT) == 1) {
+        return x;
+    } else if constexpr (sizeof(CleanT) == 2) {
+        const u16 u = __builtin_bit_cast(u16, x);
+        const u16 s = byteswap(u);
+        return __builtin_bit_cast(CleanT, s);
+    } else if constexpr (sizeof(CleanT) == 4) {
+        const u32 u = __builtin_bit_cast(u32, x);
+        const u32 s = byteswap(u);
+        return __builtin_bit_cast(CleanT, s);
+    } else {
+        const u64 u = __builtin_bit_cast(u64, x);
+        const u64 s = byteswap(u);
+        return __builtin_bit_cast(CleanT, s);
+    }
 }
 
 // ============================================================================
@@ -361,6 +394,90 @@ constexpr void write_be32(u8* p, u32 v) noexcept {
 constexpr void write_be64(u8* p, u64 v) noexcept {
     write_be32(p, as<u32>(v >> 32));
     write_be32(p + 4, as<u32>(v));
+}
+
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
+[[nodiscard]] constexpr RemoveCv<T> bit_shift(T x, i32 k) noexcept {
+    using CleanT = RemoveCv<T>;
+    constexpr i32 kBits = Limits<CleanT>::kBits;
+    if (k == 0) return x;
+    if (k > 0) {
+        if (k >= kBits) return as<CleanT>(0);
+        const u64 mask = low_bits_mask<u64>(as<u32>(kBits));
+        const u64 ux = as<u64>(x) & mask;
+        return as<CleanT>((ux << as<u32>(k)) & mask);
+    }
+    const u32 s = (k == Limits<i32>::kMin) ? as<u32>(kBits) : as<u32>(-k);
+    if constexpr (IsUnsigned<CleanT>) {
+        if (s >= as<u32>(kBits)) return as<CleanT>(0);
+        return as<CleanT>((as<u64>(x) & low_bits_mask<u64>(as<u32>(kBits))) >> s);
+    } else {
+        if (s >= as<u32>(kBits)) return (x < as<CleanT>(0)) ? as<CleanT>(-1) : as<CleanT>(0);
+        return as<CleanT>(x >> s);
+    }
+}
+
+[[nodiscard]] constexpr u64 gcd(u64 a, u64 b) noexcept {
+    if (a == 0ULL) return b;
+    if (b == 0ULL) return a;
+    const i32 sa = countr_zero(a);
+    const i32 sb = countr_zero(b);
+    const i32 shift = (sa < sb) ? sa : sb;
+    a >>= as<u32>(sa);
+    do {
+        b >>= as<u32>(countr_zero(b));
+        if (a > b) {
+            const u64 t = a;
+            a = b;
+            b = t;
+        }
+        b -= a;
+    } while (b != 0ULL);
+    return a << as<u32>(shift);
+}
+
+[[nodiscard]] constexpr Optional<u64> checked_lcm(u64 a, u64 b) noexcept {
+    if (a == 0ULL || b == 0ULL) return u64{0};
+    return checked_mul<u64>(a / gcd(a, b), b);
+}
+
+struct ExtGcd {
+    i64 g = 0;
+    i64 u = 0;
+    i64 v = 0;
+};
+
+[[nodiscard]] constexpr ExtGcd ext_gcd(i64 a, i64 b) noexcept {
+    if (a == 0 && b == 0) return {0, 0, 0};
+    if (a == Limits<i64>::kMin && b == 0) return {Limits<i64>::kMin, 1, 0};
+    i64 old_r = a;
+    i64 r = b;
+    i64 old_s = 1;
+    i64 s = 0;
+    i64 old_t = 0;
+    i64 t = 1;
+    while (r != 0) {
+        if (old_r == Limits<i64>::kMin && r == -1) {
+            old_r = -1;
+            old_s = s;
+            old_t = t;
+            break;
+        }
+        const i64 q = old_r / r;
+        const i64 next_r = as<i64>(as<u64>(old_r) - as<u64>(q) * as<u64>(r));
+        const i64 next_s = as<i64>(as<u64>(old_s) - as<u64>(q) * as<u64>(s));
+        const i64 next_t = as<i64>(as<u64>(old_t) - as<u64>(q) * as<u64>(t));
+        old_r = r; r = next_r;
+        old_s = s; s = next_s;
+        old_t = t; t = next_t;
+    }
+    if (old_r < 0 && old_r != Limits<i64>::kMin) {
+        old_r = -old_r;
+        old_s = as<i64>(0ULL - as<u64>(old_s));
+        old_t = as<i64>(0ULL - as<u64>(old_t));
+    }
+    return {old_r, old_s, old_t};
 }
 
 } // namespace keel

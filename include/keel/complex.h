@@ -202,10 +202,16 @@ template <typename T> [[nodiscard]] constexpr T norm(Complex<T> z) noexcept { re
 
 [[nodiscard]] c32 exp(c32 z) noexcept;
 [[nodiscard]] c64 exp(c64 z) noexcept;
+[[nodiscard]] c32 expm1(c32 z) noexcept;
+[[nodiscard]] c64 expm1(c64 z) noexcept;
 [[nodiscard]] c32 log(c32 z) noexcept;
 [[nodiscard]] c64 log(c64 z) noexcept;
+[[nodiscard]] c32 log2(c32 z) noexcept;
+[[nodiscard]] c64 log2(c64 z) noexcept;
 [[nodiscard]] c32 log10(c32 z) noexcept;
 [[nodiscard]] c64 log10(c64 z) noexcept;
+[[nodiscard]] c32 log1p(c32 z) noexcept;
+[[nodiscard]] c64 log1p(c64 z) noexcept;
 [[nodiscard]] c32 sqrt(c32 z) noexcept;
 [[nodiscard]] c64 sqrt(c64 z) noexcept;
 [[nodiscard]] c32 pow(c32 z, c32 w) noexcept;

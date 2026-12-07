@@ -11,14 +11,38 @@ template <typename T> Complex<T> complex_exp(Complex<T> z) noexcept {
     return {r * keel::cos(z.im), r * keel::sin(z.im)};
 }
 
+template <typename T> Complex<T> complex_expm1(Complex<T> z) noexcept {
+    if (z.im == T(0)) return {keel::expm1(z.re), z.im};
+    const T er = keel::exp(z.re);
+    if (!keel::is_finite(er) || !keel::is_finite(z.im)) {
+        return complex_exp(z) - T(1);
+    }
+    const T sh = keel::sin(T(0.5) * z.im);
+    return {keel::expm1(z.re) - T(2) * er * sh * sh, er * keel::sin(z.im)};
+}
+
 template <typename T> Complex<T> complex_log(Complex<T> z) noexcept {
     return {keel::log(keel::hypot(z.re, z.im)), keel::atan2(z.im, z.re)};
+}
+
+template <typename T> Complex<T> complex_log2(Complex<T> z) noexcept {
+    constexpr T kInvLn2 = T(1) / ln2<T>;
+    const Complex<T> w = complex_log(z);
+    return {w.re * kInvLn2, w.im * kInvLn2};
 }
 
 template <typename T> Complex<T> complex_log10(Complex<T> z) noexcept {
     constexpr T kInvLn10 = T(1) / ln10<T>;
     const Complex<T> w = complex_log(z);
     return {w.re * kInvLn10, w.im * kInvLn10};
+}
+
+template <typename T> Complex<T> complex_log1p(Complex<T> z) noexcept {
+    if (keel::abs(z.re) < T(0.5) && keel::abs(z.im) < T(0.5)) {
+        return {T(0.5) * keel::log1p(T(2) * z.re + (z.re * z.re + z.im * z.im)),
+                keel::atan2(z.im, T(1) + z.re)};
+    }
+    return complex_log(Complex<T>(T(1) + z.re, z.im));
 }
 
 template <typename T> Complex<T> complex_sqrt(Complex<T> z) noexcept {
@@ -180,10 +204,16 @@ c64 polar(f64 r, f64 theta) noexcept { return {r * keel::cos(theta), r * keel::s
 
 c32 exp(c32 z) noexcept { return complex_exp(z); }
 c64 exp(c64 z) noexcept { return complex_exp(z); }
+c32 expm1(c32 z) noexcept { return complex_expm1(z); }
+c64 expm1(c64 z) noexcept { return complex_expm1(z); }
 c32 log(c32 z) noexcept { return complex_log(z); }
 c64 log(c64 z) noexcept { return complex_log(z); }
+c32 log2(c32 z) noexcept { return complex_log2(z); }
+c64 log2(c64 z) noexcept { return complex_log2(z); }
 c32 log10(c32 z) noexcept { return complex_log10(z); }
 c64 log10(c64 z) noexcept { return complex_log10(z); }
+c32 log1p(c32 z) noexcept { return complex_log1p(z); }
+c64 log1p(c64 z) noexcept { return complex_log1p(z); }
 c32 sqrt(c32 z) noexcept { return complex_sqrt(z); }
 c64 sqrt(c64 z) noexcept { return complex_sqrt(z); }
 c32 pow(c32 z, c32 w) noexcept { return complex_pow(z, w); }
