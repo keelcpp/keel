@@ -1012,4 +1012,43 @@ template <typename T>
     return abs(a - b) <= eps;
 }
 
+template <typename DstInt, typename Float>
+    requires(IsIntegral<DstInt> && !IsSame<RemoveCv<DstInt>, bool> && IsFloatingPoint<Float>)
+[[nodiscard]] constexpr RemoveCv<DstInt> round_saturate(Float v) noexcept {
+    using CleanDst = RemoveCv<DstInt>;
+    if (is_nan(v)) return as<CleanDst>(0);
+    const f64 r = round(as<f64>(v));
+    if constexpr (IsUnsigned<CleanDst>) {
+        if (r <= 0.0) return as<CleanDst>(0);
+        if constexpr (sizeof(CleanDst) == 8) {
+            if (r >= 18446744073709551616.0) return Limits<CleanDst>::kMax;
+            return as<CleanDst>(r);
+        } else {
+            constexpr f64 hi = as<f64>(Limits<CleanDst>::kMax);
+            if (r >= hi) return Limits<CleanDst>::kMax;
+            return as<CleanDst>(r);
+        }
+    } else {
+        if constexpr (sizeof(CleanDst) == 8) {
+            if (r <= -9223372036854775808.0) return Limits<CleanDst>::kMin;
+            if (r >= 9223372036854775808.0) return Limits<CleanDst>::kMax;
+            return as<CleanDst>(r);
+        } else {
+            constexpr f64 lo = as<f64>(Limits<CleanDst>::kMin);
+            constexpr f64 hi = as<f64>(Limits<CleanDst>::kMax);
+            if (r <= lo) return Limits<CleanDst>::kMin;
+            if (r >= hi) return Limits<CleanDst>::kMax;
+            return as<CleanDst>(r);
+        }
+    }
+}
+
+[[nodiscard]] constexpr f64 index_0_to_1_f64(usize idx) noexcept {
+    const u64 u = as<u64>(idx);
+    if ((u >> 52) == 0ULL) {
+        return __builtin_bit_cast(f64, u | 0x4330000000000000ULL) - 4503599627370495.0;
+    }
+    return as<f64>(u) + 1.0;
+}
+
 } // namespace keel

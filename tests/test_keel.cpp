@@ -172,6 +172,24 @@ void test_core_and_bits() {
     TEST_CHECK(abs(expm1(c32(0.0f, 0.5f)) - (exp(c32(0.0f, 0.5f)) - c32(1.0f, 0.0f))) < 1e-6f);
     TEST_CHECK(abs(log1p(c32(1e-4f, 2e-4f)) - log(c32(1.0f, 0.0f) + c32(1e-4f, 2e-4f))) < 1e-6f);
     TEST_CHECK(abs(log2(c32(2.0f, 2.0f)) - log(c32(2.0f, 2.0f)) / ln2<f32>) < 1e-6f);
+
+    static_assert(round_saturate<i8>(kNaN) == i8{0});
+    static_assert(round_saturate<i8>(kInf) == Limits<i8>::kMax);
+    static_assert(round_saturate<i8>(-kInf) == Limits<i8>::kMin);
+    static_assert(round_saturate<u8>(-0.5) == u8{0});
+    static_assert(round_saturate<i8>(-0.5) == i8{-1});
+    static_assert(round_saturate<i8>(0.5) == i8{1});
+    static_assert(round_saturate<i32>(kInf) == Limits<i32>::kMax);
+    static_assert(round_saturate<u32>(-1.0f) == u32{0});
+    static_assert(round_saturate<i64>(9223372036854775808.0) == Limits<i64>::kMax);
+    static_assert(round_saturate<u64>(18446744073709551616.0) == Limits<u64>::kMax);
+    static_assert(index_0_to_1_f64(usize{0}) == 1.0);
+    static_assert(index_0_to_1_f64(usize{1}) == 2.0);
+    static_assert(index_0_to_1_f64(as<usize>((u64{1} << 52) - u64{1})) == 4503599627370496.0);
+    static_assert(index_0_to_1_f64(as<usize>(u64{1} << 52)) == 4503599627370497.0);
+    TEST_CHECK(round_saturate<i8>(kNaNF) == i8{0});
+    TEST_CHECK(round_saturate<u64>(1e30) == Limits<u64>::kMax);
+    TEST_CHECK(index_0_to_1_f64(as<usize>((u64{1} << 53) - u64{1})) == 9007199254740992.0);
     TEST_CHECK(bit_floor(u64{7}) == 4);
     TEST_CHECK(is_power_of_two(u64{64}));
     TEST_CHECK(!is_power_of_two(u64{0}));
