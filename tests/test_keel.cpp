@@ -200,6 +200,22 @@ void test_core_and_bits() {
     const u64 h2 = hash_bytes("hello", 5);
     const u64 h3 = hash_bytes("world", 5);
     TEST_CHECK(h1 == h2 && h1 != h3);
+
+    auto aEmpty = Array<f64>::uninit(0);
+    TEST_CHECK(aEmpty.empty());
+    auto aUninit = Array<f64>::uninit(8);
+    TEST_CHECK(aUninit.size() == 8 && aUninit.capacity() == 8);
+    for (usize i = 0; i < 8; ++i) aUninit[i] = as<f64>(i) * 1.5;
+    TEST_CHECK(aUninit[7] == 10.5);
+
+    Array<c64> cArr;
+    cArr.resize_uninit(4);
+    TEST_CHECK(cArr.size() == 4);
+    cArr[3] = c64(2.0, -3.0);
+    cArr.resize_uninit(6);
+    TEST_CHECK(cArr.size() == 6 && cArr[3] == c64(2.0, -3.0));
+    cArr.resize_uninit(2);
+    TEST_CHECK(cArr.size() == 2);
 }
 
 void test_arena_and_memory() {

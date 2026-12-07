@@ -51,6 +51,17 @@ public:
         return arr;
     }
 
+    [[nodiscard]] static Array uninit(usize count, Allocator* alloc = nullptr)
+        requires IsTriviallyCopyable<T>
+    {
+        Array arr(alloc);
+        if (count > 0u) {
+            arr.reserve(count);
+            arr.m_size = count;
+        }
+        return arr;
+    }
+
     [[nodiscard]] static Array from(ArrayRef<T> items, Allocator* alloc = nullptr) {
         return Array(items, alloc);
     }
@@ -195,6 +206,13 @@ public:
             }
             m_size = new_size;
         }
+    }
+
+    void resize_uninit(usize new_size) requires IsTriviallyCopyable<T> {
+        if (new_size > m_cap) {
+            ensure_capacity(new_size);
+        }
+        m_size = new_size;
     }
 
     void resize(usize new_size, const T& fill_value) {
