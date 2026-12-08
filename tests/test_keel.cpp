@@ -5204,6 +5204,44 @@ int main(int argc, char** argv) {
         TEST_CHECK(move_sink.size() == 1u && *move_sink[0] == 22);
     }
 
+    // Saturating scalar arithmetic (keel::sat_add/sub/mul/div_round/neg/abs)
+    {
+        static_assert(sat_add(as<i8>(120), as<i8>(20)) == Limits<i8>::kMax);
+        static_assert(sat_add(as<i8>(-120), as<i8>(-20)) == Limits<i8>::kMin);
+        static_assert(sat_sub(as<u8>(3), as<u8>(10)) == as<u8>(0));
+        static_assert(sat_mul(as<i32>(100000), as<i32>(100000)) == Limits<i32>::kMax);
+        static_assert(sat_div_round(as<i8>(3), as<i8>(2)) == as<i8>(2));
+        static_assert(sat_div_round(as<i8>(-3), as<i8>(2)) == as<i8>(-2));
+        static_assert(sat_neg(Limits<i8>::kMin) == Limits<i8>::kMax);
+        static_assert(sat_abs(Limits<i8>::kMin) == Limits<i8>::kMax);
+
+        TEST_CHECK(sat_add(Limits<i64>::kMax, i64{1}) == Limits<i64>::kMax);
+        TEST_CHECK(sat_add(Limits<i64>::kMin, i64{-1}) == Limits<i64>::kMin);
+        TEST_CHECK(sat_sub(Limits<i64>::kMin, i64{1}) == Limits<i64>::kMin);
+        TEST_CHECK(sat_sub(Limits<i64>::kMax, i64{-1}) == Limits<i64>::kMax);
+        // > 2^53 exact 64-bit multiply (no f64 precision loss)
+        TEST_CHECK(sat_mul(i64{1000000007LL}, i64{1000000009LL}) == i64{1000000016000000063LL});
+        TEST_CHECK(sat_mul(Limits<i64>::kMax, i64{2}) == Limits<i64>::kMax);
+        TEST_CHECK(sat_mul(Limits<i64>::kMax, i64{-2}) == Limits<i64>::kMin);
+        TEST_CHECK(sat_mul(Limits<i64>::kMin, i64{-1}) == Limits<i64>::kMax);
+        TEST_CHECK(sat_mul(Limits<u64>::kMax, u64{2}) == Limits<u64>::kMax);
+        TEST_CHECK(sat_mul(u64{1000000007ULL}, u64{1000000009ULL}) == u64{1000000016000000063ULL});
+
+        // Exact 64-bit rounding division + divide-by-zero + kMin / -1
+        TEST_CHECK(sat_div_round(i64{9007199254740995LL}, i64{2}) == i64{4503599627370498LL});
+        TEST_CHECK(sat_div_round(Limits<i64>::kMin, i64{-1}) == Limits<i64>::kMax);
+        TEST_CHECK(sat_div_round(i64{0}, i64{0}) == i64{0});
+        TEST_CHECK(sat_div_round(i64{5}, i64{0}) == Limits<i64>::kMax);
+        TEST_CHECK(sat_div_round(i64{-5}, i64{0}) == Limits<i64>::kMin);
+        TEST_CHECK(sat_div_round(u64{5}, u64{0}) == Limits<u64>::kMax);
+        TEST_CHECK(sat_div_round(u64{0}, u64{0}) == u64{0});
+
+        TEST_CHECK(sat_neg(u8{42}) == u8{0});
+        TEST_CHECK(sat_abs(Limits<i64>::kMin) == Limits<i64>::kMax);
+        TEST_CHECK(sat_abs(-2.5) == 2.5);
+        TEST_CHECK(sat_add(1.5f, 2.5f) == 4.0f);
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

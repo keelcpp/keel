@@ -1070,4 +1070,45 @@ template <typename DstInt, typename Float>
     return as<f64>(u) + 1.0;
 }
 
+// ============================================================================
+// 9. Saturating Scalar Arithmetic (floating-point passthroughs; integer
+//    saturating operations live in "keel/bits.h")
+// ============================================================================
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_add(T a, T b) noexcept {
+    return a + b;
+}
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_sub(T a, T b) noexcept {
+    return a - b;
+}
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_mul(T a, T b) noexcept {
+    return a * b;
+}
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_div_round(T a, T b) noexcept {
+    return a / b;
+}
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_neg(T a) noexcept {
+    return -a;
+}
+
+template <typename T>
+    requires IsFloatingPoint<T>
+[[nodiscard]] constexpr RemoveCv<T> sat_abs(T a) noexcept {
+    return abs(a);
+}
+
 } // namespace keel

@@ -363,6 +363,77 @@ template <typename T>
     }
 }
 
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
+[[nodiscard]] constexpr RemoveCv<T> sat_div_round(T a, T b) noexcept {
+    using CleanT = RemoveCv<T>;
+    if constexpr (IsUnsigned<CleanT>) {
+        if (b == as<CleanT>(0)) {
+            return (a == as<CleanT>(0)) ? as<CleanT>(0) : Limits<CleanT>::kMax;
+        }
+        const u64 ua = as<u64>(a);
+        const u64 ub = as<u64>(b);
+        u64 q = ua / ub;
+        const u64 rem = ua % ub;
+        if (rem >= ub - rem && q < Limits<u64>::kMax) {
+            ++q;
+        }
+        return (q > as<u64>(Limits<CleanT>::kMax)) ? Limits<CleanT>::kMax : as<CleanT>(q);
+    } else {
+        if (b == as<CleanT>(0)) {
+            return (a > as<CleanT>(0)) ? Limits<CleanT>::kMax
+                 : ((a < as<CleanT>(0)) ? Limits<CleanT>::kMin : as<CleanT>(0));
+        }
+        if (a == Limits<CleanT>::kMin && b == as<CleanT>(-1)) {
+            return Limits<CleanT>::kMax;
+        }
+        const bool neg = (a < as<CleanT>(0)) != (b < as<CleanT>(0));
+        const u64 mag_a = as<u64>(unsigned_abs(a));
+        const u64 mag_b = as<u64>(unsigned_abs(b));
+        u64 q = mag_a / mag_b;
+        const u64 rem = mag_a % mag_b;
+        if (rem >= mag_b - rem) {
+            ++q;
+        }
+        const u64 max_pos = as<u64>(Limits<CleanT>::kMax);
+        if (!neg) {
+            return (q >= max_pos) ? Limits<CleanT>::kMax : as<CleanT>(q);
+        }
+        const u64 max_neg = max_pos + 1ULL;
+        if (q >= max_neg) {
+            return Limits<CleanT>::kMin;
+        }
+        if constexpr (sizeof(CleanT) == 8u) {
+            return as<i64>(0ULL - q);
+        } else {
+            return as<CleanT>(-as<i64>(q));
+        }
+    }
+}
+
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
+[[nodiscard]] constexpr RemoveCv<T> sat_neg(T a) noexcept {
+    using CleanT = RemoveCv<T>;
+    if constexpr (IsUnsigned<CleanT>) {
+        return as<CleanT>(0);
+    } else {
+        return (a == Limits<CleanT>::kMin) ? Limits<CleanT>::kMax : as<CleanT>(-as<i64>(a));
+    }
+}
+
+template <typename T>
+    requires(IsIntegral<T> && !IsSame<RemoveCv<T>, bool>)
+[[nodiscard]] constexpr RemoveCv<T> sat_abs(T a) noexcept {
+    using CleanT = RemoveCv<T>;
+    if constexpr (IsUnsigned<CleanT>) {
+        return a;
+    } else {
+        return (a == Limits<CleanT>::kMin) ? Limits<CleanT>::kMax
+             : ((a < as<CleanT>(0)) ? as<CleanT>(-as<i64>(a)) : a);
+    }
+}
+
 template <typename To, typename From>
     requires(IsIntegral<To> && !IsSame<RemoveCv<To>, bool> && IsIntegral<From> && !IsSame<RemoveCv<From>, bool>)
 [[nodiscard]] constexpr RemoveCv<To> sat_cast(From x) noexcept {
