@@ -20,4 +20,5 @@
 #include "thread.cpp"
 #include "thread_pool.cpp"
 #include "sysinfo.cpp"
+#include "tensor_layout.cpp"
 #include "time.cpp"

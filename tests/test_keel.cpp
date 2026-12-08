@@ -5242,6 +5242,73 @@ int main(int argc, char** argv) {
         TEST_CHECK(sat_add(1.5f, 2.5f) == 4.0f);
     }
 
+    // POD byte-tensor layout primitives (keel::transpose_bytes_2d, permute_bytes_nd, flip_bytes_bno)
+    {
+        // 2-D transpose (3 x 4 -> 4 x 3, col-major u32)
+        u32 src2d[12];
+        u32 dst2d[12]{};
+        for (usize idx = 0u; idx < 12u; ++idx) {
+            src2d[idx] = as<u32>(idx + 1u);
+        }
+        transpose_bytes_2d(src2d, dst2d, 3u, 4u, sizeof(u32));
+        for (usize c = 0u; c < 4u; ++c) {
+            for (usize r = 0u; r < 3u; ++r) {
+                TEST_CHECK(dst2d[r * 4u + c] == src2d[c * 3u + r]);
+            }
+        }
+
+        // Generic odd-width transpose (elem_size = 3 bytes)
+        u8 src3b[6 * 3]{};
+        u8 dst3b[6 * 3]{};
+        for (usize idx = 0u; idx < 6u; ++idx) {
+            src3b[idx * 3u + 0u] = as<u8>(idx + 1u);
+            src3b[idx * 3u + 1u] = as<u8>(idx + 11u);
+            src3b[idx * 3u + 2u] = as<u8>(idx + 21u);
+        }
+        transpose_bytes_2d(src3b, dst3b, 2u, 3u, 3u);
+        for (usize c = 0u; c < 3u; ++c) {
+            for (usize r = 0u; r < 2u; ++r) {
+                const usize si = (c * 2u + r) * 3u;
+                const usize di = (r * 3u + c) * 3u;
+                TEST_CHECK(dst3b[di] == src3b[si] && dst3b[di + 1u] == src3b[si + 1u] && dst3b[di + 2u] == src3b[si + 2u]);
+            }
+        }
+
+        // 3-D permute ([2 x 3 x 4] with [2, 0, 1] -> [4 x 2 x 3])
+        u64 src3d[24];
+        u64 dst3d[24]{};
+        for (usize i = 0u; i < 24u; ++i) {
+            src3d[i] = as<u64>(i * 10u + 7u);
+        }
+        const usize dims3d[3] = {2u, 3u, 4u};
+        const usize perm3d[3] = {2u, 0u, 1u};
+        permute_bytes_nd(src3d, dst3d, ArrayRef<usize>(dims3d, 3u), ArrayRef<usize>(perm3d, 3u), sizeof(u64));
+        for (usize j = 0u; j < 3u; ++j) {
+            for (usize i = 0u; i < 2u; ++i) {
+                for (usize k = 0u; k < 4u; ++k) {
+                    const usize out_idx = (j * 2u + i) * 4u + k;
+                    const usize in_idx = (k * 3u + j) * 2u + i;
+                    TEST_CHECK(dst3d[out_idx] == src3d[in_idx]);
+                }
+            }
+        }
+
+        // BNO flip: (B=2, N=3, O=2)
+        u32 fsrc[12];
+        u32 fdst[12]{};
+        for (usize i = 0u; i < 12u; ++i) {
+            fsrc[i] = as<u32>(i + 100u);
+        }
+        flip_bytes_bno(fsrc, fdst, 2u, 3u, 2u, sizeof(u32));
+        for (usize o = 0u; o < 2u; ++o) {
+            for (usize n = 0u; n < 3u; ++n) {
+                for (usize b = 0u; b < 2u; ++b) {
+                    TEST_CHECK(fdst[(o * 3u + n) * 2u + b] == fsrc[(o * 3u + (2u - n)) * 2u + b]);
+                }
+            }
+        }
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

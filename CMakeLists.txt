@@ -34,6 +34,7 @@ else()
         src/thread.cpp
         src/thread_pool.cpp
         src/sysinfo.cpp
+        src/tensor_layout.cpp
         src/time.cpp
     )
 endif()

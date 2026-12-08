@@ -45,6 +45,7 @@
 #include "keel/string.h"
 #include "keel/sync.h"
 #include "keel/sysinfo.h"
+#include "keel/tensor_layout.h"
 #include "keel/thread.h"
 #include "keel/thread_pool.h"
 #include "keel/time.h"
