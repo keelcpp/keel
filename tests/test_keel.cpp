@@ -5331,6 +5331,246 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Calendar math, formatting, and parsing (keel/calendar.h)
+    {
+        static_assert(is_leap_year(2000));
+        static_assert(!is_leap_year(1900));
+        static_assert(is_leap_year(2024));
+        static_assert(!is_leap_year(2023));
+        static_assert(is_leap_year(0));
+        static_assert(is_leap_year(-400));
+        static_assert(!is_leap_year(-100));
+
+        static_assert(days_in_month(2024, 2) == 29);
+        static_assert(days_in_month(2023, 2) == 28);
+        static_assert(days_in_month(2023, 14) == 29); // Feb 2024
+        static_assert(days_in_month(2024, 0) == 31);  // Dec 2023
+
+        static_assert(days_from_civil(1970, 1, 1) == 0);
+        static_assert(days_from_civil(0, 1, 1) == -719528);
+        static_assert(days_from_civil(2024, 13, 1) == days_from_civil(2025, 1, 1));
+        static_assert(days_from_civil(2024, 0, 15) == days_from_civil(2023, 12, 15));
+        static_assert(day_of_week_sun0(0) == 4);        // 1970-01-01 Thursday
+        static_assert(day_of_week_sun0(-719528) == 6);  // 0000-01-01 Saturday
+        static_assert(day_of_year(2024, 1, 1) == 1);
+        static_assert(day_of_year(2024, 12, 31) == 366);
+        static_assert(day_of_year(2023, 12, 31) == 365);
+
+        i64 cy = 0;
+        i32 cm = 0;
+        i32 cd = 0;
+        civil_from_days(0, cy, cm, cd);
+        TEST_CHECK(cy == 1970 && cm == 1 && cd == 1);
+        civil_from_days(-719528, cy, cm, cd);
+        TEST_CHECK(cy == 0 && cm == 1 && cd == 1);
+        const i64 d2026 = days_from_civil(2026, 4, 15);
+        civil_from_days(d2026, cy, cm, cd);
+        TEST_CHECK(cy == 2026 && cm == 4 && cd == 15);
+        TEST_CHECK(day_of_week_sun0(days_from_civil(2026, 4, 12)) == 0);
+
+        // Week of year: US (Sunday start) and ISO (Monday start + 4-day rule)
+        TEST_CHECK(week_of_year(2024, 1, 1, 1, false) == 1);
+        TEST_CHECK(week_of_year(2024, 1, 7, 1, false) == 2);
+        TEST_CHECK(week_of_year(2023, 1, 1, 2, true) == 52);
+        TEST_CHECK(week_of_year(2024, 1, 1, 2, true) == 1);
+        TEST_CHECK(week_of_year(2021, 1, 1, 2, true) == 53);
+        TEST_CHECK(week_of_year(2026, 1, 1, 2, true) == 1);
+
+        // calendar_add_months with day clamping
+        calendar_add_months(2024, 1, 31, 1, cy, cm, cd);
+        TEST_CHECK(cy == 2024 && cm == 2 && cd == 29);
+        calendar_add_months(2023, 1, 31, 1, cy, cm, cd);
+        TEST_CHECK(cy == 2023 && cm == 2 && cd == 28);
+        calendar_add_months(2024, 3, 31, -1, cy, cm, cd);
+        TEST_CHECK(cy == 2024 && cm == 2 && cd == 29);
+        calendar_add_months(2024, 11, 15, 3, cy, cm, cd);
+        TEST_CHECK(cy == 2025 && cm == 2 && cd == 15);
+
+        // compose_serial_day / decompose_serial_day
+        TEST_CHECK(compose_serial_day(0.0, 1.0, 1.0) == 1.0);
+        TEST_CHECK(compose_serial_day(1970.0, 1.0, 1.0) == kSerialDayUnixEpoch);
+        TEST_CHECK(is_nan(compose_serial_day(kNaN, 1.0, 1.0)));
+
+        const f64 ser = compose_serial_day(2026.0, 7.0, 19.0, 14.0, 35.0, 12.25);
+        const CivilDateTime dec = decompose_serial_day(ser);
+        TEST_CHECK(!dec.is_nat);
+        TEST_CHECK(dec.year == 2026 && dec.month == 7 && dec.day == 19);
+        TEST_CHECK(dec.hour == 14 && dec.minute == 35 && approx_eq(dec.second, 12.25, 1e-9));
+        TEST_CHECK(decompose_serial_day(kNaN).is_nat);
+        TEST_CHECK(decompose_serial_day(kInf).is_nat);
+
+        // Lookup tables
+        TEST_CHECK(month_name_short(1) == "Jan" && month_name_short(12) == "Dec");
+        TEST_CHECK(month_name_short(0).empty() && month_name_short(13).empty());
+        TEST_CHECK(month_name_long(2) == "February");
+        TEST_CHECK(weekday_name_short(0) == "Sun" && weekday_name_long(4) == "Thursday");
+        TEST_CHECK(weekday_name_short(7).empty());
+        TEST_CHECK(legacy_dateform_pattern(29) == "yyyy-mm-dd");
+        TEST_CHECK(legacy_dateform_pattern(31) == "yyyy-mm-dd HH:MM:SS");
+        TEST_CHECK(legacy_dateform_pattern(32).empty());
+
+        // format_legacy_datestr
+        const CivilDateTime sample_dt{2026, 4, 15, 15, 7, 9.0, false};
+        const CivilDateTime date_only{2026, 4, 15, 0, 0, 0.0, false};
+        TEST_CHECK(format_legacy_datestr(date_only, "") == "15-Apr-2026");
+        TEST_CHECK(format_legacy_datestr(sample_dt, "") == "15-Apr-2026 15:07:09");
+        TEST_CHECK(format_legacy_datestr(sample_dt, "yyyy/mm/dd dddd mmmm QQ") == "2026/04/15 Wednesday April Q2");
+        TEST_CHECK(format_legacy_datestr(sample_dt, "HH:MM:SS PM") == " 3:07:09 PM");
+        TEST_CHECK(format_legacy_datestr(CivilDateTime{2026, 4, 15, 0, 5, 0.0, false}, "HH:MM AM") == "12:05 AM");
+        TEST_CHECK(format_legacy_datestr(CivilDateTime{0, 1, 1, 0, 0, 0.0, true}, "") == "NaT");
+
+        // format_iso_datetime
+        const CivilDateTime iso_dt{2026, 7, 4, 9, 5, 12.345, false};
+        TEST_CHECK(format_iso_datetime(date_only, "") == "15-Apr-2026");
+        TEST_CHECK(format_iso_datetime(iso_dt, "") == "04-Jul-2026 09:05:12");
+        TEST_CHECK(format_iso_datetime(iso_dt, "uuuu-MM-dd") == "2026-07-04");
+        TEST_CHECK(format_iso_datetime(iso_dt, "yyyy-MM-dd HH:mm:ss") == "2026-07-04 09:05:12");
+        TEST_CHECK(format_iso_datetime(iso_dt, "uu-QQQ-MMMM-dd HH:mm:ss.SSS") == "26-Q3-July-04 09:05:12.345");
+        TEST_CHECK(format_iso_datetime(CivilDateTime{0, 1, 1, 0, 0, 0.0, true}, "") == "NaT");
+
+        // parse_date_string
+        const auto p1 = parse_date_string("2026-04-15 15:07:09");
+        TEST_CHECK(p1.has_value() && p1->year == 2026 && p1->month == 4 && p1->day == 15 &&
+                   p1->hour == 15 && p1->minute == 7 && approx_eq(p1->second, 9.0, 1e-12));
+        const auto p2 = parse_date_string("2026-04-15T08:30:12.125");
+        TEST_CHECK(p2.has_value() && p2->hour == 8 && p2->minute == 30 && approx_eq(p2->second, 12.125, 1e-12));
+        const auto p3 = parse_date_string("15-February-2026");
+        TEST_CHECK(p3.has_value() && p3->year == 2026 && p3->month == 2 && p3->day == 15);
+        const auto p4 = parse_date_string("04/15/2026");
+        TEST_CHECK(p4.has_value() && p4->year == 2026 && p4->month == 4 && p4->day == 15);
+        const auto p5 = parse_date_string("95-03-08", "yy-mm-dd", 1900);
+        TEST_CHECK(p5.has_value() && p5->year == 1995 && p5->month == 3 && p5->day == 8);
+        TEST_CHECK(!parse_date_string("not-a-date").has_value());
+        TEST_CHECK(!parse_date_string("2026-04-15", "dd/mm/yyyy").has_value());
+    }
+
+    // CachingAllocator & QuotaAllocator (keel/allocators.h)
+    {
+        CachingAllocator ca(default_allocator(), 1024u, 4096u);
+        Allocator* cap = ca.allocator();
+
+        // Small alloc bypasses pool
+        void* s1 = cap->try_alloc_bytes(128u, kDefaultAlign);
+        TEST_CHECK(s1 != nullptr);
+        cap->free_bytes(s1, 128u, kDefaultAlign);
+        TEST_CHECK(ca.cached_bytes() == 0u);
+
+        // Large alloc gets cached on free and reused on next identical alloc
+        void* b1 = cap->try_alloc_bytes(2048u, 16u);
+        TEST_CHECK(b1 != nullptr);
+        cap->free_bytes(b1, 2048u, 16u);
+        TEST_CHECK(ca.cached_bytes() == 2048u);
+        void* b2 = cap->try_alloc_bytes(2048u, 16u);
+        TEST_CHECK(b2 == b1);
+        TEST_CHECK(ca.cached_bytes() == 0u);
+
+        // Excess beyond max_cached (4096) is freed directly upstream
+        void* b3 = cap->try_alloc_bytes(2048u, 16u);
+        void* b4 = cap->try_alloc_bytes(2048u, 16u);
+        TEST_CHECK(b3 != nullptr && b4 != nullptr);
+        cap->free_bytes(b2, 2048u, 16u);
+        cap->free_bytes(b3, 2048u, 16u);
+        TEST_CHECK(ca.cached_bytes() == 4096u);
+        cap->free_bytes(b4, 2048u, 16u);
+        TEST_CHECK(ca.cached_bytes() == 4096u);
+
+        ca.release_cached();
+        TEST_CHECK(ca.cached_bytes() == 0u);
+
+        // default_caching_allocator()
+        Allocator* dca = default_caching_allocator();
+        TEST_CHECK(dca != nullptr);
+        void* dp = dca->try_alloc_bytes(4096u, 32u);
+        TEST_CHECK(dp != nullptr);
+        dca->free_bytes(dp, 4096u, 32u);
+
+        // QuotaAllocator: hard limit + realloc + outliving owner
+        QuotaAllocator* qa = QuotaAllocator::create(default_allocator());
+        TEST_CHECK(qa != nullptr);
+        qa->set_max_bytes(1024u);
+        TEST_CHECK(qa->max_bytes() == 1024u);
+        Allocator* qap = qa->allocator();
+
+        void* q1 = qap->try_alloc_bytes(600u, 8u);
+        TEST_CHECK(q1 != nullptr && qa->used_bytes() == 600u);
+        TEST_CHECK(qap->try_alloc_bytes(500u, 8u) == nullptr);
+        TEST_CHECK(qa->used_bytes() == 600u);
+
+        void* q2 = qap->try_realloc_bytes(q1, 600u, 900u, 8u);
+        TEST_CHECK(q2 != nullptr && qa->used_bytes() == 900u);
+        TEST_CHECK(qap->try_realloc_bytes(q2, 900u, 1200u, 8u) == nullptr);
+        TEST_CHECK(qa->used_bytes() == 900u);
+        void* q3 = qap->try_realloc_bytes(q2, 900u, 400u, 8u);
+        TEST_CHECK(q3 != nullptr && qa->used_bytes() == 400u);
+
+        // Owner releases while q3 is still live; qa remains alive until q3 is freed
+        qa->release_owner();
+        TEST_CHECK(qa->active_refs() == 1u);
+        qap->free_bytes(q3, 400u, 8u);
+    }
+
+    // fs_weakly_canonical & fs_is_strict_subpath (keel/fs.h)
+    {
+        auto tmp_res = fs_create_temp_dir("keel_subpath_");
+        TEST_CHECK(tmp_res.is_ok());
+        if (tmp_res.is_ok()) {
+            const String& root = tmp_res.value();
+            const String sub = path_join(root.as_ref(), "sub_a");
+            TEST_CHECK(fs_create_dir(sub.as_ref()).is_ok());
+
+            const String non_exist_raw = path_join(sub.as_ref(), "x/../y/z.txt");
+            auto wc_res = fs_weakly_canonical(non_exist_raw.as_ref());
+            TEST_CHECK(wc_res.is_ok());
+            const String expected_sub = path_join(sub.as_ref(), "y/z.txt");
+            auto wc_sub_res = fs_weakly_canonical(expected_sub.as_ref());
+            TEST_CHECK(wc_sub_res.is_ok() && wc_res.value() == wc_sub_res.value());
+
+            TEST_CHECK(fs_weakly_canonical("").is_err());
+
+            TEST_CHECK(fs_is_strict_subpath(root.as_ref(), sub.as_ref()));
+            TEST_CHECK(fs_is_strict_subpath(root.as_ref(), non_exist_raw.as_ref()));
+            TEST_CHECK(!fs_is_strict_subpath(root.as_ref(), root.as_ref()));
+            TEST_CHECK(!fs_is_strict_subpath(sub.as_ref(), root.as_ref()));
+
+            // Sibling prefix trap: "<root>/sub_a" vs "<root>/sub_ab"
+            const String sibling = path_join(root.as_ref(), "sub_ab");
+            TEST_CHECK(!fs_is_strict_subpath(sub.as_ref(), sibling.as_ref()));
+
+            (void)fs_remove_all(root.as_ref());
+        }
+    }
+
+    // rat_approx, rat_cf_string, rats_format_value (keel/math.h)
+    {
+        const RatApprox r_half = rat_approx(0.5);
+        TEST_CHECK(r_half.num == 1 && r_half.den == 2 && r_half.count == 2);
+        TEST_CHECK(rat_cf_string(r_half) == "1 + 1/(-2)");
+
+        const RatApprox r_int = rat_approx(3.0);
+        TEST_CHECK(r_int.num == 3 && r_int.den == 1 && r_int.count == 1);
+        TEST_CHECK(rat_cf_string(r_int) == "3");
+
+        const RatApprox r_zero = rat_approx(0.0);
+        TEST_CHECK(r_zero.num == 0 && r_zero.den == 1);
+        TEST_CHECK(rat_cf_string(r_zero) == "0");
+
+        const RatApprox r_neg = rat_approx(-0.25);
+        TEST_CHECK(r_neg.num == -1 && r_neg.den == 4);
+
+        const RatApprox r_pi = rat_approx(kPi);
+        TEST_CHECK(r_pi.num == 355 && r_pi.den == 113);
+
+        const RatApprox r_nan = rat_approx(kNaN);
+        TEST_CHECK(r_nan.num == 0 && r_nan.den == 0 && r_nan.count == 0);
+
+        TEST_CHECK(rats_format_value(0.5) == "      1/2     ");
+        TEST_CHECK(rats_format_value(0.5).size() == 14u);
+        TEST_CHECK(rats_format_value(3.0) == "             3");
+        TEST_CHECK(rats_format_value(kNaN) == "           NaN");
+        TEST_CHECK(rats_format_value(kInf) == "           Inf");
+        TEST_CHECK(rats_format_value(-kInf) == "          -Inf");
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "keel/core.h"
+#include "keel/memory.h"
+#include "keel/static_array.h"
+#include "keel/string.h"
 
 namespace keel {
 
@@ -1110,5 +1113,20 @@ template <typename T>
 [[nodiscard]] constexpr RemoveCv<T> sat_abs(T a) noexcept {
     return abs(a);
 }
+
+// ============================================================================
+// 10. Regularized Continued-Fraction Rational Approximation
+// ============================================================================
+
+struct RatApprox {
+    i64 num = 0;
+    i64 den = 0;
+    StaticArray<i64, 64> coeffs{};
+    i32 count = 0;
+};
+
+[[nodiscard]] RatApprox rat_approx(f64 x, f64 tol = -1.0) noexcept;
+[[nodiscard]] String rat_cf_string(const RatApprox& r, Allocator* alloc = default_allocator());
+[[nodiscard]] String rats_format_value(f64 x, i32 field_len = 13, Allocator* alloc = default_allocator());
 
 } // namespace keel

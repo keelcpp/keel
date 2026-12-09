@@ -15,6 +15,7 @@ else()
     set(KEEL_SOURCES
         src/core.cpp
         src/atomic.cpp
+        src/calendar.cpp
         src/math.cpp
         src/complex.cpp
         src/memory.cpp

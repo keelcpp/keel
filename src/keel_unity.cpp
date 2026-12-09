@@ -1,6 +1,7 @@
 // Single-file unity translation unit for keel (`KEEL_UNITY_BUILD=ON` or direct embedding).
 #include "core.cpp"
 #include "atomic.cpp"
+#include "calendar.cpp"
 #include "math.cpp"
 #include "complex.cpp"
 #include "memory.cpp"

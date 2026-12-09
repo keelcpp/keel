@@ -1176,6 +1176,63 @@ Result<String> fs_realpath(StringRef path, Allocator* alloc) {
 #endif
 }
 
+Result<String> fs_weakly_canonical(StringRef raw_path, Allocator* alloc) {
+    if (raw_path.empty()) return Error{ErrorCode::InvalidArgument, 0};
+    Allocator* eff_alloc = alloc ? alloc : default_allocator();
+    ArenaTemp scratch = get_scratch(eff_alloc);
+    KEEL_TRY_ASSIGN(String cur, fs_absolute(raw_path, scratch.allocator()));
+    if (fs_exists(cur.as_ref())) {
+        auto rp = fs_realpath(cur.as_ref(), scratch.allocator());
+        if (rp.is_ok()) {
+            return path_normalize(rp.value().as_ref(), eff_alloc);
+        }
+        return path_normalize(cur.as_ref(), eff_alloc);
+    }
+
+    SmallArray<String, 8> tails(scratch.allocator());
+    while (!cur.empty() && !fs_exists(cur.as_ref())) {
+        const StringRef base = path_basename(cur.as_ref());
+        const StringRef dir = path_dirname(cur.as_ref());
+        if (dir == cur.as_ref() || base.empty()) break;
+        tails.push_back(String::from(base, scratch.allocator()));
+        cur = String::from(dir, scratch.allocator());
+    }
+    if (fs_exists(cur.as_ref())) {
+        auto rp = fs_realpath(cur.as_ref(), scratch.allocator());
+        if (rp.is_ok()) {
+            cur = keel::move(rp.value());
+        }
+    }
+    for (usize i = tails.size(); i > 0u; --i) {
+        path_append(cur, tails[i - 1u].as_ref());
+    }
+    return path_normalize(cur.as_ref(), eff_alloc);
+}
+
+bool fs_is_strict_subpath(StringRef parent_dir, StringRef candidate_path) {
+    ArenaTemp scratch = get_scratch();
+    auto p_res = fs_weakly_canonical(parent_dir, scratch.allocator());
+    auto c_res = fs_weakly_canonical(candidate_path, scratch.allocator());
+    if (p_res.is_err() || c_res.is_err()) return false;
+    const StringRef p_ref = p_res.value().as_ref();
+    const StringRef c_ref = c_res.value().as_ref();
+    if (p_ref.empty() || c_ref.empty()) return false;
+#if defined(_WIN32)
+    if (p_ref.equals_ignore_ascii_case(c_ref)) return false;
+    if (p_ref.back() == '/') {
+        return c_ref.size() > p_ref.size() && c_ref.starts_with_ignore_ascii_case(p_ref);
+    }
+    return c_ref.size() > p_ref.size() + 1u && c_ref.starts_with_ignore_ascii_case(p_ref) &&
+           c_ref[p_ref.size()] == '/';
+#else
+    if (p_ref == c_ref) return false;
+    if (p_ref.back() == '/') {
+        return c_ref.size() > p_ref.size() && c_ref.starts_with(p_ref);
+    }
+    return c_ref.size() > p_ref.size() + 1u && c_ref.starts_with(p_ref) && c_ref[p_ref.size()] == '/';
+#endif
+}
+
 Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback) {
     if (dir_path.empty() || !callback) return Error{ErrorCode::InvalidArgument, 0};
 

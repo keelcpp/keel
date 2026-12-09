@@ -240,6 +240,8 @@ struct DiskSpace {
 [[nodiscard]] Result<String> fs_exe_dir(Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_absolute(StringRef path, Allocator* alloc = nullptr);
 [[nodiscard]] Result<String> fs_realpath(StringRef path, Allocator* alloc = nullptr);
+[[nodiscard]] Result<String> fs_weakly_canonical(StringRef raw_path, Allocator* alloc = default_allocator());
+[[nodiscard]] bool fs_is_strict_subpath(StringRef parent_dir, StringRef candidate_path);
 
 // Iterates immediate entries in `dir_path` (excluding `.` and `..`). Return false from `callback` to stop early.
 [[nodiscard]] Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);

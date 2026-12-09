@@ -1,4 +1,5 @@
 #include "keel/memory.h"
+#include "keel/allocators.h"
 #include "keel/arena.h"
 #include "keel/bits.h"
 #include "keel/io.h"
@@ -204,6 +205,23 @@ Allocator* default_allocator() noexcept { return g_default_allocator.load_acquir
 
 void set_default_allocator(Allocator* alloc) noexcept {
     g_default_allocator.store_release(alloc ? alloc : &g_system_allocator);
+}
+
+Allocator* default_caching_allocator() noexcept {
+    static CachingAllocator s_instance(default_allocator());
+    return s_instance.allocator();
+}
+
+QuotaAllocator* QuotaAllocator::create(Allocator* upstream) {
+    Allocator* host = default_allocator();
+    void* mem = host->alloc_bytes(sizeof(QuotaAllocator), alignof(QuotaAllocator));
+    return ::new (mem) QuotaAllocator(upstream ? upstream : default_caching_allocator());
+}
+
+void QuotaAllocator::destroySelf() noexcept {
+    Allocator* host = default_allocator();
+    this->~QuotaAllocator();
+    host->free_bytes(this, sizeof(QuotaAllocator), alignof(QuotaAllocator));
 }
 
 // ============================================================================

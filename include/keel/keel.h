@@ -1,10 +1,12 @@
 #pragma once
 
 #include "keel/algo.h"
+#include "keel/allocators.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/atomic.h"
 #include "keel/bits.h"
+#include "keel/calendar.h"
 #include "keel/complex.h"
 #include "keel/core.h"
 #include "keel/dynlib.h"
