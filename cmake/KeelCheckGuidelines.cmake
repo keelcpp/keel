@@ -605,11 +605,26 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
             endif()
 
             if(_LINE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
-                string(REGEX MATCH "${FORBIDDEN_C_STDLIB_CALL_REGEX}" _MCSTD "${_LINE}")
-                string(STRIP "${_MCSTD}" _MCSTD)
-                list(APPEND _FILE_VIOLS
-                    "${REL_FILE}:${_LNO}: forbidden raw C stdlib call '${_MCSTD}'. Use keel::* equivalents (keel::Allocator, keel::mem_copy/mem_set, keel::print/format, KEEL_ASSERT; annotate OS C-ABI lines with '// keel-lint: ignore')."
-                )
+                set(_CCALL_LINE "${_LINE}")
+                # Allow C++ declarations/definitions whose name matches a C stdlib symbol
+                # (e.g. `Value strcmp(...)`, `inline Value strncmp(...)`, `void fprintf(...)`),
+                # while still rejecting control-flow keyword invocations (`return strcmp(...)`).
+                if(NOT _CCALL_LINE MATCHES "(^|[ \t;])(return|else|co_return|co_yield|throw|delete)[ \t]+(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\(")
+                    string(REGEX REPLACE "\\[\\[[^]]*\\]\\]" " " _CCALL_LINE "${_CCALL_LINE}")
+                    string(REGEX REPLACE
+                        "(^|[ \t;])([A-Za-z_][A-Za-z0-9_:<>]*[ \t*&]+)+(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
+                        "\\1decl_\\3("
+                        _CCALL_LINE
+                        "${_CCALL_LINE}"
+                    )
+                endif()
+                if(_CCALL_LINE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
+                    string(REGEX MATCH "${FORBIDDEN_C_STDLIB_CALL_REGEX}" _MCSTD "${_CCALL_LINE}")
+                    string(STRIP "${_MCSTD}" _MCSTD)
+                    list(APPEND _FILE_VIOLS
+                        "${REL_FILE}:${_LNO}: forbidden raw C stdlib call '${_MCSTD}'. Use keel::* equivalents (keel::Allocator, keel::mem_copy/mem_set, keel::print/format, KEEL_ASSERT; annotate OS C-ABI lines with '// keel-lint: ignore')."
+                    )
+                endif()
             endif()
         endif()
 
@@ -783,9 +798,14 @@ foreach(FILE_PATH IN LISTS KG_FILES)
             set(ACTIVE_STD_REGEX "${FORBIDDEN_STD_REGEX_CPP}")
         endif()
         if(CLEAN_CODE MATCHES "${ACTIVE_STD_REGEX}"
-            OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}"
-            OR CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
+            OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
+        elseif(CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
+            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+            if(FILE_VIOLS)
+                list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
+                continue()
+            endif()
         endif()
     endif()
 
