@@ -5307,6 +5307,28 @@ int main(int argc, char** argv) {
                 }
             }
         }
+
+        // BNO concat: (B=2, N_dst=5, O=2) from slices N_src=2 at offset 1 and N_src=1 at offset 4
+        u32 csrc_a[8];
+        u32 csrc_b[4];
+        u32 cdst[20]{};
+        for (usize i = 0u; i < 8u; ++i) {
+            csrc_a[i] = as<u32>(i + 1u);
+        }
+        for (usize i = 0u; i < 4u; ++i) {
+            csrc_b[i] = as<u32>(i + 50u);
+        }
+        concat_bytes_bno(csrc_a, cdst, 2u, 2u, 5u, 2u, 1u, sizeof(u32));
+        concat_bytes_bno(csrc_b, cdst, 2u, 1u, 5u, 2u, 4u, sizeof(u32));
+        for (usize o = 0u; o < 2u; ++o) {
+            for (usize b = 0u; b < 2u; ++b) {
+                TEST_CHECK(cdst[(o * 5u + 0u) * 2u + b] == 0u);
+                TEST_CHECK(cdst[(o * 5u + 1u) * 2u + b] == csrc_a[(o * 2u + 0u) * 2u + b]);
+                TEST_CHECK(cdst[(o * 5u + 2u) * 2u + b] == csrc_a[(o * 2u + 1u) * 2u + b]);
+                TEST_CHECK(cdst[(o * 5u + 3u) * 2u + b] == 0u);
+                TEST_CHECK(cdst[(o * 5u + 4u) * 2u + b] == csrc_b[(o * 1u + 0u) * 2u + b]);
+            }
+        }
     }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);

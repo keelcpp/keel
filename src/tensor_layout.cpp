@@ -471,4 +471,58 @@ void flip_bytes_bno(
     }
 }
 
+void concat_bytes_bno(
+    const void* src,
+    void* dst,
+    usize B,
+    usize N_src,
+    usize N_dst,
+    usize O,
+    usize dst_offset,
+    usize elem_size
+) noexcept {
+    if (src == nullptr || dst == nullptr || elem_size == 0u ||
+        B == 0u || N_src == 0u || N_dst == 0u || O == 0u) {
+        return;
+    }
+    if (dst_offset > N_dst || N_src > N_dst - dst_offset) {
+        return;
+    }
+
+    const usize block_bytes = N_src * B * elem_size;
+    if (O == 1u) {
+        const auto* s = static_cast<const u8*>(src);
+        auto* d = static_cast<u8*>(dst) + dst_offset * B * elem_size;
+        keel::mem_copy(d, s, block_bytes);
+        return;
+    }
+
+    const auto* s = static_cast<const u8*>(src);
+    auto* d = static_cast<u8*>(dst);
+    const usize src_outer_bytes = block_bytes;
+    const usize dst_outer_bytes = N_dst * B * elem_size;
+    const usize dst_off_bytes = dst_offset * B * elem_size;
+    const usize total_bytes = O * block_bytes;
+
+    if (total_bytes >= kLayoutParallelBytes && O >= 2u) {
+        keel::parallel_for(O, 1u,
+            [=](usize o0, usize o1) noexcept {
+                for (usize o = o0; o < o1; ++o) {
+                    keel::mem_copy(
+                        d + o * dst_outer_bytes + dst_off_bytes,
+                        s + o * src_outer_bytes,
+                        block_bytes);
+                }
+            },
+            kLayoutMaxWorkers);
+    } else {
+        for (usize o = 0u; o < O; ++o) {
+            keel::mem_copy(
+                d + o * dst_outer_bytes + dst_off_bytes,
+                s + o * src_outer_bytes,
+                block_bytes);
+        }
+    }
+}
+
 } // namespace keel

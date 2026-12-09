@@ -35,4 +35,17 @@ void flip_bytes_bno(
     usize elem_size
 ) noexcept;
 
+/// Copy a `B x N_src x O` contiguous POD byte tensor into a slice of a `B x N_dst x O`
+/// contiguous destination tensor along the middle axis at `dst_offset`.
+void concat_bytes_bno(
+    const void* src,
+    void* dst,
+    usize B,
+    usize N_src,
+    usize N_dst,
+    usize O,
+    usize dst_offset,
+    usize elem_size
+) noexcept;
+
 } // namespace keel
