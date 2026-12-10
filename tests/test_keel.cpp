@@ -5571,6 +5571,31 @@ int main(int argc, char** argv) {
         TEST_CHECK(rats_format_value(-kInf) == "          -Inf");
     }
 
+    // RoundTieMode, nthroot_odd_checked, complex branch-cut helpers
+    {
+        TEST_CHECK(round_tie(2.5, RoundTieMode::FromZero) == 3.0);
+        TEST_CHECK(round_tie(2.5, RoundTieMode::Even) == 2.0);
+        TEST_CHECK(round_tie(3.5, RoundTieMode::Even) == 4.0);
+        TEST_CHECK(round_tie(-2.5, RoundTieMode::ToZero) == -2.0);
+        TEST_CHECK(round_tie(-2.5, RoundTieMode::PlusInf) == -2.0);
+        TEST_CHECK(round_tie(2.5, RoundTieMode::MinusInf) == 2.0);
+        TEST_CHECK(round_digits_tie(1234.5, 2, true, RoundTieMode::Even) == 1200.0);
+        TEST_CHECK(round_digits_tie(1.25, 1, false, RoundTieMode::Even) == 1.2);
+
+        f64 nr = 0.0;
+        TEST_CHECK(nthroot_odd_checked(-8.0, 3.0, nr) && approx_eq(nr, -2.0, 1e-12));
+        TEST_CHECK(!nthroot_odd_checked(-8.0, 2.0, nr));
+
+        const c64 s_neg = sqrt_real_to_complex(-4.0);
+        TEST_CHECK(approx_eq(s_neg.re, 0.0, 1e-12) && approx_eq(s_neg.im, 2.0, 1e-12));
+        const c64 l_neg = log_real_to_complex(-1.0);
+        TEST_CHECK(approx_eq(l_neg.re, 0.0, 1e-12) && approx_eq(l_neg.im, kPi, 1e-12));
+        const c64 sp_z = sinpi(c64(0.5, 0.0));
+        TEST_CHECK(approx_eq(sp_z.re, 1.0, 1e-12) && approx_eq(sp_z.im, 0.0, 1e-12));
+        const c64 at_z = atan_branch(c64(0.0, 2.0));
+        TEST_CHECK(approx_eq(at_z.re, -kHalfPi, 1e-12) && approx_eq(at_z.im, keel::atanh(0.5), 1e-12));
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

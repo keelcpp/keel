@@ -1129,4 +1129,81 @@ struct RatApprox {
 [[nodiscard]] String rat_cf_string(const RatApprox& r, Allocator* alloc = default_allocator());
 [[nodiscard]] String rats_format_value(f64 x, i32 field_len = 13, Allocator* alloc = default_allocator());
 
+// ============================================================================
+// 11. Tie-Breaking Rounding & Odd Real N-th Root
+// ============================================================================
+
+enum class RoundTieMode : u8 {
+    FromZero = 0,
+    Even = 1,
+    ToZero = 2,
+    PlusInf = 3,
+    MinusInf = 4,
+};
+
+[[nodiscard]] inline f64 round_tie(f64 v, RoundTieMode mode) noexcept {
+    if (!is_finite(v) || v == 0.0 || abs(v) >= 4503599627370496.0) return v;
+    if (mode == RoundTieMode::FromZero) return round(v);
+
+    const f64 t = trunc(v);
+    const f64 af = abs(v - t);
+    if (af > 0.5) return t + copysign(1.0, v);
+    if (af < 0.5) return t;
+
+    switch (mode) {
+    case RoundTieMode::FromZero:
+        return t + copysign(1.0, v);
+    case RoundTieMode::ToZero:
+        return t;
+    case RoundTieMode::PlusInf:
+        return (v > 0.0) ? (t + 1.0) : (t == 0.0 ? 0.0 : t);
+    case RoundTieMode::MinusInf:
+        return (v < 0.0) ? (t - 1.0) : (t == 0.0 ? 0.0 : t);
+    case RoundTieMode::Even: {
+        const f64 ae = fmod(abs(t), 2.0);
+        if (ae == 0.0) return (t == 0.0) ? 0.0 : t;
+        return t + copysign(1.0, v);
+    }
+    }
+    return round(v);
+}
+
+[[nodiscard]] inline f32 round_tie(f32 v, RoundTieMode mode) noexcept {
+    return as<f32>(round_tie(as<f64>(v), mode));
+}
+
+[[nodiscard]] inline f64 round_digits_tie(f64 v, i32 n, bool significant, RoundTieMode mode) noexcept {
+    if (!is_finite(v)) return v;
+    if (v == 0.0) return significant ? 0.0 : v;
+    const i32 digits = significant ? (n - as<i32>(floor(log10(abs(v)))) - 1) : n;
+    if (digits == 0) return round_tie(v, mode);
+    if (digits > 0) {
+        const f64 f = pow(10.0, as<f64>(digits));
+        return round_tie(v * f, mode) / f;
+    }
+    const f64 f = pow(10.0, as<f64>(-digits));
+    return round_tie(v / f, mode) * f;
+}
+
+[[nodiscard]] inline f32 round_digits_tie(f32 v, i32 n, bool significant, RoundTieMode mode) noexcept {
+    return as<f32>(round_digits_tie(as<f64>(v), n, significant, mode));
+}
+
+[[nodiscard]] inline bool nthroot_odd_checked(f64 x, f64 n, f64& out) noexcept {
+    if (x < 0.0) {
+        if (!is_finite(n) || n == 0.0 || floor(n) != n || fmod(abs(n), 2.0) == 0.0) {
+            out = kNaN;
+            return false;
+        }
+        out = -pow(-x, 1.0 / n);
+        return true;
+    }
+    if (n == 0.0) {
+        out = kNaN;
+        return true;
+    }
+    out = pow(x, 1.0 / n);
+    return true;
+}
+
 } // namespace keel

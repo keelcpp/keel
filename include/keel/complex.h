@@ -249,6 +249,40 @@ template <typename T> [[nodiscard]] constexpr T norm(Complex<T> z) noexcept { re
 [[nodiscard]] c32 atanh(c32 z) noexcept;
 [[nodiscard]] c64 atanh(c64 z) noexcept;
 
+// Complex pi-scaled & degree trigonometry, plus branch-cut-exact complex/real->complex helpers.
+[[nodiscard]] c32 sinpi(c32 z) noexcept;
+[[nodiscard]] c64 sinpi(c64 z) noexcept;
+[[nodiscard]] c32 cospi(c32 z) noexcept;
+[[nodiscard]] c64 cospi(c64 z) noexcept;
+[[nodiscard]] c64 atan_branch(c64 z) noexcept;
+[[nodiscard]] c64 atanh_branch(c64 z) noexcept;
+[[nodiscard]] c64 sind(c64 z) noexcept;
+[[nodiscard]] c64 cosd(c64 z) noexcept;
+[[nodiscard]] c64 tand(c64 z) noexcept;
+[[nodiscard]] c64 secd(c64 z) noexcept;
+[[nodiscard]] c64 cscd(c64 z) noexcept;
+[[nodiscard]] c64 cotd(c64 z) noexcept;
+[[nodiscard]] c64 asind(c64 z) noexcept;
+[[nodiscard]] c64 acosd(c64 z) noexcept;
+[[nodiscard]] c64 atand(c64 z) noexcept;
+[[nodiscard]] c64 acotd(c64 z) noexcept;
+
+[[nodiscard]] c64 asin_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 acos_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 acosh_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 atanh_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 asec_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 acsc_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 asech_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 acoth_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 asecd_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 acscd_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 sqrt_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 log_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 log2_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 log10_real_to_complex(f64 v) noexcept;
+[[nodiscard]] c64 log1p_real_to_complex(f64 v) noexcept;
+
 template <> struct Hash<c32> {
     [[nodiscard]] constexpr u64 operator()(c32 z) const noexcept {
         const f32 r = (z.re == 0.0f) ? 0.0f : z.re;

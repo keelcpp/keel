@@ -252,4 +252,135 @@ c64 acosh(c64 z) noexcept { return complex_acosh(z); }
 c32 atanh(c32 z) noexcept { return complex_atanh(z); }
 c64 atanh(c64 z) noexcept { return complex_atanh(z); }
 
+c32 sinpi(c32 z) noexcept {
+    return {keel::sinpi(z.re) * keel::cosh(kPiF * z.im),
+            keel::cospi(z.re) * keel::sinh(kPiF * z.im)};
+}
+
+c64 sinpi(c64 z) noexcept {
+    return {keel::sinpi(z.re) * keel::cosh(kPi * z.im),
+            keel::cospi(z.re) * keel::sinh(kPi * z.im)};
+}
+
+c32 cospi(c32 z) noexcept {
+    return {keel::cospi(z.re) * keel::cosh(kPiF * z.im),
+            -keel::sinpi(z.re) * keel::sinh(kPiF * z.im)};
+}
+
+c64 cospi(c64 z) noexcept {
+    return {keel::cospi(z.re) * keel::cosh(kPi * z.im),
+            -keel::sinpi(z.re) * keel::sinh(kPi * z.im)};
+}
+
+c64 asin_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= -1.0 && v <= 1.0) return c64(asin(v), 0.0);
+    if (v > 1.0) return c64(kHalfPi, -acosh(v));
+    return c64(-kHalfPi, acosh(-v));
+}
+
+c64 acos_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= -1.0 && v <= 1.0) return c64(acos(v), 0.0);
+    if (v > 1.0) return c64(0.0, acosh(v));
+    return c64(kPi, -acosh(-v));
+}
+
+c64 acosh_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 1.0) return c64(acosh(v), 0.0);
+    return acosh(c64(v, 0.0));
+}
+
+c64 atanh_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= -1.0 && v <= 1.0) return c64(atanh(v), 0.0);
+    return c64(atanh(1.0 / v), v > 0.0 ? kHalfPi : -kHalfPi);
+}
+
+c64 atan_branch(c64 z) noexcept {
+    if (z.re == 0.0 && abs(z.im) > 1.0) {
+        return c64(z.im > 0.0 ? -kHalfPi : kHalfPi, atanh(1.0 / z.im));
+    }
+    return atan(z);
+}
+
+c64 atanh_branch(c64 z) noexcept {
+    if (z.im == 0.0 && abs(z.re) > 1.0) {
+        return atanh_real_to_complex(z.re);
+    }
+    return atanh(z);
+}
+
+c64 sind(c64 z) noexcept { return sin(z * deg_to_rad(1.0)); }
+c64 cosd(c64 z) noexcept { return cos(z * deg_to_rad(1.0)); }
+c64 tand(c64 z) noexcept { return tan(z * deg_to_rad(1.0)); }
+c64 secd(c64 z) noexcept { return c64(1.0, 0.0) / cos(z * deg_to_rad(1.0)); }
+c64 cscd(c64 z) noexcept { return c64(1.0, 0.0) / sin(z * deg_to_rad(1.0)); }
+c64 cotd(c64 z) noexcept {
+    const c64 rad = z * deg_to_rad(1.0);
+    return cos(rad) / sin(rad);
+}
+c64 asind(c64 z) noexcept { return asin(z) * rad_to_deg(1.0); }
+c64 acosd(c64 z) noexcept { return acos(z) * rad_to_deg(1.0); }
+c64 atand(c64 z) noexcept { return atan_branch(z) * rad_to_deg(1.0); }
+c64 acotd(c64 z) noexcept { return atan(c64(1.0, 0.0) / z) * rad_to_deg(1.0); }
+
+c64 asec_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v <= -1.0 || v >= 1.0) return c64(acos(1.0 / v), 0.0);
+    return acos_real_to_complex(1.0 / v);
+}
+
+c64 acsc_real_to_complex(f64 v) noexcept {
+    if (is_nan(v) || v == 0.0) return c64(asin(1.0 / v), 0.0);
+    if (v <= -1.0 || v >= 1.0) return c64(asin(1.0 / v), 0.0);
+    return asin_real_to_complex(1.0 / v);
+}
+
+c64 asech_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 0.0 && v <= 1.0) return c64(acosh(1.0 / v), 0.0);
+    return acosh(c64(1.0 / v, 0.0));
+}
+
+c64 acoth_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v <= -1.0 || v >= 1.0) return c64(atanh(1.0 / v), 0.0);
+    return atanh_real_to_complex(1.0 / v);
+}
+
+c64 asecd_real_to_complex(f64 v) noexcept { return asec_real_to_complex(v) * rad_to_deg(1.0); }
+c64 acscd_real_to_complex(f64 v) noexcept { return acsc_real_to_complex(v) * rad_to_deg(1.0); }
+
+c64 sqrt_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 0.0) return c64(sqrt(v), 0.0);
+    return c64(0.0, sqrt(-v));
+}
+
+c64 log_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 0.0) return c64(log(v), 0.0);
+    return c64(log(-v), kPi);
+}
+
+c64 log2_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 0.0) return c64(log2(v), 0.0);
+    return log2(c64(v, 0.0));
+}
+
+c64 log10_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= 0.0) return c64(log10(v), 0.0);
+    return log10(c64(v, 0.0));
+}
+
+c64 log1p_real_to_complex(f64 v) noexcept {
+    if (is_nan(v)) return c64(v, 0.0);
+    if (v >= -1.0) return c64(log1p(v), 0.0);
+    return c64(log(-(1.0 + v)), kPi);
+}
+
 } // namespace keel
