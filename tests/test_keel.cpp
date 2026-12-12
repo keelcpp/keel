@@ -5536,6 +5536,24 @@ int main(int argc, char** argv) {
             const String sibling = path_join(root.as_ref(), "sub_ab");
             TEST_CHECK(!fs_is_strict_subpath(sub.as_ref(), sibling.as_ref()));
 
+            // fs_same_file: relative `..`, slash normalization, distinct files, missing paths, and NTFS Unicode case
+            const String file_a = path_join(sub.as_ref(), "Тест_Сигнал.m");
+            const String file_b = path_join(sub.as_ref(), "other_file.m");
+            TEST_CHECK(fs_write_text(file_a.as_ref(), "x = 1;\n").is_ok());
+            TEST_CHECK(fs_write_text(file_b.as_ref(), "x = 2;\n").is_ok());
+
+            const String rel_via_dotdot = path_join(sub.as_ref(), "../sub_a/Тест_Сигнал.m");
+            TEST_CHECK(fs_same_file(file_a.as_ref(), file_a.as_ref()));
+            TEST_CHECK(fs_same_file(file_a.as_ref(), rel_via_dotdot.as_ref()));
+            TEST_CHECK(!fs_same_file(file_a.as_ref(), file_b.as_ref()));
+            TEST_CHECK(!fs_same_file(file_a.as_ref(), non_exist_raw.as_ref()));
+            TEST_CHECK(!fs_same_file("", file_a.as_ref()));
+#if defined(_WIN32)
+            // NTFS Unicode case-insensitivity (`ТЕСТ_СИГНАЛ.M` == `Тест_Сигнал.m`) resolved directly by OS FILE_ID_INFO
+            const String file_a_upper = path_join(sub.as_ref(), "ТЕСТ_СИГНАЛ.M");
+            TEST_CHECK(fs_same_file(file_a.as_ref(), file_a_upper.as_ref()));
+#endif
+
             (void)fs_remove_all(root.as_ref());
         }
     }

@@ -243,6 +243,10 @@ struct DiskSpace {
 [[nodiscard]] Result<String> fs_weakly_canonical(StringRef raw_path, Allocator* alloc = default_allocator());
 [[nodiscard]] bool fs_is_strict_subpath(StringRef parent_dir, StringRef candidate_path);
 
+// Returns true if both paths exist and resolve to the exact same underlying filesystem object
+// (`FILE_ID_INFO` / `BY_HANDLE_FILE_INFORMATION` on Win32; `st_dev` + `st_ino` on POSIX).
+[[nodiscard]] bool fs_same_file(StringRef a, StringRef b) noexcept;
+
 // Iterates immediate entries in `dir_path` (excluding `.` and `..`). Return false from `callback` to stop early.
 [[nodiscard]] Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
 

@@ -1233,6 +1233,90 @@ bool fs_is_strict_subpath(StringRef parent_dir, StringRef candidate_path) {
 #endif
 }
 
+bool fs_same_file(StringRef a, StringRef b) noexcept {
+    if (a.empty() || b.empty()) {
+        return false;
+    }
+#if defined(_WIN32)
+    ArenaTemp scratch = get_scratch();
+    SmallArray<wchar_t, 260> wa(scratch.allocator());
+    SmallArray<wchar_t, 260> wb(scratch.allocator());
+    if (!detail::utf8_path_to_win32_wide(a, wa) || !detail::utf8_path_to_win32_wide(b, wb)) {
+        return false;
+    }
+    HANDLE ha = ::CreateFileW(
+        wa.data(),
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr
+    );
+    if (ha == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    HANDLE hb = ::CreateFileW(
+        wb.data(),
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr
+    );
+    if (hb == INVALID_HANDLE_VALUE) {
+        ::CloseHandle(ha);
+        return false;
+    }
+
+    bool same = false;
+    struct Win32FileIdInfo {
+        ULONGLONG volume_serial_number;
+        BYTE file_id[16];
+    };
+    constexpr FILE_INFO_BY_HANDLE_CLASS kWin32FileIdInfoClass =
+        static_cast<FILE_INFO_BY_HANDLE_CLASS>(18); // FileIdInfo (Win8+, graceful fallback on Win7)
+    Win32FileIdInfo id_a{};
+    Win32FileIdInfo id_b{};
+    if (::GetFileInformationByHandleEx(ha, kWin32FileIdInfoClass, &id_a, sizeof(id_a)) &&
+        ::GetFileInformationByHandleEx(hb, kWin32FileIdInfoClass, &id_b, sizeof(id_b))) {
+        if (id_a.volume_serial_number == id_b.volume_serial_number) {
+            same = true;
+            for (usize i = 0u; i < 16u; ++i) {
+                if (id_a.file_id[i] != id_b.file_id[i]) {
+                    same = false;
+                    break;
+                }
+            }
+        }
+    } else {
+        BY_HANDLE_FILE_INFORMATION info_a{};
+        BY_HANDLE_FILE_INFORMATION info_b{};
+        if (::GetFileInformationByHandle(ha, &info_a) &&
+            ::GetFileInformationByHandle(hb, &info_b)) {
+            same = (info_a.dwVolumeSerialNumber == info_b.dwVolumeSerialNumber) &&
+                   (info_a.nFileIndexHigh == info_b.nFileIndexHigh) &&
+                   (info_a.nFileIndexLow == info_b.nFileIndexLow);
+        }
+    }
+
+    ::CloseHandle(hb);
+    ::CloseHandle(ha);
+    return same;
+#else
+    ArenaTemp scratch = get_scratch();
+    const String ca = String::from(a, scratch.allocator());
+    const String cb = String::from(b, scratch.allocator());
+    struct stat st_a{};
+    struct stat st_b{};
+    if (::stat(ca.c_str(), &st_a) != 0 || ::stat(cb.c_str(), &st_b) != 0) {
+        return false;
+    }
+    return st_a.st_dev == st_b.st_dev && st_a.st_ino == st_b.st_ino;
+#endif
+}
+
 Error fs_read_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback) {
     if (dir_path.empty() || !callback) return Error{ErrorCode::InvalidArgument, 0};
 

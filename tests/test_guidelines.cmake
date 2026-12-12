@@ -590,4 +590,50 @@ if(RES_BC2 EQUAL 0
     message(FATAL_ERROR "Case 11 (strict C stdlib / static_cast / header rules) failed:\n${COMBINED_BC2}")
 endif()
 
+# ---------------------------------------------------------------------------
+# Case 12: BAN_PLATFORM_MACROS ON rejects #ifdef _WIN32 / __APPLE__ / __linux__
+# ---------------------------------------------------------------------------
+file(WRITE "${WORK_DIR}/src/bad_plat_macro.cpp"
+"#include <keel/core.h>
+void check_os() {
+#if defined(_WIN32)
+    keel::i32 a = 1;
+    (void)a;
+#elif defined(__APPLE__)
+    keel::i32 b = 2;
+    (void)b;
+#endif
+    const char* s = \"_WIN32 inside string literal is allowed\";
+    (void)s;
+}
+")
+file(WRITE "${WORK_DIR}/cfg_bad_plat.cmake"
+"set(KG_TARGET \"test_bad_plat\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_BAN_PLATFORM_MACROS \"ALL\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/src/bad_plat_macro.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_bad_plat.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_BP ERROR_VARIABLE ERR_BP RESULT_VARIABLE RES_BP
+)
+set(COMBINED_BP "${OUT_BP}\n${ERR_BP}")
+if(RES_BP EQUAL 0
+    OR NOT COMBINED_BP MATCHES "src/bad_plat_macro.cpp:3: forbidden platform macro '_WIN32'"
+    OR NOT COMBINED_BP MATCHES "src/bad_plat_macro.cpp:6: forbidden platform macro '__APPLE__'"
+    OR COMBINED_BP MATCHES "src/bad_plat_macro.cpp:10:")
+    message(FATAL_ERROR "Case 12 (BAN_PLATFORM_MACROS) failed:\n${COMBINED_BP}")
+endif()
+
 message(STATUS "All KeelGuidelines self-tests passed.")

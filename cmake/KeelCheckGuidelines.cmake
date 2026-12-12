@@ -59,6 +59,20 @@ else()
     endif()
 endif()
 
+# Normalize KG_BAN_PLATFORM_MACROS to ALL / HEADERS_ONLY / OFF (defaults to OFF for OS-abstraction layers)
+if(NOT DEFINED KG_BAN_PLATFORM_MACROS)
+    set(_BAN_PLAT_MACROS_MODE "OFF")
+else()
+    string(TOUPPER "${KG_BAN_PLATFORM_MACROS}" _BPM_UPPER)
+    if(_BPM_UPPER STREQUAL "ON" OR _BPM_UPPER STREQUAL "TRUE" OR _BPM_UPPER STREQUAL "1" OR _BPM_UPPER STREQUAL "ALL")
+        set(_BAN_PLAT_MACROS_MODE "ALL")
+    elseif(_BPM_UPPER STREQUAL "HEADERS_ONLY")
+        set(_BAN_PLAT_MACROS_MODE "HEADERS_ONLY")
+    else()
+        set(_BAN_PLAT_MACROS_MODE "OFF")
+    endif()
+endif()
+
 if(NOT DEFINED KG_ALLOWED_ANGLE_PREFIXES)
     set(KG_ALLOWED_ANGLE_PREFIXES "keel/")
 endif()
@@ -446,6 +460,9 @@ set(FORBIDDEN_C_STDLIB_CALL_REGEX
 set(FORBIDDEN_ARITH_STATIC_CAST_REGEX
     "(^|[^A-Za-z0-9_])static_cast[ \t]*<[ \t]*(const[ \t]+)?(keel::)?(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64)[ \t]*>"
 )
+set(FORBIDDEN_PLATFORM_MACRO_REGEX
+    "(^|[^A-Za-z0-9_])(_WIN32|_WIN64|WIN32|__WINDOWS__|_MSC_VER|__APPLE__|__MACH__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__|__OpenBSD__|__NetBSD__|__ANDROID__|__EMSCRIPTEN__)([^A-Za-z0-9_]|$)"
+)
 
 # Per-file incremental mtime/size cache (enabled when STAMP_FILE is provided and not running standalone headers)
 set(USE_FILE_CACHE FALSE)
@@ -473,7 +490,7 @@ set(CHECKED_COUNT 0)
 set(CACHED_COUNT 0)
 
 # Collect all violations inside a single file with exact 1-based line numbers
-function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
+function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST CHECK_PLAT_MACROS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
     set(_FILE_VIOLS "")
 
     # Preserve exact line numbers even if multiline /* ... */ comments exist
@@ -683,6 +700,15 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
                 )
             endif()
         endif()
+
+        if(CHECK_PLAT_MACROS)
+            if(_LINE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
+                string(REGEX MATCH "(_WIN32|_WIN64|WIN32|__WINDOWS__|_MSC_VER|__APPLE__|__MACH__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__|__OpenBSD__|__NetBSD__|__ANDROID__|__EMSCRIPTEN__)" _MPLAT "${_LINE}")
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: forbidden platform macro '${_MPLAT}'. Encapsulate OS/filesystem logic in keel (e.g. keel::fs_same_file, keel::fs_realpath) and desktop host integration in guikit::WindowHostService."
+                )
+            endif()
+        endif()
     endforeach()
 
     set(${OUT_VIOLATIONS} "${_FILE_VIOLS}" PARENT_SCOPE)
@@ -717,6 +743,11 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     set(CHECK_ARITH_CAST FALSE)
     if(_BAN_ARITH_CAST_MODE STREQUAL "ALL" OR (_BAN_ARITH_CAST_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
         set(CHECK_ARITH_CAST TRUE)
+    endif()
+
+    set(CHECK_PLAT_MACROS FALSE)
+    if(_BAN_PLAT_MACROS_MODE STREQUAL "ALL" OR (_BAN_PLAT_MACROS_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
+        set(CHECK_PLAT_MACROS TRUE)
     endif()
 
     # Check per-file incremental mtime/size cache
@@ -801,7 +832,7 @@ foreach(FILE_PATH IN LISTS KG_FILES)
             OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
         elseif(CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
-            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
             if(FILE_VIOLS)
                 list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
                 continue()
@@ -839,8 +870,14 @@ foreach(FILE_PATH IN LISTS KG_FILES)
         endif()
     endif()
 
+    if(NOT FILE_HAS_VIOLATION AND CHECK_PLAT_MACROS)
+        if(CLEAN_CODE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
+            set(FILE_HAS_VIOLATION TRUE)
+        endif()
+    endif()
+
     if(FILE_HAS_VIOLATION)
-        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
         if(FILE_VIOLS)
             list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
         else()
