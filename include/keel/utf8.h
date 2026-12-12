@@ -51,6 +51,43 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
     return is_ascii_lower(c) ? as<char>(c - ('a' - 'A')) : c;
 }
 
+// Locale-independent ASCII case-insensitive string predicates and three-way ordering.
+[[nodiscard]] constexpr bool ascii_equals_ignore_case(StringRef a, StringRef b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (usize i = 0u; i < a.size(); ++i) {
+        if (to_ascii_lower(a[i]) != to_ascii_lower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] constexpr bool ascii_starts_with_ignore_case(StringRef str, StringRef prefix) noexcept {
+    return str.size() >= prefix.size() && ascii_equals_ignore_case(str.substr(0u, prefix.size()), prefix);
+}
+
+[[nodiscard]] constexpr bool ascii_ends_with_ignore_case(StringRef str, StringRef suffix) noexcept {
+    return str.size() >= suffix.size() &&
+           ascii_equals_ignore_case(str.substr(str.size() - suffix.size(), suffix.size()), suffix);
+}
+
+[[nodiscard]] constexpr i32 ascii_compare_ignore_case(StringRef a, StringRef b) noexcept {
+    const usize n = (a.size() < b.size()) ? a.size() : b.size();
+    for (usize i = 0u; i < n; ++i) {
+        const u8 ca = as<u8>(to_ascii_lower(a[i]));
+        const u8 cb = as<u8>(to_ascii_lower(b[i]));
+        if (ca != cb) {
+            return (ca < cb) ? -1 : 1;
+        }
+    }
+    if (a.size() != b.size()) {
+        return (a.size() < b.size()) ? -1 : 1;
+    }
+    return 0;
+}
+
 // Returns true if `str` is valid UTF-8 (no overlong encodings, surrogates, or out-of-range codepoints).
 [[nodiscard]] bool utf8_validate(StringRef str) noexcept;
 
@@ -67,6 +104,19 @@ inline constexpr u32 kReplacementChar = 0xFFFDu;
 
 // Returns true if `b` is a UTF-8 lead byte (i.e. not a continuation byte 10xxxxxx).
 [[nodiscard]] constexpr bool utf8_is_lead_byte(u8 b) noexcept { return (b & 0xC0u) != 0x80u; }
+
+// Returns true if `b` / `c` is a UTF-8 continuation byte (10xxxxxx).
+[[nodiscard]] constexpr bool utf8_is_cont_byte(u8 b) noexcept { return (b & 0xC0u) == 0x80u; }
+[[nodiscard]] constexpr bool utf8_is_cont_byte(char c) noexcept { return utf8_is_cont_byte(as<u8>(c)); }
+
+// Clamps `index` to `[0, str.size()]` and steps backward out of any UTF-8 continuation byte to a codepoint boundary.
+[[nodiscard]] constexpr usize utf8_clamp_boundary(StringRef str, usize index) noexcept {
+    usize p = (index < str.size()) ? index : str.size();
+    while (p > 0u && p < str.size() && utf8_is_cont_byte(str[p])) {
+        --p;
+    }
+    return p;
+}
 
 // Returns the byte index of the previous UTF-8 codepoint boundary before `index` (clamped to [0, str.size()]).
 [[nodiscard]] usize utf8_prev_boundary(StringRef str, usize index) noexcept;

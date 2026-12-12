@@ -865,6 +865,16 @@ void test_algo_and_rtree() {
     const auto mr_ci = utf8_find_case_insensitive_range(text, "МИР");
     TEST_CHECK(mr_ci.has_value());
     TEST_CHECK(mr_ci->start == 14 && mr_ci->len() == 6);
+    TEST_CHECK(utf8_is_cont_byte(text[1]) && !utf8_is_cont_byte(text[0]));
+    TEST_CHECK(utf8_clamp_boundary(text, 1u) == 0u && utf8_clamp_boundary(text, 3u) == 2u);
+    TEST_CHECK(utf8_clamp_boundary(text, 999u) == text.size());
+    static_assert(ascii_equals_ignore_case("Plot_Weld.M", "plot_weld.m"));
+    static_assert(!ascii_equals_ignore_case("Plot_Weld.M", "plot_weld.nk"));
+    static_assert(ascii_starts_with_ignore_case("Error: plot.m", "error:"));
+    static_assert(ascii_ends_with_ignore_case("Signal_Data.MAT", ".mat"));
+    static_assert(ascii_compare_ignore_case(".M", ".m") == 0);
+    static_assert(ascii_compare_ignore_case("alpha", "Beta") < 0);
+    static_assert(ascii_compare_ignore_case("Beta2", "beta") > 0);
 
     // Brace-style {} and zero-padded formatting + FNV-1a
     const auto fmt1 = format_fixed<64>("{:04d}-{:02d}-{:02d} {:.1f}", 2026, 11, 7, 12.34f);
