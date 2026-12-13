@@ -193,7 +193,7 @@ public:
         } else {
             slot = m_tail;
             Node& victim = m_entries[slot];
-            (void)m_map.remove(victim.key);
+            keel::discard(m_map.remove(victim.key));
             detach(slot);
             victim.key = keel::move(entry_key);
             victim.value = keel::move(value);
@@ -209,7 +209,7 @@ public:
         const u32* idx_ptr = m_map.get(key);
         if (!idx_ptr) return false;
         const u32 idx = *idx_ptr;
-        (void)m_map.remove(key);
+        keel::discard(m_map.remove(key));
         evict_slot(idx);
         return true;
     }
@@ -227,7 +227,7 @@ public:
                 keep = pred(Entry{n.key, n.value}) ? true : false;
             }
             if (!keep) {
-                (void)m_map.remove(n.key);
+                keel::discard(m_map.remove(n.key));
                 evict_slot(cur);
                 ++removed;
             }

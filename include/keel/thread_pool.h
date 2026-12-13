@@ -15,7 +15,7 @@ namespace keel {
 // Cache-line sized and aligned to prevent false sharing with neighboring stack/heap state.
 class alignas(kCacheLineSize) TeamBarrier {
 public:
-    explicit TeamBarrier(u32 count) noexcept : m_count(count), m_rem(count) { (void)m_pad; }
+    explicit TeamBarrier(u32 count) noexcept : m_count(count), m_rem(count) { keel::unused(m_pad); }
 
     TeamBarrier(const TeamBarrier&) = delete;
     TeamBarrier& operator=(const TeamBarrier&) = delete;

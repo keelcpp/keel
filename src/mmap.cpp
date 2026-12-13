@@ -213,15 +213,15 @@ Result<MappedFile> MappedFile::open(StringRef path, MapMode mode) noexcept {
     struct stat st{};
     if (::fstat(fd, &st) != 0) {
         const Error err = detail::errno_to_keel(errno);
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return err;
     }
     if (!S_ISREG(st.st_mode)) {
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return Error{ErrorCode::InvalidArgument, EINVAL};
     }
     if (st.st_size < 0 || static_cast<u64>(st.st_size) > as<u64>(Limits<usize>::kMax)) {
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return Error{ErrorCode::Overflow, 0};
     }
 
@@ -230,7 +230,7 @@ Result<MappedFile> MappedFile::open(StringRef path, MapMode mode) noexcept {
     out.m_mode = mode;
     out.m_open = true;
     if (fsize == 0) {
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return out;
     }
 
@@ -239,7 +239,7 @@ Result<MappedFile> MappedFile::open(StringRef path, MapMode mode) noexcept {
     void* view = ::mmap(nullptr, fsize, prot, map_flags, fd, 0);
     const int map_errno = errno;
     // POSIX mappings hold their own kernel reference; close fd immediately so we never consume process FD slots.
-    (void)::close(fd);
+    keel::discard(::close(fd));
     if (view == MAP_FAILED) {
         return detail::errno_to_keel(map_errno);
     }
@@ -270,19 +270,19 @@ Result<MappedFile> MappedFile::open_create(StringRef path, usize size) noexcept 
     out.m_mode = MapMode::ReadWrite;
     out.m_open = true;
     if (size == 0) {
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return out;
     }
 
     if (::ftruncate(fd, static_cast<off_t>(size)) != 0) {
         const Error err = detail::errno_to_keel(errno);
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return err;
     }
 
     void* view = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     const int map_errno = errno;
-    (void)::close(fd);
+    keel::discard(::close(fd));
     if (view == MAP_FAILED) {
         return detail::errno_to_keel(map_errno);
     }
@@ -306,7 +306,7 @@ Error MappedFile::flush() noexcept {
 
 void MappedFile::close() noexcept {
     if (m_data && m_size > 0) {
-        (void)::munmap(m_data, m_size);
+        keel::discard(::munmap(m_data, m_size));
         m_data = nullptr;
     }
     m_file_handle = nullptr;

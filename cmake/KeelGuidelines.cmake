@@ -6,6 +6,7 @@
 #   - Fixed/pointer-sized integer discipline (`BAN_RAW_INTS ON|ALL|HEADERS_ONLY|OFF`)
 #   - Fixed-width float discipline (`BAN_RAW_FLOATS ON|ALL|HEADERS_ONLY|OFF`)
 #   - Explicit numeric conversion discipline (`BAN_ARITHMETIC_STATIC_CAST ON|ALL|HEADERS_ONLY|OFF`)
+#   - Explicit discard / unused discipline (`BAN_VOID_CAST ON|ALL|HEADERS_ONLY|OFF`)
 #   - Private header & inactive source scanning (`SCAN_DIRS`)
 #   - First-class C++ exception support (`<exception>` / `keel::Exception` allowed;
 #     never forces `-fno-exceptions`; `<stdexcept>` controlled by `ALLOW_STDEXCEPT`)
@@ -110,6 +111,7 @@ function(keel_enforce_guidelines TARGET_NAME)
         BAN_RAW_INTS
         BAN_RAW_FLOATS
         BAN_ARITHMETIC_STATIC_CAST
+        BAN_VOID_CAST
         BAN_PLATFORM_MACROS
         ALLOW_STDEXCEPT
         ALLOW_STDEXCEPT_IN_HEADERS
@@ -183,6 +185,21 @@ function(keel_enforce_guidelines TARGET_NAME)
             set(KG_BAN_ARITHMETIC_STATIC_CAST "OFF")
         else()
             message(FATAL_ERROR "keel_enforce_guidelines(${TARGET_NAME}): BAN_ARITHMETIC_STATIC_CAST must be ON/ALL, HEADERS_ONLY, or OFF (got '${KG_BAN_ARITHMETIC_STATIC_CAST}').")
+        endif()
+    endif()
+
+    if(NOT DEFINED KG_BAN_VOID_CAST)
+        set(KG_BAN_VOID_CAST "ALL")
+    else()
+        string(TOUPPER "${KG_BAN_VOID_CAST}" _VOID_CAST_UPPER)
+        if(_VOID_CAST_UPPER STREQUAL "ON" OR _VOID_CAST_UPPER STREQUAL "TRUE" OR _VOID_CAST_UPPER STREQUAL "1" OR _VOID_CAST_UPPER STREQUAL "ALL")
+            set(KG_BAN_VOID_CAST "ALL")
+        elseif(_VOID_CAST_UPPER STREQUAL "HEADERS_ONLY")
+            set(KG_BAN_VOID_CAST "HEADERS_ONLY")
+        elseif(_VOID_CAST_UPPER STREQUAL "OFF" OR _VOID_CAST_UPPER STREQUAL "FALSE" OR _VOID_CAST_UPPER STREQUAL "0")
+            set(KG_BAN_VOID_CAST "OFF")
+        else()
+            message(FATAL_ERROR "keel_enforce_guidelines(${TARGET_NAME}): BAN_VOID_CAST must be ON/ALL, HEADERS_ONLY, or OFF (got '${KG_BAN_VOID_CAST}').")
         endif()
     endif()
 
@@ -361,6 +378,7 @@ function(keel_enforce_guidelines TARGET_NAME)
     string(APPEND _CFG_CONTENT "set(KG_BAN_RAW_INTS \"${KG_BAN_RAW_INTS}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_BAN_RAW_FLOATS \"${KG_BAN_RAW_FLOATS}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_BAN_ARITHMETIC_STATIC_CAST \"${KG_BAN_ARITHMETIC_STATIC_CAST}\")\n")
+    string(APPEND _CFG_CONTENT "set(KG_BAN_VOID_CAST \"${KG_BAN_VOID_CAST}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_BAN_PLATFORM_MACROS \"${KG_BAN_PLATFORM_MACROS}\")\n")
     string(APPEND _CFG_CONTENT "set(KG_ALLOW_STDEXCEPT ${KG_ALLOW_STDEXCEPT})\n")
     string(APPEND _CFG_CONTENT "set(KG_ALLOW_STDEXCEPT_IN_HEADERS ${KG_ALLOW_STDEXCEPT_IN_HEADERS})\n")

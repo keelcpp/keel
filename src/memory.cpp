@@ -29,9 +29,9 @@ namespace keel {
 
 void memory_trim() noexcept {
 #if defined(_WIN32)
-    (void)_heapmin();
+    keel::discard(_heapmin());
 #elif defined(__GLIBC__)
-    (void)::malloc_trim(0);
+    keel::discard(::malloc_trim(0));
 #endif
 }
 
@@ -137,7 +137,7 @@ void* sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize al
     }
     const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
 #if defined(_WIN32)
-    (void)old_size;
+    keel::unused(old_size);
     return _aligned_realloc(ptr, new_size, u_align);
 #else
     if (u_align <= alignof(std::max_align_t)) {
@@ -532,7 +532,7 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
 void* Arena::try_realloc(void* ptr, usize old_size, usize new_size, usize align) noexcept {
     if (!ptr) return try_alloc(new_size, align);
     if (new_size == 0) {
-        (void)try_extend(ptr, old_size, 0);
+        keel::discard(try_extend(ptr, old_size, 0));
         return nullptr;
     }
 
@@ -550,7 +550,7 @@ void* Arena::try_realloc(void* ptr, usize old_size, usize new_size, usize align)
 void* Arena::realloc(void* ptr, usize old_size, usize new_size, usize align) {
     if (!ptr) return alloc(new_size, align);
     if (new_size == 0) {
-        (void)try_extend(ptr, old_size, 0);
+        keel::discard(try_extend(ptr, old_size, 0));
         return nullptr;
     }
     void* new_ptr = try_realloc(ptr, old_size, new_size, align);

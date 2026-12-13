@@ -72,7 +72,7 @@ struct FileWatcher::Impl {
 
     ~Impl() noexcept {
         if (fd >= 0) {
-            (void)::close(fd);
+            keel::discard(::close(fd));
             fd = -1;
         }
     }
@@ -134,7 +134,7 @@ struct FileWatcher::Impl {
                                              : path_join(entries[idx].dir.as_ref(), name, scratch.allocator());
 
             if (is_recursive && ((ev.mask & (IN_CREATE | IN_ISDIR)) == (IN_CREATE | IN_ISDIR))) {
-                (void)add_single(full.as_ref(), true);
+                keel::discard(add_single(full.as_ref(), true));
             }
 
             WatchEventKind kind = WatchEventKind::Modified;
@@ -171,7 +171,7 @@ Result<FileWatcher> FileWatcher::create(Allocator* alloc) {
     }
     void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
     if (!mem) {
-        (void)::close(fd);
+        keel::discard(::close(fd));
         return Error{ErrorCode::OutOfRange, 0};
     }
     FileWatcher out;
@@ -220,7 +220,7 @@ Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
                 ? cur.starts_with('/')
                 : (cur.size() > norm.size() && cur.starts_with(norm.as_ref()) && cur[norm.size()] == '/');
         if (cur == norm.as_ref() || is_sub) {
-            (void)::inotify_rm_watch(m_impl->fd, m_impl->entries[i].wd);
+            keel::discard(::inotify_rm_watch(m_impl->fd, m_impl->entries[i].wd));
             m_impl->entries.erase(i);
             found = true;
         } else {
@@ -310,7 +310,7 @@ struct FileWatcher::Impl {
             if (e->pending) {
                 CancelIo(e->dir_handle);
                 DWORD ignored = 0;
-                (void)GetOverlappedResult(e->dir_handle, &e->ov, &ignored, TRUE);
+                keel::discard(GetOverlappedResult(e->dir_handle, &e->ov, &ignored, TRUE));
             }
             CloseHandle(e->dir_handle);
         }
@@ -553,13 +553,13 @@ struct FileWatcher::Impl {
 
     ~Impl() noexcept {
         for (usize i = 0; i < files.size(); ++i) {
-            if (files[i].fd >= 0) (void)::close(files[i].fd);
+            if (files[i].fd >= 0) keel::discard(::close(files[i].fd));
         }
         for (usize i = 0; i < dirs.size(); ++i) {
-            if (dirs[i].fd >= 0) (void)::close(dirs[i].fd);
+            if (dirs[i].fd >= 0) keel::discard(::close(dirs[i].fd));
         }
         if (kq >= 0) {
-            (void)::close(kq);
+            keel::discard(::close(kq));
             kq = -1;
         }
     }
@@ -584,7 +584,7 @@ struct FileWatcher::Impl {
         EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
                NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME, 0, reinterpret_cast<void*>(1));
         if (::kevent(kq, &kev, 1, nullptr, 0, nullptr) < 0) {
-            (void)::close(fd);
+            keel::discard(::close(fd));
             return;
         }
         files.push_back(FileVnodeWatch{fd, keel::move(cpath)});
@@ -593,7 +593,7 @@ struct FileWatcher::Impl {
     void unwatch_file_vnode(StringRef full_path) noexcept {
         for (usize i = 0; i < files.size(); ++i) {
             if (files[i].path.as_ref() == full_path) {
-                if (files[i].fd >= 0) (void)::close(files[i].fd);
+                if (files[i].fd >= 0) keel::discard(::close(files[i].fd));
                 files.erase(i);
                 return;
             }
@@ -602,7 +602,7 @@ struct FileWatcher::Impl {
 
     Array<FileSnap> snapshot_dir(StringRef dir, bool register_file_vnodes) {
         Array<FileSnap> out(alloc);
-        (void)fs_read_dir(dir, [&](const DirEntry& ent) {
+        keel::discard(fs_read_dir(dir, [&](const DirEntry& ent) {
             FileSnap s{String::from(ent.name, alloc), 0, 0, ent.is_dir};
             if (auto st = fs_stat(ent.full_path); st.is_ok()) {
                 s.size = st->size;
@@ -633,7 +633,7 @@ struct FileWatcher::Impl {
                NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE | NOTE_RENAME, 0, nullptr);
         if (::kevent(kq, &kev, 1, nullptr, 0, nullptr) < 0) {
             const int err = errno;
-            (void)::close(fd);
+            keel::discard(::close(fd));
             return detail::errno_to_keel(err);
         }
         Array<FileSnap> snap = snapshot_dir(cdir.as_ref(), true);
@@ -646,10 +646,10 @@ Result<FileWatcher> FileWatcher::create(Allocator* alloc) {
     Allocator* a = alloc ? alloc : default_allocator();
     const int kq = ::kqueue();
     if (kq < 0) return detail::errno_to_keel(errno);
-    (void)::fcntl(kq, F_SETFD, FD_CLOEXEC);
+    keel::discard(::fcntl(kq, F_SETFD, FD_CLOEXEC));
     void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
     if (!mem) {
-        (void)::close(kq);
+        keel::discard(::close(kq));
         return Error{ErrorCode::OutOfRange, 0};
     }
     FileWatcher out;
@@ -699,7 +699,7 @@ Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
     usize i = 0;
     while (i < m_impl->dirs.size()) {
         if (matches_subtree(m_impl->dirs[i].dir.as_ref())) {
-            if (m_impl->dirs[i].fd >= 0) (void)::close(m_impl->dirs[i].fd);
+            if (m_impl->dirs[i].fd >= 0) keel::discard(::close(m_impl->dirs[i].fd));
             m_impl->dirs.erase(i);
             found = true;
         } else {
@@ -709,7 +709,7 @@ Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
     usize f = 0;
     while (f < m_impl->files.size()) {
         if (matches_subtree(m_impl->files[f].path.as_ref())) {
-            if (m_impl->files[f].fd >= 0) (void)::close(m_impl->files[f].fd);
+            if (m_impl->files[f].fd >= 0) keel::discard(::close(m_impl->files[f].fd));
             m_impl->files.erase(f);
         } else {
             ++f;
@@ -751,11 +751,11 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
             WatchEventKind kind = WatchEventKind::Modified;
             if ((events[k].fflags & NOTE_DELETE) != 0) {
                 kind = WatchEventKind::Removed;
-                (void)::close(m_impl->files[fidx].fd);
+                keel::discard(::close(m_impl->files[fidx].fd));
                 m_impl->files.erase(fidx);
             } else if ((events[k].fflags & NOTE_RENAME) != 0) {
                 kind = WatchEventKind::Renamed;
-                (void)::close(m_impl->files[fidx].fd);
+                keel::discard(::close(m_impl->files[fidx].fd));
                 m_impl->files.erase(fidx);
             }
             const WatchEvent we{kind, fpath.as_ref()};
@@ -792,7 +792,7 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
                     path_join(m_impl->dirs[idx].dir.as_ref(), next[i].name.as_ref(), scratch.allocator());
                 if (!existed) {
                     if (next[i].is_dir && m_impl->dirs[idx].recursive) {
-                        (void)m_impl->add_single(full.as_ref(), true);
+                        keel::discard(m_impl->add_single(full.as_ref(), true));
                     } else if (!next[i].is_dir) {
                         m_impl->watch_file_vnode(full.as_ref());
                     }

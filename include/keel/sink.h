@@ -250,11 +250,11 @@ public:
     void push_back(const T& val) const
         requires IsCopyConstructible<T>
     {
-        if (valid() && m_ops->try_push_copy_fn) (void)m_ops->try_push_copy_fn(m_obj, val);
+        if (valid() && m_ops->try_push_copy_fn) keel::discard(m_ops->try_push_copy_fn(m_obj, val));
     }
 
     void push_back(T&& val) const {
-        if (valid()) (void)m_ops->try_push_move_fn(m_obj, keel::move(val));
+        if (valid()) keel::discard(m_ops->try_push_move_fn(m_obj, keel::move(val)));
     }
 
     void erase_at(usize idx) const {
@@ -289,8 +289,7 @@ private:
                 return true;
             }
         } else {
-            (void)obj;
-            (void)val;
+            keel::unused(obj, val);
             return false;
         }
     }
@@ -505,7 +504,7 @@ public:
     }
 
     void push_back(StringRef ref) const {
-        if (valid()) (void)m_ops->try_push_fn(m_obj, ref);
+        if (valid()) keel::discard(m_ops->try_push_fn(m_obj, ref));
     }
 
     void erase_at(usize idx) const {

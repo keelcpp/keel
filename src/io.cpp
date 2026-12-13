@@ -129,7 +129,7 @@ Error errno_to_keel(int err) noexcept {
 
 } // namespace detail
 
-File::~File() noexcept { (void)close(); }
+File::~File() noexcept { keel::discard(close()); }
 
 File::File(File&& other) noexcept : m_handle(other.m_handle), m_sticky_error(other.m_sticky_error) {
     other.m_handle = kInvalidHandle;
@@ -138,7 +138,7 @@ File::File(File&& other) noexcept : m_handle(other.m_handle), m_sticky_error(oth
 
 File& File::operator=(File&& other) noexcept {
     if (this != &other) {
-        (void)close();
+        keel::discard(close());
         m_handle = other.m_handle;
         m_sticky_error = other.m_sticky_error;
         other.m_handle = kInvalidHandle;
@@ -441,18 +441,18 @@ Error File::close() noexcept {
 
 void stdout_write(StringRef str) noexcept {
     if (!str.empty()) {
-        (void)std::fwrite(str.data(), 1, str.size(), stdout);
+        keel::discard(std::fwrite(str.data(), 1, str.size(), stdout));
     }
 }
 
 void stderr_write(StringRef str) noexcept {
     if (!str.empty()) {
-        (void)std::fwrite(str.data(), 1, str.size(), stderr);
+        keel::discard(std::fwrite(str.data(), 1, str.size(), stderr));
     }
 }
 
-void stdout_flush() noexcept { (void)std::fflush(stdout); }
-void stderr_flush() noexcept { (void)std::fflush(stderr); }
+void stdout_flush() noexcept { keel::discard(std::fflush(stdout)); }
+void stderr_flush() noexcept { keel::discard(std::fflush(stderr)); }
 
 Result<usize> File::pread(u64 offset, MutByteRef buf) const noexcept {
     if (!is_open()) return Error{ErrorCode::InvalidArgument, 0};
@@ -529,9 +529,7 @@ namespace detail::io_lock_impl {
 
 inline Error do_file_lock(i64 handle, FileLockMode mode, bool non_blocking) noexcept {
 #if defined(__EMSCRIPTEN__)
-    (void)handle;
-    (void)mode;
-    (void)non_blocking;
+    keel::unused(handle, mode, non_blocking);
     return Error{ErrorCode::NotSupported, 0};
 #elif defined(_WIN32)
     HANDLE h = reinterpret_cast<HANDLE>(static_cast<isize>(handle));
@@ -619,7 +617,7 @@ Result<usize> stdin_read(MutArrayRef<u8> buf) noexcept {
 
 bool is_tty(StdStream stream) noexcept {
 #if defined(__EMSCRIPTEN__)
-    (void)stream;
+    keel::unused(stream);
     return false;
 #elif defined(_WIN32)
     DWORD id = STD_OUTPUT_HANDLE;
@@ -639,7 +637,7 @@ bool is_tty(StdStream stream) noexcept {
 
 Optional<TerminalSize> terminal_size(StdStream stream) noexcept {
 #if defined(__EMSCRIPTEN__)
-    (void)stream;
+    keel::unused(stream);
     return kNullOpt;
 #elif defined(_WIN32)
     DWORD id = STD_OUTPUT_HANDLE;
@@ -669,8 +667,8 @@ bool terminal_enable_ansi() noexcept {
 #if defined(__EMSCRIPTEN__)
     return false;
 #elif defined(_WIN32)
-    (void)SetConsoleOutputCP(CP_UTF8);
-    (void)SetConsoleCP(CP_UTF8);
+    keel::discard(SetConsoleOutputCP(CP_UTF8));
+    keel::discard(SetConsoleCP(CP_UTF8));
     static constexpr DWORD kEnableVtProcessing = 0x0004u;
     bool ok_any = false;
     const DWORD handles[2] = {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
@@ -719,7 +717,7 @@ Result<usize> FileReader::read_at(u64 offset, MutArrayRef<u8> buf) const noexcep
     return total;
 }
 
-BufferedFileWriter::~BufferedFileWriter() noexcept { (void)close(); }
+BufferedFileWriter::~BufferedFileWriter() noexcept { keel::discard(close()); }
 
 BufferedFileWriter::BufferedFileWriter(BufferedFileWriter&& other) noexcept
     : m_file(keel::move(other.m_file)),
@@ -732,7 +730,7 @@ BufferedFileWriter::BufferedFileWriter(BufferedFileWriter&& other) noexcept
 
 BufferedFileWriter& BufferedFileWriter::operator=(BufferedFileWriter&& other) noexcept {
     if (this != &other) {
-        (void)close();
+        keel::discard(close());
         m_file = keel::move(other.m_file);
         m_buf = keel::move(other.m_buf);
         m_buffered = other.m_buffered;

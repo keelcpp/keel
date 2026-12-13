@@ -59,10 +59,10 @@ std::vector<int> v;
 )delim\";
 
 int main(int argc, char** argv) {
-    (void)argc; (void)argv;
+    keel::unused(argc, argv);
     keel::u64 odd_sep = 1'000;
     int abi_fd = 0; // keel-lint: ignore
-    (void)odd_sep; (void)abi_fd;
+    keel::unused(odd_sep, abi_fd);
     return 0;
 }
 ")
@@ -342,7 +342,7 @@ void f(keel::f64* dst, const keel::f64* src) {
     keel::f64 inf = INFINITY;
     keel::f64 ok = keel::floor(src[0]) + keel::kInf;
     keel::u64 okm = keel::Limits<keel::u64>::kMax;
-    (void)a; (void)m1; (void)m2; (void)inf; (void)ok; (void)okm;
+    keel::unused(a, m1, m2, inf, ok, okm);
 }
 ")
 file(WRITE "${WORK_DIR}/cfg_bad_strict.cmake"
@@ -394,7 +394,7 @@ void g() {
     keel::Mutex km;
     keel::LockGuard<keel::Mutex> klk(km);
     keel::Thread kt;
-    (void)a; (void)lk; (void)t; (void)ka; (void)klk; (void)kt;
+    keel::unused(a, lk, t, ka, klk, kt);
 }
 ")
 file(WRITE "${WORK_DIR}/cfg_bad_conc.cmake"
@@ -456,7 +456,7 @@ void h() {
     std::iota(arr, arr + 2, 0);
     constexpr bool same = std::is_same_v<keel::i32, keel::i32>;
     std::deque<keel::i32> dq;
-    (void)std::raise(0);
+    keel::discard(std::raise(0));
     auto ka = keel::min(keel::i32{1}, keel::i32{2});
     auto kb = keel::move(ka);
     keel::Pair<keel::i32, keel::i32> kp{1, 2};
@@ -464,9 +464,9 @@ void h() {
     keel::sort(arr, arr + 2);
     keel::iota(arr, arr + 2, keel::i32{0});
     constexpr bool ksame = keel::IsSame<keel::i32, keel::i32>;
-    (void)keel::os_signal_raise(keel::OsSignal::User1);
-    (void)b; (void)p; (void)t; (void)same; (void)dq;
-    (void)kb; (void)kp; (void)kt; (void)ksame;
+    keel::discard(keel::os_signal_raise(keel::OsSignal::User1));
+    keel::unused(b, p, t, same, dq);
+    keel::unused(kb, kp, kt, ksame);
 }
 ")
 file(WRITE "${WORK_DIR}/cfg_bad_algo.cmake"
@@ -544,7 +544,7 @@ void strict_fn(FakeAlloc* a, void* p, keel::f64 x) {
     keel::i32 ok_cast = keel::as<keel::i32>(x);
     void* ok_ptr = static_cast<void*>(p);
     bool ok_bool = static_cast<bool>(p);
-    (void)bad_cast; (void)ok_cast; (void)ok_ptr; (void)ok_bool;
+    keel::unused(bad_cast, ok_cast, ok_ptr, ok_bool);
 }
 ")
 file(WRITE "${WORK_DIR}/cfg_bad_strict_c.cmake"
@@ -598,13 +598,13 @@ file(WRITE "${WORK_DIR}/src/bad_plat_macro.cpp"
 void check_os() {
 #if defined(_WIN32)
     keel::i32 a = 1;
-    (void)a;
+    keel::unused(a);
 #elif defined(__APPLE__)
     keel::i32 b = 2;
-    (void)b;
+    keel::unused(b);
 #endif
     const char* s = \"_WIN32 inside string literal is allowed\";
-    (void)s;
+    keel::unused(s);
 }
 ")
 file(WRITE "${WORK_DIR}/cfg_bad_plat.cmake"
@@ -634,6 +634,159 @@ if(RES_BP EQUAL 0
     OR NOT COMBINED_BP MATCHES "src/bad_plat_macro.cpp:6: forbidden platform macro '__APPLE__'"
     OR COMBINED_BP MATCHES "src/bad_plat_macro.cpp:10:")
     message(FATAL_ERROR "Case 12 (BAN_PLATFORM_MACROS) failed:\n${COMBINED_BP}")
+endif()
+
+# ---------------------------------------------------------------------------
+# Case 13: BAN_VOID_CAST rejects (void) and static_cast<void> while allowing
+#          keel::unused, keel::discard, [[maybe_unused]], and C fn(void)
+# ---------------------------------------------------------------------------
+file(WRITE "${WORK_DIR}/include/myproj/void_hdr.hpp"
+"#pragma once
+#include <keel/core.h>
+[[nodiscard]] inline keel::i32 get_val() noexcept { return 42; }
+inline void ok_void_param(void) noexcept {}
+inline void bad_hdr_void() {
+    (void)get_val();
+}
+")
+file(WRITE "${WORK_DIR}/src/void_test.cpp"
+"#include <keel/core.h>
+[[nodiscard]] keel::i32 produce() noexcept { return 1; }
+extern \"C\" void c_abi_fn(void);
+void ok_cb(void (*cb)(void) noexcept) noexcept { keel::unused(cb); }
+void bad_voids([[maybe_unused]] keel::i32 ok_arg, keel::i32 x) {
+    keel::unused(ok_arg);
+    keel::discard(produce());
+    (void)x;
+    if (x > 0) (void)produce(); else (void)produce();
+    ((void)0);
+    static_cast<void>(x);
+    static_cast<void>(produce());
+    (void)x; // keel-lint: ignore
+    const char* lit = \"(void)x static_cast<void>(0)\";
+    keel::unused(lit);
+}
+")
+
+file(WRITE "${WORK_DIR}/cfg_void_all.cmake"
+"set(KG_TARGET \"test_void_all\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_BAN_VOID_CAST \"ALL\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/include/myproj/void_hdr.hpp\"
+    \"${WORK_DIR}/src/void_test.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_void_all.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_VA ERROR_VARIABLE ERR_VA RESULT_VARIABLE RES_VA
+)
+set(COMBINED_VA "${OUT_VA}\n${ERR_VA}")
+if(RES_VA EQUAL 0
+    OR NOT COMBINED_VA MATCHES "include/myproj/void_hdr\\.hpp:6: forbidden void cast"
+    OR COMBINED_VA MATCHES "include/myproj/void_hdr\\.hpp:4:"
+    OR NOT COMBINED_VA MATCHES "src/void_test\\.cpp:8: forbidden void cast"
+    OR NOT COMBINED_VA MATCHES "src/void_test\\.cpp:9: forbidden void cast"
+    OR NOT COMBINED_VA MATCHES "src/void_test\\.cpp:10: forbidden void cast"
+    OR NOT COMBINED_VA MATCHES "src/void_test\\.cpp:11: forbidden void cast"
+    OR NOT COMBINED_VA MATCHES "src/void_test\\.cpp:12: forbidden void cast"
+    OR COMBINED_VA MATCHES "src/void_test\\.cpp:3:"
+    OR COMBINED_VA MATCHES "src/void_test\\.cpp:4:"
+    OR COMBINED_VA MATCHES "src/void_test\\.cpp:7:"
+    OR COMBINED_VA MATCHES "src/void_test\\.cpp:13:"
+    OR COMBINED_VA MATCHES "src/void_test\\.cpp:14:")
+    message(FATAL_ERROR "Case 13a (BAN_VOID_CAST ALL) failed:\n${COMBINED_VA}")
+endif()
+
+file(WRITE "${WORK_DIR}/src/void_cpp_only.cpp"
+"#include <keel/core.h>
+void legacy_fn(keel::i32 v) { (void)v; }
+")
+file(WRITE "${WORK_DIR}/cfg_void_hdr_only.cmake"
+"set(KG_TARGET \"test_void_hdr_only\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_BAN_VOID_CAST \"HEADERS_ONLY\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/src/void_cpp_only.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_void_hdr_only.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_VH ERROR_VARIABLE ERR_VH RESULT_VARIABLE RES_VH
+)
+if(NOT RES_VH EQUAL 0)
+    message(FATAL_ERROR "Case 13b (BAN_VOID_CAST HEADERS_ONLY) unexpectedly failed on .cpp:\n${OUT_VH}\n${ERR_VH}")
+endif()
+
+# Case 13c: BAN_VOID_CAST defaults to ALL when omitted
+file(WRITE "${WORK_DIR}/cfg_void_default.cmake"
+"set(KG_TARGET \"test_void_default\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/src/void_cpp_only.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_void_default.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_VD ERROR_VARIABLE ERR_VD RESULT_VARIABLE RES_VD
+)
+set(COMBINED_VD "${OUT_VD}\n${ERR_VD}")
+if(RES_VD EQUAL 0 OR NOT COMBINED_VD MATCHES "src/void_cpp_only\\.cpp:2: forbidden void cast")
+    message(FATAL_ERROR "Case 13c (BAN_VOID_CAST default ALL) failed:\n${COMBINED_VD}")
+endif()
+
+# Case 13d: BAN_VOID_CAST OFF permits legacy void casts
+file(WRITE "${WORK_DIR}/cfg_void_off.cmake"
+"set(KG_TARGET \"test_void_off\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_FLOATS \"ALL\")
+set(KG_BAN_ARITHMETIC_STATIC_CAST \"ALL\")
+set(KG_BAN_VOID_CAST \"OFF\")
+set(KG_ALLOW_STDEXCEPT OFF)
+set(KG_ALLOW_STDEXCEPT_IN_HEADERS OFF)
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES
+    \"${WORK_DIR}/include/myproj/void_hdr.hpp\"
+    \"${WORK_DIR}/src/void_test.cpp\"
+)
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_void_off.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_VO ERROR_VARIABLE ERR_VO RESULT_VARIABLE RES_VO
+)
+if(NOT RES_VO EQUAL 0)
+    message(FATAL_ERROR "Case 13d (BAN_VOID_CAST OFF) unexpectedly failed:\n${OUT_VO}\n${ERR_VO}")
 endif()
 
 message(STATUS "All KeelGuidelines self-tests passed.")

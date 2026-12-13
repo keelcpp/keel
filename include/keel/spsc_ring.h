@@ -48,9 +48,7 @@ public:
           m_cached_read(other.m_cached_read),
           m_read_pos(other.m_read_pos.load(MemoryOrder::Relaxed)),
           m_cached_write(other.m_cached_write) {
-        (void)m_pad_meta;
-        (void)m_pad_prod;
-        (void)m_pad_cons;
+        keel::unused(m_pad_meta, m_pad_prod, m_pad_cons);
         other.m_data = nullptr;
         other.m_cap = 0;
         other.m_mask = 0;

@@ -52,7 +52,7 @@ template <typename T> struct RadixKeyTraits {
             const u64 u = bit_cast<u64>(v);
             return u == 0x8000000000000000ULL || (u << 1u) > 0xFFE0000000000000ULL;
         } else {
-            (void)v;
+            keel::unused(v);
             return false;
         }
     }
@@ -117,7 +117,7 @@ template <typename T> struct RadixKeyTraits {
             const u64 k = u ^ mask;
             return descend ? ~k : k;
         } else {
-            (void)nan_first;
+            keel::unused(nan_first);
             return encode_fast(v, descend);
         }
     }
@@ -500,268 +500,268 @@ void radix_sort(T* data, usize count, bool descend = false,
                 ++b;
             }
         });
-        return;
-    }
+    } else {
 
-    const u32 hw = hardware_concurrency();
-    const u32 req_threads = (count >= detail::kRadixParallelThreshold && hw > 1u && !in_parallel_region())
-                                ? min(hw, detail::kRadixMaxWorkers)
-                                : 1u;
+        const u32 hw = hardware_concurrency();
+        const u32 req_threads = (count >= detail::kRadixParallelThreshold && hw > 1u && !in_parallel_region())
+                                    ? min(hw, detail::kRadixMaxWorkers)
+                                    : 1u;
 
-    // Single-threaded radix sort for medium arrays (128 .. 65535) or nested parallel calls.
-    if (req_threads <= 1u) {
-        if constexpr (Traits::kIsFloat) {
-            bool special = false;
-            for (usize i = 0; i < count; ++i) {
-                if (Traits::is_special_float(data[i])) {
-                    special = true;
-                    break;
-                }
-            }
-            if (special) {
-                detail::radix_sort_special_float_values<CleanT>(data, count, descend, nan_first, scratch_hint);
-                return;
-            }
-        }
-
-        ArenaTemp scratch = get_scratch(scratch_hint);
-        MutArrayRef<Key> buf_b_ref = scratch.alloc_slice<Key>(count, kCacheLineSize);
-        Key* buf_a = reinterpret_cast<Key*>(data);
-        Key* buf_b = buf_b_ref.data();
-
-        usize hist[kPasses][256]{};
-        for (usize i = 0; i < count; ++i) {
-            const Key k = Traits::encode_fast(data[i], descend);
-            buf_a[i] = k;
-            detail::radix_accum_passes<Key>(k, hist);
-        }
-
-        u8 active[kPasses]{};
-        usize num_active = 0u;
-        for (usize p = 0; p < kPasses; ++p) {
-            bool trivial = false;
-            for (usize b = 0; b < 256u; ++b) {
-                if (hist[p][b] == count) {
-                    trivial = true;
-                    break;
-                }
-            }
-            if (!trivial) {
-                active[num_active++] = as<u8>(p);
-            }
-        }
-
-        Key* cur_src = buf_a;
-        Key* cur_dst = buf_b;
-        for (usize ap = 0; ap < num_active; ++ap) {
-            const usize p = as<usize>(active[ap]);
-            const u32 shift = as<u32>(p * 8u);
-            usize off[256];
-            usize sum = 0u;
-            for (usize b = 0; b < 256u; ++b) {
-                off[b] = sum;
-                sum += hist[p][b];
-            }
-            const bool final_into_data = (ap + 1u == num_active) && (cur_dst == buf_a);
-            if (final_into_data) {
+        // Single-threaded radix sort for medium arrays (128 .. 65535) or nested parallel calls.
+        if (req_threads <= 1u) {
+            if constexpr (Traits::kIsFloat) {
+                bool special = false;
                 for (usize i = 0; i < count; ++i) {
-                    const Key k = cur_src[i];
-                    const usize b = as<usize>((k >> shift) & Key{0xFFu});
-                    data[off[b]++] = Traits::decode_fast(k, descend);
+                    if (Traits::is_special_float(data[i])) {
+                        special = true;
+                        break;
+                    }
                 }
-                return;
+                if (special) {
+                    detail::radix_sort_special_float_values<CleanT>(data, count, descend, nan_first, scratch_hint);
+                    return;
+                }
             }
+
+            ArenaTemp scratch = get_scratch(scratch_hint);
+            MutArrayRef<Key> buf_b_ref = scratch.alloc_slice<Key>(count, kCacheLineSize);
+            Key* buf_a = reinterpret_cast<Key*>(data);
+            Key* buf_b = buf_b_ref.data();
+
+            usize hist[kPasses][256]{};
             for (usize i = 0; i < count; ++i) {
-                const Key k = cur_src[i];
-                const usize b = as<usize>((k >> shift) & Key{0xFFu});
-                cur_dst[off[b]++] = k;
+                const Key k = Traits::encode_fast(data[i], descend);
+                buf_a[i] = k;
+                detail::radix_accum_passes<Key>(k, hist);
             }
-            keel::swap(cur_src, cur_dst);
-        }
 
-        for (usize i = 0; i < count; ++i) {
-            data[i] = Traits::decode_fast(cur_src[i], descend);
-        }
-        return;
-    }
-
-    // Parallel SPMD team radix sort for large arrays (count >= 65536).
-    ArenaTemp scratch = get_scratch(scratch_hint);
-    MutArrayRef<Key> buf_b_ref = scratch.alloc_slice<Key>(count, kCacheLineSize);
-    using Work = detail::RadixThreadWork<Key>;
-    MutArrayRef<Work> work_slice = scratch.alloc_slice<Work>(as<usize>(req_threads), kCacheLineSize);
-
-    Key* buf_a = reinterpret_cast<Key*>(data);
-    Key* buf_b = buf_b_ref.data();
-    Work* work = work_slice.data();
-
-    Atomic<u32> any_special{0u};
-    u8 active_passes[kPasses]{};
-    usize num_active = 0u;
-
-    parallel_team(req_threads, [&](u32 tid, u32 nt, TeamBarrier& barrier) noexcept {
-        u32 sense = 0u;
-        const usize chunk = (count + as<usize>(nt) - 1u) / as<usize>(nt);
-        const usize c0 = min(count, as<usize>(tid) * chunk);
-        const usize c1 = min(count, c0 + chunk);
-
-        Work& my = work[tid];
-        mem_zero(my.all_hist, sizeof(my.all_hist));
-
-        if constexpr (Traits::kIsFloat) {
-            bool local_special = false;
-            for (usize i = c0; i < c1; ++i) {
-                if (Traits::is_special_float(data[i])) {
-                    local_special = true;
-                    break;
-                }
-            }
-            if (local_special) {
-                any_special.store(1u, MemoryOrder::Relaxed);
-            }
-            barrier.wait(sense);
-            if (any_special.load(MemoryOrder::Relaxed) != 0u) {
-                return;
-            }
-        }
-
-        for (usize i = c0; i < c1; ++i) {
-            const Key k = Traits::encode_fast(data[i], descend);
-            buf_a[i] = k;
-            detail::radix_accum_passes<Key>(k, my.all_hist);
-        }
-
-        barrier.wait(sense);
-
-        if (tid == 0u) {
-            num_active = 0u;
+            u8 active[kPasses]{};
+            usize num_active = 0u;
             for (usize p = 0; p < kPasses; ++p) {
                 bool trivial = false;
                 for (usize b = 0; b < 256u; ++b) {
-                    usize tot = 0u;
-                    for (u32 t = 0; t < nt; ++t) {
-                        tot += work[t].all_hist[p][b];
-                    }
-                    if (tot == count) {
+                    if (hist[p][b] == count) {
                         trivial = true;
                         break;
                     }
                 }
                 if (!trivial) {
-                    active_passes[num_active++] = as<u8>(p);
+                    active[num_active++] = as<u8>(p);
                 }
             }
-            if (num_active > 0u) {
-                const usize p0 = as<usize>(active_passes[0]);
-                usize running = 0u;
+
+            Key* cur_src = buf_a;
+            Key* cur_dst = buf_b;
+            for (usize ap = 0; ap < num_active; ++ap) {
+                const usize p = as<usize>(active[ap]);
+                const u32 shift = as<u32>(p * 8u);
+                usize off[256];
+                usize sum = 0u;
                 for (usize b = 0; b < 256u; ++b) {
-                    for (u32 t = 0; t < nt; ++t) {
-                        work[t].pass_off[b] = running;
-                        running += work[t].all_hist[p0][b];
-                    }
+                    off[b] = sum;
+                    sum += hist[p][b];
                 }
+                const bool final_into_data = (ap + 1u == num_active) && (cur_dst == buf_a);
+                if (final_into_data) {
+                    for (usize i = 0; i < count; ++i) {
+                        const Key k = cur_src[i];
+                        const usize b = as<usize>((k >> shift) & Key{0xFFu});
+                        data[off[b]++] = Traits::decode_fast(k, descend);
+                    }
+                    return;
+                }
+                for (usize i = 0; i < count; ++i) {
+                    const Key k = cur_src[i];
+                    const usize b = as<usize>((k >> shift) & Key{0xFFu});
+                    cur_dst[off[b]++] = k;
+                }
+                keel::swap(cur_src, cur_dst);
             }
+
+            for (usize i = 0; i < count; ++i) {
+                data[i] = Traits::decode_fast(cur_src[i], descend);
+            }
+            return;
         }
 
-        barrier.wait(sense);
+        // Parallel SPMD team radix sort for large arrays (count >= 65536).
+        ArenaTemp scratch = get_scratch(scratch_hint);
+        MutArrayRef<Key> buf_b_ref = scratch.alloc_slice<Key>(count, kCacheLineSize);
+        using Work = detail::RadixThreadWork<Key>;
+        MutArrayRef<Work> work_slice = scratch.alloc_slice<Work>(as<usize>(req_threads), kCacheLineSize);
 
-        Key* cur_src = buf_a;
-        Key* cur_dst = buf_b;
-        bool decoded_in_final_pass = false;
+        Key* buf_a = reinterpret_cast<Key*>(data);
+        Key* buf_b = buf_b_ref.data();
+        Work* work = work_slice.data();
 
-        for (usize ap = 0; ap < num_active; ++ap) {
-            const usize p = as<usize>(active_passes[ap]);
-            const u32 shift = as<u32>(p * 8u);
+        Atomic<u32> any_special{0u};
+        u8 active_passes[kPasses]{};
+        usize num_active = 0u;
 
-            if (ap > 0u) {
-                mem_zero(my.pass_hist, sizeof(my.pass_hist));
+        parallel_team(req_threads, [&](u32 tid, u32 nt, TeamBarrier& barrier) noexcept {
+            u32 sense = 0u;
+            const usize chunk = (count + as<usize>(nt) - 1u) / as<usize>(nt);
+            const usize c0 = min(count, as<usize>(tid) * chunk);
+            const usize c1 = min(count, c0 + chunk);
+
+            Work& my = work[tid];
+            mem_zero(my.all_hist, sizeof(my.all_hist));
+
+            if constexpr (Traits::kIsFloat) {
+                bool local_special = false;
                 for (usize i = c0; i < c1; ++i) {
-                    my.pass_hist[as<usize>((cur_src[i] >> shift) & Key{0xFFu})] += 1u;
+                    if (Traits::is_special_float(data[i])) {
+                        local_special = true;
+                        break;
+                    }
+                }
+                if (local_special) {
+                    any_special.store(1u, MemoryOrder::Relaxed);
                 }
                 barrier.wait(sense);
-                if (tid == 0u) {
+                if (any_special.load(MemoryOrder::Relaxed) != 0u) {
+                    return;
+                }
+            }
+
+            for (usize i = c0; i < c1; ++i) {
+                const Key k = Traits::encode_fast(data[i], descend);
+                buf_a[i] = k;
+                detail::radix_accum_passes<Key>(k, my.all_hist);
+            }
+
+            barrier.wait(sense);
+
+            if (tid == 0u) {
+                num_active = 0u;
+                for (usize p = 0; p < kPasses; ++p) {
+                    bool trivial = false;
+                    for (usize b = 0; b < 256u; ++b) {
+                        usize tot = 0u;
+                        for (u32 t = 0; t < nt; ++t) {
+                            tot += work[t].all_hist[p][b];
+                        }
+                        if (tot == count) {
+                            trivial = true;
+                            break;
+                        }
+                    }
+                    if (!trivial) {
+                        active_passes[num_active++] = as<u8>(p);
+                    }
+                }
+                if (num_active > 0u) {
+                    const usize p0 = as<usize>(active_passes[0]);
                     usize running = 0u;
                     for (usize b = 0; b < 256u; ++b) {
                         for (u32 t = 0; t < nt; ++t) {
                             work[t].pass_off[b] = running;
-                            running += work[t].pass_hist[b];
+                            running += work[t].all_hist[p0][b];
                         }
-                    }
-                }
-                barrier.wait(sense);
-            }
-
-            const bool final_into_data = (ap + 1u == num_active) && (cur_dst == buf_a);
-            mem_zero(my.wc_cnt, sizeof(my.wc_cnt));
-
-            if (final_into_data) {
-                for (usize i = c0; i < c1; ++i) {
-                    const Key k = cur_src[i];
-                    const usize b = as<usize>((k >> shift) & Key{0xFFu});
-                    const usize c = as<usize>(my.wc_cnt[b]);
-                    my.wc_keys[b][c] = k;
-                    if (c + 1u == detail::kRadixWcCap) {
-                        const usize dst_pos = my.pass_off[b];
-                        for (usize j = 0; j < detail::kRadixWcCap; ++j) {
-                            data[dst_pos + j] = Traits::decode_fast(my.wc_keys[b][j], descend);
-                        }
-                        my.pass_off[b] = dst_pos + detail::kRadixWcCap;
-                        my.wc_cnt[b] = 0u;
-                    } else {
-                        my.wc_cnt[b] = as<u8>(c + 1u);
-                    }
-                }
-                for (usize b = 0; b < 256u; ++b) {
-                    const usize rem = as<usize>(my.wc_cnt[b]);
-                    if (rem > 0u) {
-                        const usize dst_pos = my.pass_off[b];
-                        for (usize j = 0; j < rem; ++j) {
-                            data[dst_pos + j] = Traits::decode_fast(my.wc_keys[b][j], descend);
-                        }
-                    }
-                }
-                decoded_in_final_pass = true;
-            } else {
-                for (usize i = c0; i < c1; ++i) {
-                    const Key k = cur_src[i];
-                    const usize b = as<usize>((k >> shift) & Key{0xFFu});
-                    const usize c = as<usize>(my.wc_cnt[b]);
-                    my.wc_keys[b][c] = k;
-                    if (c + 1u == detail::kRadixWcCap) {
-                        const usize dst_pos = my.pass_off[b];
-                        mem_copy(cur_dst + dst_pos, my.wc_keys[b], detail::kRadixWcCap * sizeof(Key));
-                        my.pass_off[b] = dst_pos + detail::kRadixWcCap;
-                        my.wc_cnt[b] = 0u;
-                    } else {
-                        my.wc_cnt[b] = as<u8>(c + 1u);
-                    }
-                }
-                for (usize b = 0; b < 256u; ++b) {
-                    const usize rem = as<usize>(my.wc_cnt[b]);
-                    if (rem > 0u) {
-                        const usize dst_pos = my.pass_off[b];
-                        mem_copy(cur_dst + dst_pos, my.wc_keys[b], rem * sizeof(Key));
                     }
                 }
             }
 
             barrier.wait(sense);
-            keel::swap(cur_src, cur_dst);
-        }
 
-        if (!decoded_in_final_pass) {
-            for (usize i = c0; i < c1; ++i) {
-                data[i] = Traits::decode_fast(cur_src[i], descend);
+            Key* cur_src = buf_a;
+            Key* cur_dst = buf_b;
+            bool decoded_in_final_pass = false;
+
+            for (usize ap = 0; ap < num_active; ++ap) {
+                const usize p = as<usize>(active_passes[ap]);
+                const u32 shift = as<u32>(p * 8u);
+
+                if (ap > 0u) {
+                    mem_zero(my.pass_hist, sizeof(my.pass_hist));
+                    for (usize i = c0; i < c1; ++i) {
+                        my.pass_hist[as<usize>((cur_src[i] >> shift) & Key{0xFFu})] += 1u;
+                    }
+                    barrier.wait(sense);
+                    if (tid == 0u) {
+                        usize running = 0u;
+                        for (usize b = 0; b < 256u; ++b) {
+                            for (u32 t = 0; t < nt; ++t) {
+                                work[t].pass_off[b] = running;
+                                running += work[t].pass_hist[b];
+                            }
+                        }
+                    }
+                    barrier.wait(sense);
+                }
+
+                const bool final_into_data = (ap + 1u == num_active) && (cur_dst == buf_a);
+                mem_zero(my.wc_cnt, sizeof(my.wc_cnt));
+
+                if (final_into_data) {
+                    for (usize i = c0; i < c1; ++i) {
+                        const Key k = cur_src[i];
+                        const usize b = as<usize>((k >> shift) & Key{0xFFu});
+                        const usize c = as<usize>(my.wc_cnt[b]);
+                        my.wc_keys[b][c] = k;
+                        if (c + 1u == detail::kRadixWcCap) {
+                            const usize dst_pos = my.pass_off[b];
+                            for (usize j = 0; j < detail::kRadixWcCap; ++j) {
+                                data[dst_pos + j] = Traits::decode_fast(my.wc_keys[b][j], descend);
+                            }
+                            my.pass_off[b] = dst_pos + detail::kRadixWcCap;
+                            my.wc_cnt[b] = 0u;
+                        } else {
+                            my.wc_cnt[b] = as<u8>(c + 1u);
+                        }
+                    }
+                    for (usize b = 0; b < 256u; ++b) {
+                        const usize rem = as<usize>(my.wc_cnt[b]);
+                        if (rem > 0u) {
+                            const usize dst_pos = my.pass_off[b];
+                            for (usize j = 0; j < rem; ++j) {
+                                data[dst_pos + j] = Traits::decode_fast(my.wc_keys[b][j], descend);
+                            }
+                        }
+                    }
+                    decoded_in_final_pass = true;
+                } else {
+                    for (usize i = c0; i < c1; ++i) {
+                        const Key k = cur_src[i];
+                        const usize b = as<usize>((k >> shift) & Key{0xFFu});
+                        const usize c = as<usize>(my.wc_cnt[b]);
+                        my.wc_keys[b][c] = k;
+                        if (c + 1u == detail::kRadixWcCap) {
+                            const usize dst_pos = my.pass_off[b];
+                            mem_copy(cur_dst + dst_pos, my.wc_keys[b], detail::kRadixWcCap * sizeof(Key));
+                            my.pass_off[b] = dst_pos + detail::kRadixWcCap;
+                            my.wc_cnt[b] = 0u;
+                        } else {
+                            my.wc_cnt[b] = as<u8>(c + 1u);
+                        }
+                    }
+                    for (usize b = 0; b < 256u; ++b) {
+                        const usize rem = as<usize>(my.wc_cnt[b]);
+                        if (rem > 0u) {
+                            const usize dst_pos = my.pass_off[b];
+                            mem_copy(cur_dst + dst_pos, my.wc_keys[b], rem * sizeof(Key));
+                        }
+                    }
+                }
+
+                barrier.wait(sense);
+                keel::swap(cur_src, cur_dst);
+            }
+
+            if (!decoded_in_final_pass) {
+                for (usize i = c0; i < c1; ++i) {
+                    data[i] = Traits::decode_fast(cur_src[i], descend);
+                }
+            }
+        });
+
+        if constexpr (Traits::kIsFloat) {
+            if (any_special.load(MemoryOrder::Relaxed) != 0u) {
+                scratch.release();
+                detail::radix_sort_special_float_values<CleanT>(data, count, descend, nan_first, scratch_hint);
             }
         }
-    });
-
-    if constexpr (Traits::kIsFloat) {
-        if (any_special.load(MemoryOrder::Relaxed) != 0u) {
-            scratch.release();
-            detail::radix_sort_special_float_values<CleanT>(data, count, descend, nan_first, scratch_hint);
-        }
-    }
+    } // kPasses > 1u
 }
 
 template <RadixSortable T>

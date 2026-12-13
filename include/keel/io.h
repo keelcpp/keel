@@ -186,8 +186,7 @@ public:
 
     // Overwrites `data.size()` bytes at `offset` (`offset + data.size() <= position()`) without moving `position()`.
     [[nodiscard]] virtual Error write_at(u64 offset, ByteRef data) {
-        (void)offset;
-        (void)data;
+        keel::unused(offset, data);
         return Error{ErrorCode::NotSupported, 0};
     }
 

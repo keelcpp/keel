@@ -143,16 +143,16 @@ inline Error read_urandom(MutArrayRef<u8> out) noexcept {
         if (n < 0) {
             if (errno == EINTR) continue;
             const Error err = detail::errno_to_keel(errno);
-            (void)::close(fd);
+            keel::discard(::close(fd));
             return err;
         }
         if (n == 0) {
-            (void)::close(fd);
+            keel::discard(::close(fd));
             return Error{ErrorCode::IoError, 0};
         }
         off += as<usize>(n);
     }
-    (void)::close(fd);
+    keel::discard(::close(fd));
     return Error::ok();
 }
 

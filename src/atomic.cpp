@@ -25,7 +25,7 @@ inline void msvc_hw_barrier_seq_cst() noexcept {
     __dmb(_ARM_BARRIER_ISH);
 #else
     volatile long dummy = 0;
-    (void)_InterlockedOr(&dummy, 0);
+    keel::discard(_InterlockedOr(&dummy, 0));
 #endif
 }
 
@@ -68,7 +68,7 @@ u64 atomic_raw_load(const u64* ptr, MemoryOrder order) noexcept {
     if (order != MemoryOrder::Relaxed) msvc_hw_barrier_acq_rel();
     return v;
 #else
-    (void)order;
+    keel::unused(order);
     return static_cast<u64>(
         _InterlockedCompareExchange64(reinterpret_cast<volatile __int64*>(const_cast<u64*>(ptr)), 0, 0));
 #endif
@@ -76,7 +76,7 @@ u64 atomic_raw_load(const u64* ptr, MemoryOrder order) noexcept {
 
 void atomic_raw_store(u8* ptr, u8 val, MemoryOrder order) noexcept {
     if (order == MemoryOrder::SeqCst) {
-        (void)_InterlockedExchange8(reinterpret_cast<volatile char*>(ptr), static_cast<char>(val));
+        keel::discard(_InterlockedExchange8(reinterpret_cast<volatile char*>(ptr), static_cast<char>(val)));
     } else {
         if (order != MemoryOrder::Relaxed) msvc_hw_barrier_acq_rel();
         __iso_volatile_store8(reinterpret_cast<volatile __int8*>(ptr), static_cast<__int8>(val));
@@ -85,7 +85,7 @@ void atomic_raw_store(u8* ptr, u8 val, MemoryOrder order) noexcept {
 
 void atomic_raw_store(u16* ptr, u16 val, MemoryOrder order) noexcept {
     if (order == MemoryOrder::SeqCst) {
-        (void)_InterlockedExchange16(reinterpret_cast<volatile short*>(ptr), static_cast<short>(val));
+        keel::discard(_InterlockedExchange16(reinterpret_cast<volatile short*>(ptr), static_cast<short>(val)));
     } else {
         if (order != MemoryOrder::Relaxed) msvc_hw_barrier_acq_rel();
         __iso_volatile_store16(reinterpret_cast<volatile __int16*>(ptr), static_cast<__int16>(val));
@@ -94,7 +94,7 @@ void atomic_raw_store(u16* ptr, u16 val, MemoryOrder order) noexcept {
 
 void atomic_raw_store(u32* ptr, u32 val, MemoryOrder order) noexcept {
     if (order == MemoryOrder::SeqCst) {
-        (void)_InterlockedExchange(reinterpret_cast<volatile long*>(ptr), static_cast<long>(val));
+        keel::discard(_InterlockedExchange(reinterpret_cast<volatile long*>(ptr), static_cast<long>(val)));
     } else {
         if (order != MemoryOrder::Relaxed) msvc_hw_barrier_acq_rel();
         __iso_volatile_store32(reinterpret_cast<volatile __int32*>(ptr), static_cast<__int32>(val));
@@ -104,14 +104,14 @@ void atomic_raw_store(u32* ptr, u32 val, MemoryOrder order) noexcept {
 void atomic_raw_store(u64* ptr, u64 val, MemoryOrder order) noexcept {
 #if defined(_M_X64) || defined(_M_ARM64)
     if (order == MemoryOrder::SeqCst) {
-        (void)_InterlockedExchange64(reinterpret_cast<volatile __int64*>(ptr), static_cast<__int64>(val));
+        keel::discard(_InterlockedExchange64(reinterpret_cast<volatile __int64*>(ptr), static_cast<__int64>(val)));
     } else {
         if (order != MemoryOrder::Relaxed) msvc_hw_barrier_acq_rel();
         __iso_volatile_store64(reinterpret_cast<volatile __int64*>(ptr), static_cast<__int64>(val));
     }
 #else
-    (void)order;
-    (void)_InterlockedExchange64(reinterpret_cast<volatile __int64*>(ptr), static_cast<__int64>(val));
+    keel::unused(order);
+    keel::discard(_InterlockedExchange64(reinterpret_cast<volatile __int64*>(ptr), static_cast<__int64>(val)));
 #endif
 }
 

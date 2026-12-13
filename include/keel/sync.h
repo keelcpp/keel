@@ -243,7 +243,7 @@ public:
             if (now >= deadline_ns) return pred();
             const u64 diff = deadline_ns - now;
             const u64 rem_ms = (diff > Limits<u64>::kMax - 999999ULL) ? (diff / 1000000ULL) : ((diff + 999999ULL) / 1000000ULL);
-            (void)wait_for_ms(m, rem_ms);
+            keel::discard(wait_for_ms(m, rem_ms));
         }
         return true;
     }

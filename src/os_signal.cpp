@@ -102,14 +102,13 @@ static void dispatch_control_signal(OsSignal sig) noexcept {
 #if defined(_WIN32)
     const usize ev = g_win_event.load(MemoryOrder::Acquire);
     if (ev != 0u) {
-        (void)SetEvent(reinterpret_cast<HANDLE>(ev));
+        keel::discard(SetEvent(reinterpret_cast<HANDLE>(ev)));
     }
 #elif !defined(__EMSCRIPTEN__)
     const i32 wr = g_pipe_wr.load(MemoryOrder::Acquire);
     if (wr >= 0) {
         const u8 b = as<u8>(sig);
-        const isize r = ::write(wr, &b, 1u);
-        (void)r;
+        keel::discard(::write(wr, &b, 1u));
     }
 #endif
 }
@@ -157,7 +156,7 @@ static void update_win_ctrl_handler_locked() noexcept {
             g_win_ctrl_installed = true;
         }
     } else if (!need && g_win_ctrl_installed) {
-        (void)SetConsoleCtrlHandler(&win_console_ctrl_handler, FALSE);
+        keel::discard(SetConsoleCtrlHandler(&win_console_ctrl_handler, FALSE));
         g_win_ctrl_installed = false;
     }
 }
@@ -268,9 +267,9 @@ static void ensure_wake_pipe_locked() noexcept {
     if (::pipe(fds) != 0) return;
     for (int k = 0; k < 2; ++k) {
         const int fd_flags = ::fcntl(fds[k], F_GETFD, 0);
-        if (fd_flags >= 0) (void)::fcntl(fds[k], F_SETFD, fd_flags | FD_CLOEXEC);
+        if (fd_flags >= 0) keel::discard(::fcntl(fds[k], F_SETFD, fd_flags | FD_CLOEXEC));
         const int fl_flags = ::fcntl(fds[k], F_GETFL, 0);
-        if (fl_flags >= 0) (void)::fcntl(fds[k], F_SETFL, fl_flags | O_NONBLOCK);
+        if (fl_flags >= 0) keel::discard(::fcntl(fds[k], F_SETFL, fl_flags | O_NONBLOCK));
     }
     g_pipe_rd.store(fds[0], MemoryOrder::Release);
     g_pipe_wr.store(fds[1], MemoryOrder::Release);
@@ -310,7 +309,7 @@ static void restore_posix_control_locked(OsSignal sig) noexcept {
     const i32 signo = to_posix_signo(sig);
     if (signo <= 0) return;
     if (g_have_prev_ctrl_sa[idx]) {
-        (void)::sigaction(signo, &g_prev_ctrl_sa[idx], nullptr);
+        keel::discard(::sigaction(signo, &g_prev_ctrl_sa[idx], nullptr));
         g_have_prev_ctrl_sa[idx] = false;
     }
 }
@@ -339,12 +338,12 @@ static void posix_crash_handler(int signo, siginfo_t* si, void* uctx) noexcept {
         struct sigaction dfl{};
         dfl.sa_handler = SIG_DFL;
         sigemptyset(&dfl.sa_mask);
-        (void)::sigaction(signo, &dfl, nullptr);
+        keel::discard(::sigaction(signo, &dfl, nullptr));
         sigset_t set{};
         sigemptyset(&set);
         sigaddset(&set, signo);
-        (void)::sigprocmask(SIG_UNBLOCK, &set, nullptr);
-        (void)::raise(signo);
+        keel::discard(::sigprocmask(SIG_UNBLOCK, &set, nullptr));
+        keel::discard(::raise(signo));
         ::_exit(128 + signo);
     }
 
@@ -373,13 +372,13 @@ static void posix_crash_handler(int signo, siginfo_t* si, void* uctx) noexcept {
     struct sigaction dfl{};
     dfl.sa_handler = SIG_DFL;
     sigemptyset(&dfl.sa_mask);
-    (void)::sigaction(signo, &dfl, nullptr);
+    keel::discard(::sigaction(signo, &dfl, nullptr));
 
     sigset_t set{};
     sigemptyset(&set);
     sigaddset(&set, signo);
-    (void)::sigprocmask(SIG_UNBLOCK, &set, nullptr);
-    (void)::raise(signo);
+    keel::discard(::sigprocmask(SIG_UNBLOCK, &set, nullptr));
+    keel::discard(::raise(signo));
     ::_exit(128 + signo);
 }
 
@@ -426,7 +425,7 @@ OsSignalGuard OsSignalGuard::subscribe(OsSignalMask mask, OsSignalCallback cb, v
 #elif !defined(__EMSCRIPTEN__)
             install_posix_control_locked(sig);
 #else
-            (void)sig;
+            keel::unused(sig);
 #endif
         }
     }
@@ -467,7 +466,7 @@ void OsSignalGuard::reset() noexcept {
 #elif !defined(__EMSCRIPTEN__)
                 restore_posix_control_locked(sig);
 #else
-                (void)sig;
+                keel::unused(sig);
 #endif
             }
         }
@@ -532,7 +531,7 @@ Optional<OsSignal> os_signal_wait_for_ms(OsSignalMask mask, u64 timeout_ms) noex
     const u64 deadline = infinite ? 0u : (monotonic_ms() + timeout_ms);
     while (true) {
         if (auto got = os_signal_take(mask)) return got;
-        (void)ResetEvent(ev);
+        keel::discard(ResetEvent(ev));
         if (auto got = os_signal_take(mask)) return got;
 
         DWORD wait_ms = INFINITE;
@@ -587,7 +586,7 @@ Optional<OsSignal> os_signal_wait_for_ms(OsSignalMask mask, u64 timeout_ms) noex
 
 Error os_signal_ignore(OsSignal sig) noexcept {
 #if defined(__EMSCRIPTEN__) || defined(_WIN32)
-    (void)sig;
+    keel::unused(sig);
     return Error::ok();
 #else
     const i32 signo = detail::os_sig_impl::to_posix_signo(sig);
@@ -604,7 +603,7 @@ Error os_signal_ignore(OsSignal sig) noexcept {
 
 Error os_signal_restore_default(OsSignal sig) noexcept {
 #if defined(__EMSCRIPTEN__) || defined(_WIN32)
-    (void)sig;
+    keel::unused(sig);
     return Error::ok();
 #else
     const i32 signo = detail::os_sig_impl::to_posix_signo(sig);
@@ -644,7 +643,7 @@ void os_signal_write_stderr(StringRef msg) noexcept {
     HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
     if (h != nullptr && h != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
-        (void)WriteFile(h, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr);
+        keel::discard(WriteFile(h, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr));
     }
 #else
     const char* p = msg.data();
@@ -701,7 +700,7 @@ void os_crash_write_default_report(const OsCrashInfo& info, bool include_backtra
 
 Error os_crash_install_handler(const OsCrashOptions& opts) noexcept {
 #if defined(__EMSCRIPTEN__)
-    (void)opts;
+    keel::unused(opts);
     return Error{ErrorCode::NotSupported, 0};
 #elif defined(_WIN32)
     using namespace detail::os_sig_impl;
@@ -710,7 +709,7 @@ Error os_crash_install_handler(const OsCrashOptions& opts) noexcept {
     g_in_crash.store(0u, MemoryOrder::Release);
     if (opts.install_alt_stack) {
         ULONG guarantee = 32768;
-        (void)SetThreadStackGuarantee(&guarantee);
+        keel::discard(SetThreadStackGuarantee(&guarantee));
     }
     if (g_crash_installed.load(MemoryOrder::Acquire) == 0u) {
 #if defined(_MSC_VER)
@@ -736,7 +735,7 @@ Error os_crash_install_handler(const OsCrashOptions& opts) noexcept {
     // before any crash occurs (avoiding dlopen/malloc inside a SIGSEGV handler).
     if (opts.print_backtrace) {
         void* warmup[4];
-        (void)::backtrace(warmup, 4);
+        keel::discard(::backtrace(warmup, 4));
     }
 #endif
 
@@ -776,7 +775,7 @@ void os_crash_uninstall_handler() noexcept {
     using namespace detail::os_sig_impl;
     LockGuard<Mutex> lock(g_crash_mutex);
     if (g_crash_installed.exchange(0u, MemoryOrder::AcqRel) != 0u) {
-        (void)SetUnhandledExceptionFilter(g_prev_uef);
+        keel::discard(SetUnhandledExceptionFilter(g_prev_uef));
         g_prev_uef = nullptr;
         if (g_prev_sigabrt) {
             std::signal(SIGABRT, g_prev_sigabrt);
@@ -790,7 +789,7 @@ void os_crash_uninstall_handler() noexcept {
     if (g_crash_installed.exchange(0u, MemoryOrder::AcqRel) != 0u) {
         for (usize i = 0; i < kCrashPosixCount; ++i) {
             if (g_have_prev_crash_sa[i]) {
-                (void)::sigaction(kCrashPosixSignals[i], &g_prev_crash_sa[i], nullptr);
+                keel::discard(::sigaction(kCrashPosixSignals[i], &g_prev_crash_sa[i], nullptr));
                 g_have_prev_crash_sa[i] = false;
             }
         }

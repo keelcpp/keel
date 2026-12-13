@@ -16,13 +16,13 @@ namespace keel {
 
 #if defined(KEEL_SYNC_BACKEND_NONE)
 
-Mutex::Mutex() noexcept { (void)m_storage; }
+Mutex::Mutex() noexcept { keel::unused(m_storage); }
 Mutex::~Mutex() noexcept = default;
 void Mutex::lock() noexcept {}
 bool Mutex::try_lock() noexcept { return true; }
 void Mutex::unlock() noexcept {}
 
-SharedMutex::SharedMutex() noexcept { (void)m_storage; }
+SharedMutex::SharedMutex() noexcept { keel::unused(m_storage); }
 SharedMutex::~SharedMutex() noexcept = default;
 void SharedMutex::lock() noexcept {}
 bool SharedMutex::try_lock() noexcept { return true; }
@@ -31,7 +31,7 @@ void SharedMutex::lock_shared() noexcept {}
 bool SharedMutex::try_lock_shared() noexcept { return true; }
 void SharedMutex::unlock_shared() noexcept {}
 
-CondVar::CondVar() noexcept { (void)m_storage; }
+CondVar::CondVar() noexcept { keel::unused(m_storage); }
 CondVar::~CondVar() noexcept = default;
 void CondVar::wait(Mutex&) noexcept {}
 bool CondVar::wait_for_ms(Mutex&, u64) noexcept { return false; }

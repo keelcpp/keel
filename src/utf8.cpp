@@ -139,7 +139,7 @@ usize utf8_codepoint_count(StringRef str) noexcept {
     usize offset = 0;
     usize count = 0;
     while (offset < str.size()) {
-        (void)utf8_decode_next(str, offset);
+        keel::discard(utf8_decode_next(str, offset));
         ++count;
     }
     return count;
@@ -322,7 +322,7 @@ Optional<Utf8ByteRange> utf8_find_case_insensitive_range(
         if (matched) {
             return Utf8ByteRange{match_start, h_cursor};
         }
-        (void)utf8_decode_next(haystack, h_start);
+        keel::discard(utf8_decode_next(haystack, h_start));
     }
     return kNullOpt;
 }

@@ -601,19 +601,19 @@ Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
 #endif
     }
     if (had_existing && write_err.is_ok()) {
-        (void)::fchmod(fd, existing_st.st_mode & 0777u);
+        keel::discard(::fchmod(fd, existing_st.st_mode & 0777u));
     }
     if (::close(fd) != 0 && write_err.is_ok()) {
         write_err = detail::errno_to_keel(errno);
     }
     if (write_err.is_err()) {
-        (void)::unlink(ctmp.c_str());
+        keel::discard(::unlink(ctmp.c_str()));
         return write_err;
     }
 
     if (std::rename(ctmp.c_str(), ctarget.c_str()) != 0) {
         const Error ren_err = detail::errno_to_keel(errno);
-        (void)::unlink(ctmp.c_str());
+        keel::discard(::unlink(ctmp.c_str()));
         return ren_err;
     }
 #if !defined(__EMSCRIPTEN__)
@@ -629,8 +629,8 @@ Error fs_write_file_atomic(StringRef path, ArrayRef<u8> data) noexcept {
 #endif
         const int dir_fd = ::open(cdir.c_str(), dir_flags);
         if (dir_fd >= 0) {
-            (void)::fsync(dir_fd);
-            (void)::close(dir_fd);
+            keel::discard(::fsync(dir_fd));
+            keel::discard(::close(dir_fd));
         }
     }
 #endif

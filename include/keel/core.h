@@ -70,8 +70,18 @@ namespace detail {
 [[nodiscard]] constexpr bool eval_assert_cond(bool cond) noexcept { return cond; }
 } // namespace detail
 
+// Explicitly marks parameters, variables, or padding fields as intentionally unused
+// (accepts lvalues, rvalues, const, volatile, move-only types, and arrays; zero overhead).
+template <typename... Ts>
+constexpr void unused(Ts&&...) noexcept {}
+
+// Explicitly discards a non-void (e.g. [[nodiscard]]) return value evaluated for side effects.
+// Intentionally rejects void-returning expressions at compile time.
+template <typename T>
+constexpr void discard(T&&) noexcept {}
+
 #if defined(KEEL_DISABLE_ASSERTS)
-#define KEEL_ASSERT(cond) ((void)0)
+#define KEEL_ASSERT(cond) ::keel::unused(sizeof(static_cast<bool>(cond)))
 #else
 #define KEEL_ASSERT(cond)                                                                                              \
     do {                                                                                                               \
@@ -82,13 +92,13 @@ namespace detail {
 #endif
 
 #if defined(KEEL_NO_BOUNDS_CHECK) || defined(KEEL_DISABLE_ASSERTS)
-#define KEEL_BOUNDS_ASSERT(cond) ((void)0)
+#define KEEL_BOUNDS_ASSERT(cond) ::keel::unused(sizeof(static_cast<bool>(cond)))
 #else
 #define KEEL_BOUNDS_ASSERT(cond) KEEL_ASSERT(cond)
 #endif
 
 #if defined(NDEBUG) || defined(KEEL_DISABLE_ASSERTS)
-#define KEEL_DEBUG_ASSERT(cond) ((void)0)
+#define KEEL_DEBUG_ASSERT(cond) ::keel::unused(sizeof(static_cast<bool>(cond)))
 #else
 #define KEEL_DEBUG_ASSERT(cond) KEEL_ASSERT(cond)
 #endif

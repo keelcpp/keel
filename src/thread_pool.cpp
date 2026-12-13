@@ -374,7 +374,7 @@ struct TeamPoolExitHook {
     alignas(GlobalTeamPool) static u8 s_storage[sizeof(GlobalTeamPool)];
     static GlobalTeamPool* s_pool = ::new (static_cast<void*>(s_storage)) GlobalTeamPool();
     static TeamPoolExitHook s_exit_hook(s_pool);
-    (void)s_exit_hook;
+    keel::unused(s_exit_hook);
     return *s_pool;
 }
 
@@ -387,7 +387,7 @@ bool in_parallel_region() noexcept { return detail::tp::t_in_parallel; }
 void parallel_team(u32 num_threads, FunctionRef<void(u32 tid, u32 num_threads, TeamBarrier& barrier)> fn) noexcept {
     if (!fn) return;
 #if defined(KEEL_TP_BACKEND_NONE)
-    (void)num_threads;
+    keel::unused(num_threads);
     detail::tp::InParallelGuard guard;
     TeamBarrier single(1u);
     fn(0u, 1u, single);
@@ -554,7 +554,7 @@ ThreadPool& ThreadPool::global() {
     alignas(ThreadPool) static u8 s_storage[sizeof(ThreadPool)];
     static ThreadPool* s_pool = ::new (static_cast<void*>(s_storage)) ThreadPool(0, default_allocator());
     static ExitHook s_exit_hook(s_pool);
-    (void)s_exit_hook;
+    keel::unused(s_exit_hook);
     return *s_pool;
 }
 
@@ -562,7 +562,7 @@ ThreadPool::ThreadPool(u32 num_workers, Allocator* alloc)
     : m_alloc(alloc ? alloc : default_allocator()) {
     const u32 target = (num_workers == 0) ? sys_available_cpu_count() : num_workers;
 #if defined(KEEL_TP_BACKEND_NONE)
-    (void)target;
+    keel::unused(target);
     m_num_workers = 1;
 #else
     if (target <= 1) {
@@ -668,7 +668,7 @@ void ThreadPool::run(usize count, FunctionRef<void(usize begin, usize end)> fn, 
     if (count == 0 || !fn) return;
 
 #if defined(KEEL_TP_BACKEND_NONE)
-    (void)max_workers;
+    keel::unused(max_workers);
     detail::tp::InParallelGuard in_pool_guard;
     fn(0, count);
 #else

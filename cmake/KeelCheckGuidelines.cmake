@@ -59,6 +59,20 @@ else()
     endif()
 endif()
 
+# Normalize KG_BAN_VOID_CAST to ALL / HEADERS_ONLY / OFF
+if(NOT DEFINED KG_BAN_VOID_CAST)
+    set(_BAN_VOID_CAST_MODE "ALL")
+else()
+    string(TOUPPER "${KG_BAN_VOID_CAST}" _BVC_UPPER)
+    if(_BVC_UPPER STREQUAL "ON" OR _BVC_UPPER STREQUAL "TRUE" OR _BVC_UPPER STREQUAL "1" OR _BVC_UPPER STREQUAL "ALL")
+        set(_BAN_VOID_CAST_MODE "ALL")
+    elseif(_BVC_UPPER STREQUAL "HEADERS_ONLY")
+        set(_BAN_VOID_CAST_MODE "HEADERS_ONLY")
+    else()
+        set(_BAN_VOID_CAST_MODE "OFF")
+    endif()
+endif()
+
 # Normalize KG_BAN_PLATFORM_MACROS to ALL / HEADERS_ONLY / OFF (defaults to OFF for OS-abstraction layers)
 if(NOT DEFINED KG_BAN_PLATFORM_MACROS)
     set(_BAN_PLAT_MACROS_MODE "OFF")
@@ -460,6 +474,9 @@ set(FORBIDDEN_C_STDLIB_CALL_REGEX
 set(FORBIDDEN_ARITH_STATIC_CAST_REGEX
     "(^|[^A-Za-z0-9_])static_cast[ \t]*<[ \t]*(const[ \t]+)?(keel::)?(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64)[ \t]*>"
 )
+set(FORBIDDEN_VOID_CAST_REGEX
+    "(\\([ \t]*void[ \t]*\\)|(^|[^A-Za-z0-9_])static_cast[ \t]*<[ \t]*void[ \t]*>)"
+)
 set(FORBIDDEN_PLATFORM_MACRO_REGEX
     "(^|[^A-Za-z0-9_])(_WIN32|_WIN64|WIN32|__WINDOWS__|_MSC_VER|__APPLE__|__MACH__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__|__OpenBSD__|__NetBSD__|__ANDROID__|__EMSCRIPTEN__)([^A-Za-z0-9_]|$)"
 )
@@ -489,8 +506,20 @@ set(ALL_VIOLATIONS "")
 set(CHECKED_COUNT 0)
 set(CACHED_COUNT 0)
 
+# Strip C-style empty parameter lists like `int f(void);` / `void (*cb)(void) noexcept`
+# while preserving void casts like `(void)x`, `else (void)fn()`, and `((void)0)`.
+function(keel_strip_c_void_param_lists INPUT_TEXT OUT_VAR)
+    string(REGEX REPLACE
+        "([A-Za-z0-9_\\)])[ \t]*\\([ \t]*void[ \t]*\\)([ \t]*(\n|\r|;|\\{|\\)|>|,|=|->|const([^A-Za-z0-9_]|$)|noexcept([^A-Za-z0-9_]|$)|override([^A-Za-z0-9_]|$)|final([^A-Za-z0-9_]|$)|$))"
+        "\\1()\\2"
+        _STRIPPED
+        "${INPUT_TEXT}"
+    )
+    set(${OUT_VAR} "${_STRIPPED}" PARENT_SCOPE)
+endfunction()
+
 # Collect all violations inside a single file with exact 1-based line numbers
-function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST CHECK_PLAT_MACROS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
+function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST CHECK_VOID_CAST CHECK_PLAT_MACROS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
     set(_FILE_VIOLS "")
 
     # Preserve exact line numbers even if multiline /* ... */ comments exist
@@ -701,6 +730,17 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
             endif()
         endif()
 
+        if(CHECK_VOID_CAST)
+            keel_strip_c_void_param_lists("${_LINE}" _VOID_LINE)
+            if(_VOID_LINE MATCHES "${FORBIDDEN_VOID_CAST_REGEX}")
+                string(REGEX MATCH "${FORBIDDEN_VOID_CAST_REGEX}" _MVCAST "${_VOID_LINE}")
+                string(STRIP "${_MVCAST}" _MVCAST)
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: forbidden void cast '${_MVCAST}'. Use [[maybe_unused]], keel::unused(...), or keel::discard(...) (annotate C/OS macro boundaries with '// keel-lint: ignore')."
+                )
+            endif()
+        endif()
+
         if(CHECK_PLAT_MACROS)
             if(_LINE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
                 string(REGEX MATCH "(_WIN32|_WIN64|WIN32|__WINDOWS__|_MSC_VER|__APPLE__|__MACH__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__|__OpenBSD__|__NetBSD__|__ANDROID__|__EMSCRIPTEN__)" _MPLAT "${_LINE}")
@@ -743,6 +783,11 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     set(CHECK_ARITH_CAST FALSE)
     if(_BAN_ARITH_CAST_MODE STREQUAL "ALL" OR (_BAN_ARITH_CAST_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
         set(CHECK_ARITH_CAST TRUE)
+    endif()
+
+    set(CHECK_VOID_CAST FALSE)
+    if(_BAN_VOID_CAST_MODE STREQUAL "ALL" OR (_BAN_VOID_CAST_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
+        set(CHECK_VOID_CAST TRUE)
     endif()
 
     set(CHECK_PLAT_MACROS FALSE)
@@ -832,7 +877,7 @@ foreach(FILE_PATH IN LISTS KG_FILES)
             OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
         elseif(CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
-            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
             if(FILE_VIOLS)
                 list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
                 continue()
@@ -870,6 +915,13 @@ foreach(FILE_PATH IN LISTS KG_FILES)
         endif()
     endif()
 
+    if(NOT FILE_HAS_VIOLATION AND CHECK_VOID_CAST)
+        keel_strip_c_void_param_lists("${CLEAN_CODE}" VOID_CHECK_CODE)
+        if(VOID_CHECK_CODE MATCHES "${FORBIDDEN_VOID_CAST_REGEX}")
+            set(FILE_HAS_VIOLATION TRUE)
+        endif()
+    endif()
+
     if(NOT FILE_HAS_VIOLATION AND CHECK_PLAT_MACROS)
         if(CLEAN_CODE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
@@ -877,7 +929,7 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     endif()
 
     if(FILE_HAS_VIOLATION)
-        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
         if(FILE_VIOLS)
             list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
         else()

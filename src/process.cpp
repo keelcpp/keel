@@ -50,7 +50,7 @@ void process_install_interrupt_handler() noexcept {
     static Atomic<u32> s_installed{0};
     if (s_installed.exchange(1, MemoryOrder::AcqRel) == 0) {
         static OsSignalGuard s_guard = OsSignalGuard::subscribe(kOsSignalShutdown);
-        (void)s_guard;
+        keel::unused(s_guard);
     }
 }
 
@@ -426,7 +426,7 @@ static Result<ProcessOutput> run_win32_cmdline(StringRef cmdline_utf8, const Pro
         if (!th) return;
         if (timed_out) {
             for (u32 attempt = 0; attempt < 10u; ++attempt) {
-                (void)CancelSynchronousIo(th);
+                keel::discard(CancelSynchronousIo(th));
                 if (WaitForSingleObject(th, 50u) == WAIT_OBJECT_0) break;
             }
         }
@@ -1029,8 +1029,7 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
 
         if (c_cwd && ::chdir(c_cwd) != 0) {
             int child_err = errno;
-            const ssize_t ignored = ::write(exec_pipe[1], &child_err, sizeof(child_err));
-            (void)ignored;
+            keel::discard(::write(exec_pipe[1], &child_err, sizeof(child_err)));
             ::_exit(127);
         }
 
@@ -1040,8 +1039,7 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
 
         ::execvp(c_argv[0], c_argv.data());
         int child_err = errno;
-        const ssize_t ignored = ::write(exec_pipe[1], &child_err, sizeof(child_err));
-        (void)ignored;
+        keel::discard(::write(exec_pipe[1], &child_err, sizeof(child_err)));
         ::_exit(child_err == ENOENT ? 127 : 126);
     }
 
@@ -1070,9 +1068,9 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
 
     if (in_pipe[1] >= 0) {
         const int fl = ::fcntl(in_pipe[1], F_GETFL, 0);
-        if (fl >= 0) (void)::fcntl(in_pipe[1], F_SETFL, fl | O_NONBLOCK);
+        if (fl >= 0) keel::discard(::fcntl(in_pipe[1], F_SETFL, fl | O_NONBLOCK));
 #if defined(F_SETNOSIGPIPE)
-        (void)::fcntl(in_pipe[1], F_SETNOSIGPIPE, 1);
+        keel::discard(::fcntl(in_pipe[1], F_SETNOSIGPIPE, 1));
 #endif
     }
 
@@ -1158,12 +1156,12 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
                             sigwait(&pipe_mask, &sig);
 #else
                             struct timespec zero_ts{};
-                            (void)::sigtimedwait(&pipe_mask, nullptr, &zero_ts);
-                            (void)sig;
+                            keel::discard(::sigtimedwait(&pipe_mask, nullptr, &zero_ts));
+                            keel::unused(sig);
 #endif
                         }
                     }
-                    (void)::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr);
+                    keel::discard(::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr));
                 }
                 if (wn > 0) {
                     stdin_off += as<usize>(wn);
@@ -1199,7 +1197,7 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
 
     int status = 0;
     if (timed_out) {
-        (void)::kill(pid, SIGKILL);
+        keel::discard(::kill(pid, SIGKILL));
         while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
         return Error{ErrorCode::TimedOut, 0};
     }
@@ -1213,7 +1211,7 @@ Result<ProcessOutput> process_run(ArrayRef<StringRef> argv, const ProcessOptions
                 return detail::errno_to_keel(errno);
             }
             if (monotonic_ns() >= deadline_ns) {
-                (void)::kill(pid, SIGKILL);
+                keel::discard(::kill(pid, SIGKILL));
                 while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
                 return Error{ErrorCode::TimedOut, 0};
             }
@@ -1334,9 +1332,7 @@ ProcessMemoryInfo process_memory_info() noexcept {
     const auto f_text     = next_field();
     const auto f_lib      = next_field();
     const auto f_data     = next_field();
-    (void)f_size;
-    (void)f_text;
-    (void)f_lib;
+    keel::unused(f_size, f_text, f_lib);
     if (!f_resident.has_value()) return ProcessMemoryInfo{};
 
     const u64 rss_pages = *f_resident;
@@ -1420,9 +1416,8 @@ Result<ProcessLock> ProcessLock::try_acquire(StringRef app_id, LockScope scope) 
     const usize pid_len = format_u64(process_id(), pid_buf, sizeof(pid_buf) - 1);
     pid_buf[pid_len] = '\n';
     if (::ftruncate(fd, 0) == 0) {
-        (void)::lseek(fd, 0, SEEK_SET);
-        const ssize_t ignored = ::write(fd, pid_buf, pid_len + 1);
-        (void)ignored;
+        keel::discard(::lseek(fd, 0, SEEK_SET));
+        keel::discard(::write(fd, pid_buf, pid_len + 1));
     }
 
     return ProcessLock(as<usize>(fd) + 1u);
@@ -1492,7 +1487,7 @@ ChildProcess::~ChildProcess() noexcept { close_handle(); }
 void ChildProcess::close_handle() noexcept {
     if (m_handle != 0 && !m_exited) {
         int status = 0;
-        (void)::waitpid(static_cast<pid_t>(m_handle), &status, WNOHANG);
+        keel::discard(::waitpid(static_cast<pid_t>(m_handle), &status, WNOHANG));
     }
     m_handle = 0;
 }
@@ -1550,8 +1545,7 @@ Result<ChildProcess> ChildProcess::spawn(ArrayRef<StringRef> argv, const Process
         ::close(exec_pipe[0]);
         if (c_cwd && ::chdir(c_cwd) != 0) {
             int child_err = errno;
-            const ssize_t ignored = ::write(exec_pipe[1], &child_err, sizeof(child_err));
-            (void)ignored;
+            keel::discard(::write(exec_pipe[1], &child_err, sizeof(child_err)));
             ::_exit(127);
         }
         for (usize i = 0; i < env_names.size(); ++i) {
@@ -1559,8 +1553,7 @@ Result<ChildProcess> ChildProcess::spawn(ArrayRef<StringRef> argv, const Process
         }
         ::execvp(c_argv[0], c_argv.data());
         int child_err = errno;
-        const ssize_t ignored = ::write(exec_pipe[1], &child_err, sizeof(child_err));
-        (void)ignored;
+        keel::discard(::write(exec_pipe[1], &child_err, sizeof(child_err)));
         ::_exit(child_err == ENOENT ? 127 : 126);
     }
 

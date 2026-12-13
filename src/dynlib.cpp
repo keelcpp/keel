@@ -113,10 +113,10 @@ Result<DynLib> DynLib::open(StringRef path, DynLibFlags flags) {
     int mode = has_flag(flags, DynLibFlags::Lazy) ? RTLD_LAZY : RTLD_NOW;
     mode |= has_flag(flags, DynLibFlags::Global) ? RTLD_GLOBAL : RTLD_LOCAL;
 
-    (void)::dlerror(); // Clear any prior error on this thread
+    keel::discard(::dlerror()); // Clear any prior error on this thread
     void* h = ::dlopen(cpath.c_str(), mode);
     if (!h) {
-        (void)::dlerror();
+        keel::discard(::dlerror());
         return Error{ErrorCode::NotFound, 0};
     }
     return DynLib(h);

@@ -129,7 +129,7 @@ CalendarTime utc_time() noexcept {
 void sleep_ns(u64 ns) noexcept {
     if (ns == 0) return;
 #if defined(__EMSCRIPTEN__)
-    (void)ns;
+    keel::unused(ns);
 #elif defined(_WIN32)
     const u64 target = monotonic_ns() + ns;
     for (;;) {

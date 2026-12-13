@@ -543,9 +543,7 @@ inline void linux_populate_topology(CpuTopology& topo) noexcept {
 #if defined(KEEL_SYSINFO_X86)
     x86_fill_caches_fallback(topo, has_l1, has_l2, has_l3);
 #else
-    (void)has_l1;
-    (void)has_l2;
-    (void)has_l3;
+    keel::unused(has_l1, has_l2, has_l3);
 #endif
 }
 
@@ -598,7 +596,7 @@ inline void populate_cpu_topology_once(CpuTopology& topo) noexcept {
     }
 
     DWORD byte_len = 0;
-    (void)GetLogicalProcessorInformationEx(RelationAll, nullptr, &byte_len);
+    keel::discard(GetLogicalProcessorInformationEx(RelationAll, nullptr, &byte_len));
     bool has_l1 = false;
     bool has_l2 = false;
     bool has_l3 = false;
@@ -670,9 +668,7 @@ inline void populate_cpu_topology_once(CpuTopology& topo) noexcept {
 #if defined(KEEL_SYSINFO_X86)
     x86_fill_caches_fallback(topo, has_l1, has_l2, has_l3);
 #else
-    (void)has_l1;
-    (void)has_l2;
-    (void)has_l3;
+    keel::unused(has_l1, has_l2, has_l3);
 #endif
 #elif defined(__linux__)
     linux_populate_topology(topo);

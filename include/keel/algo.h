@@ -628,7 +628,7 @@ constexpr T* swap_ranges(T* first1, T* last1, T* first2) noexcept {
 template <typename T>
 constexpr void swap_ranges(MutArrayRef<T> a, MutArrayRef<T> b) noexcept {
     KEEL_BOUNDS_ASSERT(a.size() == b.size());
-    (void)keel::swap_ranges(a.data(), a.data() + a.size(), b.data());
+    keel::discard(keel::swap_ranges(a.data(), a.data() + a.size(), b.data()));
 }
 
 template <typename R1, typename R2>
@@ -641,13 +641,13 @@ constexpr void swap_ranges(R1& a, R2& b) noexcept {
                   "keel::swap_ranges requires mutable ranges with matching element types");
     const usize n = as<usize>(a.size());
     KEEL_BOUNDS_ASSERT(n == as<usize>(b.size()));
-    (void)keel::swap_ranges(a.data(), a.data() + n, b.data());
+    keel::discard(keel::swap_ranges(a.data(), a.data() + n, b.data()));
 }
 
 template <typename T, usize N>
 constexpr void swap_ranges(T (&a)[N], T (&b)[N]) noexcept {
     static_assert(!IsConst<T>, "keel::swap_ranges requires non-const element type");
-    (void)keel::swap_ranges(a, a + N, b);
+    keel::discard(keel::swap_ranges(a, a + N, b));
 }
 
 template <typename T>
@@ -664,7 +664,7 @@ constexpr T* rotate(T* first, T* middle, T* last) noexcept {
         const usize right = as<usize>(last - middle);
 
         if (left == right) {
-            (void)keel::swap_ranges(first, middle, middle);
+            keel::discard(keel::swap_ranges(first, middle, middle));
             break;
         }
 
@@ -704,11 +704,11 @@ constexpr T* rotate(T* first, T* middle, T* last) noexcept {
         }
 
         if (left < right) {
-            (void)keel::swap_ranges(first, middle, middle);
+            keel::discard(keel::swap_ranges(first, middle, middle));
             first = middle;
             middle += left;
         } else {
-            (void)keel::swap_ranges(middle - right, middle, middle);
+            keel::discard(keel::swap_ranges(middle - right, middle, middle));
             last = middle;
             middle -= right;
         }
@@ -746,7 +746,7 @@ constexpr void rotate_left(MutArrayRef<T> slice, usize count) noexcept {
     KEEL_BOUNDS_ASSERT(count <= slice.size());
     if (slice.size() <= 1 || count == 0 || count == slice.size()) return;
     T* const p = slice.data();
-    (void)keel::rotate(p, p + count, p + slice.size());
+    keel::discard(keel::rotate(p, p + count, p + slice.size()));
 }
 
 template <detail::NonSliceMutContiguousRange R>
@@ -766,7 +766,7 @@ constexpr void rotate_right(MutArrayRef<T> slice, usize count) noexcept {
     if (slice.size() <= 1 || count == 0 || count == slice.size()) return;
     T* const p = slice.data();
     const usize n = slice.size();
-    (void)keel::rotate(p, p + (n - count), p + n);
+    keel::discard(keel::rotate(p, p + (n - count), p + n));
 }
 
 template <detail::NonSliceMutContiguousRange R>
@@ -840,7 +840,7 @@ constexpr void rotate_copy(ArrayRef<T> src, usize middle, MutArrayRef<T> dst) no
         KEEL_BOUNDS_ASSERT((ps < pd) ? (pd - ps >= total_bytes) : (ps - pd >= total_bytes));
     }
     const T* const p = src.data();
-    (void)keel::rotate_copy(p, p + middle, p + n, dst.data());
+    keel::discard(keel::rotate_copy(p, p + middle, p + n, dst.data()));
 }
 
 template <typename SrcR, typename DstR>

@@ -117,7 +117,7 @@ void thread_set_name(StringRef name) noexcept {
         if (needed > 0) {
             wname.resize(as<usize>(needed) + 1u, L'\0');
             MultiByteToWideChar(CP_UTF8, 0, name.data(), as<int>(name.size()), wname.data(), needed);
-            (void)s_set_desc(GetCurrentThread(), wname.data());
+            keel::discard(s_set_desc(GetCurrentThread(), wname.data()));
         }
     }
 #elif defined(__APPLE__)
@@ -125,16 +125,16 @@ void thread_set_name(StringRef name) noexcept {
     const usize n = (name.size() < sizeof(buf) - 1u) ? name.size() : (sizeof(buf) - 1u);
     mem_copy(buf, name.data(), n);
     buf[n] = '\0';
-    (void)pthread_setname_np(buf);
+    keel::discard(pthread_setname_np(buf));
 #elif defined(__linux__)
     // Linux limits thread names to 16 bytes including null terminator
     char buf[16]{};
     const usize n = (name.size() < sizeof(buf) - 1u) ? name.size() : (sizeof(buf) - 1u);
     mem_copy(buf, name.data(), n);
     buf[n] = '\0';
-    (void)pthread_setname_np(pthread_self(), buf);
+    keel::discard(pthread_setname_np(pthread_self(), buf));
 #else
-    (void)name;
+    keel::unused(name);
 #endif
 }
 
@@ -195,7 +195,7 @@ void Thread::join() noexcept {
 #else
     pthread_t pt{};
     mem_copy(&pt, &m_handle, sizeof(pt));
-    (void)pthread_join(pt, nullptr);
+    keel::discard(pthread_join(pt, nullptr));
 #endif
     m_handle = 0;
 }
@@ -211,7 +211,7 @@ void Thread::detach() noexcept {
 #else
     pthread_t pt{};
     mem_copy(&pt, &m_handle, sizeof(pt));
-    (void)pthread_detach(pt);
+    keel::discard(pthread_detach(pt));
 #endif
     m_handle = 0;
 }

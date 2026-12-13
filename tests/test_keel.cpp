@@ -626,7 +626,7 @@ void test_fs_and_io() {
     auto tmp_res = fs_temp_dir();
     TEST_CHECK(tmp_res.is_ok());
     String test_dir = path_join(*tmp_res, "keel_unit_test_dir");
-    (void)fs_create_dirs(test_dir);
+    keel::discard(fs_create_dirs(test_dir));
     TEST_CHECK(fs_exists(test_dir));
 
     // Test UTF-8 filename (Cyrillic)
@@ -738,7 +738,7 @@ void test_std_interop() {
         AllocatorMemoryResource fail_mr(&fail_alloc);
         bool threw_bad_alloc = false;
         try {
-            (void)fail_mr.allocate(64, 16);
+            keel::discard(fail_mr.allocate(64, 16));
         } catch (const std::bad_alloc&) {
             threw_bad_alloc = true;
         }
@@ -939,7 +939,7 @@ void test_review_regressions() {
         void* p1 = arena.alloc(3, 1);
         void* p64 = arena.alloc(64, 64);
         void* p256 = arena.alloc(128, 256);
-        (void)p1;
+        keel::unused(p1);
         TEST_CHECK((reinterpret_cast<usize>(p64) & 63u) == 0);
         TEST_CHECK((reinterpret_cast<usize>(p256) & 255u) == 0);
 
@@ -2208,8 +2208,7 @@ void test_env_process_and_dynlib() {
         TEST_CHECK(mem.commit_bytes > 0 && mem.commit_bytes < (1ULL << 48));
         TEST_CHECK(rss > 0 && rss < (1ULL << 44));
 #else
-        (void)mem;
-        (void)rss;
+        keel::unused(mem, rss);
 #endif
     }
 #endif
@@ -2380,7 +2379,7 @@ void test_process_time_memory_trim_and_ascii() {
         }
         cpu1 = process_cpu_time_ns();
     }
-    (void)sink;
+    keel::unused(sink);
 #if defined(__EMSCRIPTEN__)
     TEST_CHECK(cpu0 == 0 && cpu1 == 0);
 #else
@@ -2929,8 +2928,7 @@ void test_tier1_platform_primitives() {
     TEST_CHECK(total_ram > 0ULL);
     TEST_CHECK(avail_ram <= total_ram);
 #else
-    (void)total_ram;
-    (void)avail_ram;
+    keel::unused(total_ram, avail_ram);
 #endif
     const String os_ver = sys_os_version();
     TEST_CHECK(!os_ver.empty());
@@ -2941,14 +2939,14 @@ void test_tier1_platform_primitives() {
         TEST_CHECK(env_set("LC_ALL", "C").is_ok());
         TEST_CHECK(sys_locale().as_ref() == "C");
         if (prev_lc_all.has_value()) {
-            (void)env_set("LC_ALL", prev_lc_all->as_ref());
+            keel::discard(env_set("LC_ALL", prev_lc_all->as_ref()));
         } else {
-            (void)env_unset("LC_ALL");
+            keel::discard(env_unset("LC_ALL"));
         }
     }
 #endif
     const String loc = sys_locale();
-    (void)loc;
+    keel::unused(loc);
 }
 
 void test_tier2_platform_primitives() {
@@ -2995,7 +2993,7 @@ void test_tier2_platform_primitives() {
         for (i32 t = 0; t < 4; ++t) {
             auto th = Thread::spawn([&mt_cnt]() {
                 for (i32 i = 0; i < 5000; ++i) {
-                    (void)mt_cnt.fetch_add(1ULL, MemoryOrder::Relaxed);
+                    keel::discard(mt_cnt.fetch_add(1ULL, MemoryOrder::Relaxed));
                 }
             });
             TEST_CHECK(th.is_ok());
@@ -3027,7 +3025,7 @@ void test_tier2_platform_primitives() {
             auto th = Thread::spawn([&once, &init_calls]() {
                 call_once(once, [&init_calls]() {
                     sleep_ms(5);
-                    (void)init_calls.fetch_add(1u);
+                    keel::discard(init_calls.fetch_add(1u));
                 });
             });
             TEST_CHECK(th.is_ok());
@@ -3040,9 +3038,9 @@ void test_tier2_platform_primitives() {
 
     // 2. IO/FS additions: pread/pwrite, File::lock, temp_file, disk_space, symlinks, CLI TTY
     {
-        (void)is_tty(StdStream::Stdout);
-        (void)terminal_size(StdStream::Stdout);
-        (void)terminal_enable_ansi();
+        keel::discard(is_tty(StdStream::Stdout));
+        keel::discard(terminal_size(StdStream::Stdout));
+        keel::discard(terminal_enable_ansi());
         TEST_CHECK(stdin_read(MutArrayRef<u8>{}).is_ok());
 
         auto tf = fs_create_temp_file("keel_tf_");
@@ -3648,7 +3646,7 @@ void test_os_signal(StringRef self_exe) {
 
         Thread raiser = Thread::spawn([]() {
             sleep_ms(15u);
-            (void)os_signal_raise(OsSignal::User2);
+            keel::discard(os_signal_raise(OsSignal::User2));
         }).value();
 
         auto woken = os_signal_wait_for_ms(os_signal_bit(OsSignal::User2), 2000u);
@@ -3703,7 +3701,7 @@ void test_os_signal(StringRef self_exe) {
         }
     }
 #else
-    (void)self_exe;
+    keel::unused(self_exe);
 #endif
 }
 
@@ -4168,7 +4166,7 @@ void test_v1_5_search_and_iterators() {
         TEST_CHECK(parts.size() == 3 && parts[0] == "first" && parts[1] == "second" && parts[2] == "third");
         usize empty_lines = 0;
         for (StringRef l : StringRef("").lines()) {
-            (void)l;
+            keel::unused(l);
             ++empty_lines;
         }
         TEST_CHECK(empty_lines == 0);
@@ -4300,17 +4298,17 @@ void test_v1_5_search_and_iterators() {
         lru.put(1, 10);
         lru.put(2, 20);
         lru.put(3, 30);
-        (void)lru.get(1); // MRU order is now: 1, 3, 2
+        keel::discard(lru.get(1)); // MRU order is now: 1, 3, 2
         Array<i32> mru_keys;
         for (auto [k, v] : lru) {
-            (void)v;
+            keel::unused(v);
             mru_keys.push_back(k);
         }
         TEST_CHECK((mru_keys == ArrayRef<i32>{1, 3, 2}));
 
         Array<i32> lru_keys;
         for (auto [k, v] : reversed(lru)) {
-            (void)v;
+            keel::unused(v);
             lru_keys.push_back(k);
         }
         TEST_CHECK((lru_keys == ArrayRef<i32>{2, 3, 1}));
@@ -4327,7 +4325,7 @@ void test_v1_5_search_and_iterators() {
         auto step_ok = [](i32 v) -> Result<i32> { return v + 10; };
         auto run_cb = [](FunctionRef<Result<bool>()> cb) -> Result<void> {
             KEEL_TRY_ASSIGN(const bool cont, cb());
-            (void)cont;
+            keel::unused(cont);
             return {};
         };
         auto outer = [&]() -> Result<i32> {
@@ -4395,13 +4393,13 @@ void test_v1_5_search_and_iterators() {
             TEST_CHECK(!sys_locale_bcp47().has_value());
             TEST_CHECK(!sys_ui_locale_bcp47().has_value());
 
-            (void)env_unset("LC_ALL");
+            keel::discard(env_unset("LC_ALL"));
             TEST_CHECK(sys_ui_locale_bcp47().has_value() && sys_ui_locale_bcp47()->as_ref() == "de-DE");
 
-            if (prev_lc.has_value()) (void)env_set("LC_ALL", prev_lc->as_ref());
-            else (void)env_unset("LC_ALL");
-            if (prev_language.has_value()) (void)env_set("LANGUAGE", prev_language->as_ref());
-            else (void)env_unset("LANGUAGE");
+            if (prev_lc.has_value()) keel::discard(env_set("LC_ALL", prev_lc->as_ref()));
+            else keel::discard(env_unset("LC_ALL"));
+            if (prev_language.has_value()) keel::discard(env_set("LANGUAGE", prev_language->as_ref()));
+            else keel::discard(env_unset("LANGUAGE"));
         }
 #endif
 
@@ -4468,7 +4466,7 @@ int main(int argc, char** argv) {
                 os_signal_write_stderr(os_crash_signal_name(info.signal));
                 os_signal_write_stderr("\n");
             };
-            (void)os_crash_install_handler(opts);
+            keel::discard(os_crash_install_handler(opts));
             if (arg == "--crash-test-abort") {
                 std::abort(); // keel-lint: ignore
             } else {
@@ -4513,7 +4511,7 @@ int main(int argc, char** argv) {
         auto td = fs_temp_dir();
         TEST_CHECK(td.is_ok());
         const PathBuf tmp_dir = path_join_buf(td->as_ref(), "keel_resize_prealloc_test");
-        (void)fs_create_dirs(tmp_dir);
+        keel::discard(fs_create_dirs(tmp_dir));
         const PathBuf p = path_join_buf(tmp_dir, "prealloc.bin");
         {
             auto f = File::open(p, FileMode::ReadWrite);
@@ -4535,7 +4533,7 @@ int main(int argc, char** argv) {
                 TEST_CHECK(f->close().is_ok());
             }
         }
-        (void)fs_remove_all(tmp_dir);
+        keel::discard(fs_remove_all(tmp_dir));
     }
     {
         // v1.5.2: Move-only error types, template commas, parenthesized LHS, ParseError, lvalue Result, and KEEL_TRY_SET
@@ -4789,7 +4787,7 @@ int main(int argc, char** argv) {
             TEST_CHECK(bytes[8] == 3u && bytes[8 + 9999] == as<u8>((9999u * 17u + 3u) & 0xFFu));
             TEST_CHECK(bytes[10008] == 10 && bytes[10013] == 60);
         }
-        (void)fs_remove(tmp_path.as_ref());
+        keel::discard(fs_remove(tmp_path.as_ref()));
 
         // 3. SpscRing<u64>: wraparound, peek_slice, discard, move, and SPSC multithreaded stress
         auto ring_res = SpscRing<u64>::create(5);
@@ -5564,7 +5562,7 @@ int main(int argc, char** argv) {
             TEST_CHECK(fs_same_file(file_a.as_ref(), file_a_upper.as_ref()));
 #endif
 
-            (void)fs_remove_all(root.as_ref());
+            keel::discard(fs_remove_all(root.as_ref()));
         }
     }
 
@@ -5622,6 +5620,47 @@ int main(int argc, char** argv) {
         TEST_CHECK(approx_eq(sp_z.re, 1.0, 1e-12) && approx_eq(sp_z.im, 0.0, 1e-12));
         const c64 at_z = atan_branch(c64(0.0, 2.0));
         TEST_CHECK(approx_eq(at_z.re, -kHalfPi, 1e-12) && approx_eq(at_z.im, keel::atanh(0.5), 1e-12));
+    }
+
+    // keel::unused, keel::discard, and disabled-assert variable suppression
+    {
+        const auto check_unused_constexpr = []() constexpr -> i32 {
+            const i32 a = 1;
+            const f64 b = 2.5;
+            keel::unused();
+            keel::unused(a, b, 42);
+            return a;
+        };
+        static_assert(check_unused_constexpr() == 1);
+
+        const auto nodiscard_fn = []() constexpr -> i32 { return 7; };
+        constexpr i32 discarded_val = (keel::discard(nodiscard_fn()), 7);
+        static_assert(discarded_val == 7);
+
+        volatile i32 vol = 9;
+        const i32 cval = 11;
+        i32 arr[2] = {1, 2};
+        auto up = make_unique<i32>(42);
+        TEST_CHECK(static_cast<bool>(up));
+        keel::unused(vol, cval, arr, keel::move(up), 99);
+
+        [[nodiscard]] auto make_result = []() -> Result<i32> { return 123; };
+        keel::discard(make_result());
+        keel::discard(Error::ok());
+        keel::discard(nodiscard_fn());
+
+        auto void_fn = []() noexcept {};
+        const auto can_discard_call = []<class F>(F&&) consteval -> bool {
+            return requires(F& f) { keel::discard(f()); };
+        };
+        static_assert(can_discard_call(nodiscard_fn));
+        static_assert(!can_discard_call(void_fn));
+
+        const i32 assert_only_var = 55;
+        KEEL_ASSERT(assert_only_var == 55);
+        KEEL_DEBUG_ASSERT(assert_only_var > 0);
+        KEEL_BOUNDS_ASSERT(assert_only_var < 100);
+        TEST_CHECK(true);
     }
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
