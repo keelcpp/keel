@@ -180,6 +180,124 @@ f64 mantissa_exp10_to_f64(u64 mantissa, i32 exp10, bool negative, bool truncated
     return bits_to_f64(bits);
 }
 
+struct SmallBigUint {
+    static constexpr usize kCap = 40;
+    u32 limbs[kCap]{};
+    usize len = 0;
+
+    void from_u64(u64 v) noexcept {
+        limbs[0] = as<u32>(v & 0xFFFFFFFFULL);
+        limbs[1] = as<u32>(v >> 32);
+        len = (limbs[1] != 0u) ? 2u : (limbs[0] != 0u ? 1u : 0u);
+    }
+
+    void mul_u32(u32 m) noexcept {
+        u64 carry = 0ULL;
+        for (usize i = 0; i < len; ++i) {
+            const u64 prod = as<u64>(limbs[i]) * as<u64>(m) + carry;
+            limbs[i] = as<u32>(prod & 0xFFFFFFFFULL);
+            carry = prod >> 32;
+        }
+        if (carry != 0ULL && len < kCap) {
+            limbs[len++] = as<u32>(carry);
+        }
+    }
+
+    void mul_pow5(u32 p) noexcept {
+        // 5^13 = 1220703125 < 2^32
+        while (p >= 13u) {
+            mul_u32(1220703125u);
+            p -= 13u;
+        }
+        if (p > 0u) {
+            u32 m = 1u;
+            for (u32 i = 0u; i < p; ++i) m *= 5u;
+            mul_u32(m);
+        }
+    }
+
+    void shl(u32 bits) noexcept {
+        if (len == 0u || bits == 0u) return;
+        const usize word_shift = as<usize>(bits >> 5);
+        const u32 bit_shift = bits & 31u;
+        if (word_shift >= kCap) {
+            for (usize i = 0; i < kCap; ++i) limbs[i] = 0u;
+            len = 0u;
+            return;
+        }
+        u32 top_carry = 0u;
+        if (bit_shift != 0u) {
+            const u32 extra = limbs[len - 1u] >> (32u - bit_shift);
+            top_carry = extra;
+        }
+        const usize new_len = min(kCap, len + word_shift + (top_carry != 0u ? 1u : 0u));
+        for (usize i = new_len; i-- > 0;) {
+            u32 val = 0u;
+            if (i >= word_shift) {
+                const usize src = i - word_shift;
+                if (src < len) val |= (limbs[src] << bit_shift);
+                if (bit_shift != 0u && src > 0u && (src - 1u) < len) {
+                    val |= (limbs[src - 1u] >> (32u - bit_shift));
+                }
+            }
+            limbs[i] = val;
+        }
+        len = new_len;
+        while (len > 0u && limbs[len - 1u] == 0u) --len;
+    }
+
+    [[nodiscard]] i32 cmp(const SmallBigUint& o) const noexcept {
+        if (len != o.len) return (len > o.len) ? 1 : -1;
+        for (usize i = len; i-- > 0;) {
+            if (limbs[i] != o.limbs[i]) return (limbs[i] > o.limbs[i]) ? 1 : -1;
+        }
+        return 0;
+    }
+};
+
+// Compare exact binary64 value (sig * 2^e2) against exact decimal (dec_m * 10^dec_e10).
+// Returns +1 if binary64 > decimal, -1 if binary64 < decimal, 0 if exact tie.
+[[nodiscard]] i32 compare_f64_to_decimal_exact(u64 ieee_exp, u64 ieee_mant,
+                                               u64 dec_m, i32 dec_e10) noexcept {
+    const u64 sig = (ieee_exp == 0ULL) ? ieee_mant : ((1ULL << 52) | ieee_mant);
+    const i32 e2 = (ieee_exp == 0ULL) ? -1074 : (as<i32>(ieee_exp) - 1075);
+
+    SmallBigUint lhs;
+    SmallBigUint rhs;
+    lhs.from_u64(sig);
+    rhs.from_u64(dec_m);
+
+    if (dec_e10 >= 0) {
+        rhs.mul_pow5(as<u32>(dec_e10));
+    } else {
+        lhs.mul_pow5(as<u32>(-dec_e10));
+    }
+
+    const i32 p2 = e2 - dec_e10;
+    if (p2 >= 0) {
+        lhs.shl(as<u32>(p2));
+    } else {
+        rhs.shl(as<u32>(-p2));
+    }
+    return lhs.cmp(rhs);
+}
+
+[[nodiscard]] u64 round_dec_drop_exact(u64 ieee_exp, u64 ieee_mant,
+                                       u64 dec, i32 exp10, i32 drop) noexcept {
+    u64 div = 1ULL;
+    for (i32 i = 0; i < drop; ++i) div *= 10ULL;
+    const u64 q = dec / div;
+    const u64 rem = dec % div;
+    const u64 half = div / 2ULL;
+    if (rem > half) return q + 1ULL;
+    if (rem < half) return q;
+    const i32 exact_cmp = compare_f64_to_decimal_exact(
+        ieee_exp, ieee_mant, q * 10ULL + 5ULL, exp10 + drop - 1);
+    if (exact_cmp > 0) return q + 1ULL;
+    if (exact_cmp < 0) return q;
+    return ((q & 1ULL) != 0ULL) ? (q + 1ULL) : q;
+}
+
 } // namespace
 
 Result<i64, ParseError> parse_i64(StringRef str, i32 base) noexcept {
@@ -801,12 +919,7 @@ usize format_f64_fixed(f64 value, i32 precision, char* buf, usize cap) noexcept 
             dec = 0;
             num_digits = 0;
         } else {
-            u64 div = 1ULL;
-            for (i32 i = 0; i < drop; ++i) div *= 10ULL;
-            const u64 q = dec / div;
-            const u64 rem = dec % div;
-            const u64 half = div / 2ULL;
-            dec = (rem >= half) ? (q + 1ULL) : q;
+            dec = round_dec_drop_exact(ieee_exp, ieee_mant, dec, exp10, drop);
             num_digits = (dec == 0) ? 0 : count_decimal_digits(dec);
         }
         shift = 0;
@@ -1005,12 +1118,7 @@ usize format_f64_general(f64 value, i32 precision, bool uppercase, char* buf, us
     i32 num_digits = count_decimal_digits(dec);
     if (num_digits > precision) {
         const i32 drop = num_digits - precision;
-        u64 div = 1ULL;
-        for (i32 i = 0; i < drop; ++i) div *= 10ULL;
-        const u64 q = dec / div;
-        const u64 r = dec % div;
-        const u64 half = div / 2ULL;
-        dec = (r > half || (r == half && (q & 1ULL) != 0)) ? (q + 1ULL) : q;
+        dec = round_dec_drop_exact(ieee_exp, ieee_mant, dec, exp10, drop);
         exp10 += drop;
         num_digits = count_decimal_digits(dec);
     }
@@ -1067,12 +1175,7 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
     i32 num_digits = count_decimal_digits(dec);
     if (num_digits > sig_digits) {
         const i32 drop = num_digits - sig_digits;
-        u64 div = 1ULL;
-        for (i32 i = 0; i < drop; ++i) div *= 10ULL;
-        const u64 q = dec / div;
-        const u64 r = dec % div;
-        const u64 half = div / 2ULL;
-        dec = (r > half || (r == half && (q & 1ULL) != 0)) ? (q + 1ULL) : q;
+        dec = round_dec_drop_exact(ieee_exp, ieee_mant, dec, exp10, drop);
         exp10 += drop;
         num_digits = count_decimal_digits(dec);
         if (num_digits > sig_digits) {

@@ -932,6 +932,10 @@ void test_review_regressions() {
     TEST_CHECK(format_fixed<64>("%.2f", 9.999).as_ref() == "10.00");
     TEST_CHECK(format_fixed<64>("%.2f", 0.009).as_ref() == "0.01");
     TEST_CHECK(format_fixed<64>("%.2f", -0.0001).as_ref() == "-0.00");
+    TEST_CHECK(format_fixed<64>("%.2f", 12.345).as_ref() == "12.35");
+    TEST_CHECK(format_fixed<64>("%.2f", 1.015).as_ref() == "1.01");
+    TEST_CHECK(format_fixed<64>("%.0f", 2.5).as_ref() == "2");
+    TEST_CHECK(format_fixed<64>("%.0f", 3.5).as_ref() == "4");
 
     // 3. Arena high alignment & ArenaTemp destructor rewind
     {
