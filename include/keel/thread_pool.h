@@ -33,7 +33,7 @@ public:
             u32 spin = 0u;
             while (m_sense.load(MemoryOrder::Acquire) != next_sense) {
                 cpu_pause();
-                if (++spin > 8192u) {
+                if (++spin > 65536u) {
                     thread_yield();
                     spin = 0u;
                 }

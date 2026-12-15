@@ -26,7 +26,8 @@ public:
         : m_upstream(upstream ? upstream : default_allocator()),
           m_min_cache(min_cache_bytes),
           m_max_cached(max_cached_bytes),
-          m_free(m_upstream) {
+          m_free(m_upstream),
+          m_block_cap(m_upstream) {
         m_alloc.alloc = &CachingAllocator::alloc_cb;
         m_alloc.realloc = &CachingAllocator::realloc_cb;
         m_alloc.free = &CachingAllocator::free_cb;
@@ -59,6 +60,7 @@ public:
                 }
             }
             m_free.clear();
+            m_block_cap.clear();
             m_cached_bytes = 0u;
         }
         if (had_cached) {
@@ -89,6 +91,24 @@ private:
                 return p;
             }
         }
+        usize best_bytes = 0u;
+        Array<void*>* best_bucket = nullptr;
+        const usize max_fit = (bytes <= (Limits<usize>::kMax / 4u)) ? (bytes * 4u) : Limits<usize>::kMax;
+        for (auto entry : m_free) {
+            if (entry.key.align == align && entry.key.bytes > bytes && entry.key.bytes <= max_fit &&
+                !entry.value.empty()) {
+                if (!best_bucket || entry.key.bytes < best_bytes) {
+                    best_bytes = entry.key.bytes;
+                    best_bucket = &entry.value;
+                }
+            }
+        }
+        if (best_bucket) {
+            void* p = best_bucket->back();
+            best_bucket->pop_back();
+            m_cached_bytes -= best_bytes;
+            return p;
+        }
         return nullptr;
     }
 
@@ -105,26 +125,35 @@ private:
             self->release_cached();
             p = self->m_upstream->try_alloc_bytes(bytes, align);
         }
+        if (p && bytes >= self->m_min_cache) {
+            LockGuard<Mutex> lk(self->m_mu);
+            self->m_block_cap.put(p, bytes);
+        }
         return p;
     }
 
     static void free_cb(void* ctx, void* p, usize bytes, usize align) noexcept {
         if (!p || bytes == 0u) return;
         auto* self = static_cast<CachingAllocator*>(ctx);
+        usize actual_bytes = bytes;
         if (bytes >= self->m_min_cache) {
             LockGuard<Mutex> lk(self->m_mu);
-            if (bytes <= self->m_max_cached && self->m_cached_bytes <= self->m_max_cached - bytes) {
-                const BlockKey key{bytes, align};
+            if (usize* cap = self->m_block_cap.get(p)) {
+                actual_bytes = *cap;
+            }
+            if (actual_bytes <= self->m_max_cached && self->m_cached_bytes <= self->m_max_cached - actual_bytes) {
+                const BlockKey key{actual_bytes, align};
                 Array<void*>* bucket = self->m_free.get(key);
                 if (!bucket) {
                     bucket = self->m_free.try_insert(key, Array<void*>(self->m_upstream)).value;
                 }
                 bucket->push_back(p);
-                self->m_cached_bytes += bytes;
+                self->m_cached_bytes += actual_bytes;
                 return;
             }
+            self->m_block_cap.remove(p);
         }
-        self->m_upstream->free_bytes(p, bytes, align);
+        self->m_upstream->free_bytes(p, actual_bytes, align);
     }
 
     static void* realloc_cb(void* ctx, void* p, usize old_bytes, usize new_bytes, usize align) noexcept {
@@ -142,6 +171,14 @@ private:
             }
             return rp;
         }
+        if (old_bytes >= self->m_min_cache && new_bytes >= self->m_min_cache) {
+            LockGuard<Mutex> lk(self->m_mu);
+            if (usize* cap = self->m_block_cap.get(p)) {
+                if (new_bytes <= *cap) {
+                    return p;
+                }
+            }
+        }
         if (new_bytes == old_bytes) return p;
         void* np = alloc_cb(ctx, new_bytes, align);
         if (!np) return nullptr;
@@ -158,6 +195,7 @@ private:
     usize m_max_cached = 0;
     Mutex m_mu{};
     HashMap<BlockKey, Array<void*>> m_free;
+    HashMap<void*, usize> m_block_cap;
     usize m_cached_bytes = 0;
 };
 

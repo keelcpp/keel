@@ -90,8 +90,8 @@ struct LockGuard {
 class GlobalTeamPool {
 public:
     static constexpr u32 kMaxTeamThreads = 128u;
-    static constexpr u32 kFastSpinIters = 2048u;
-    static constexpr u64 kPoliteSpinWindowNs = 300000ULL;
+    static constexpr u32 kFastSpinIters = 4096u;
+    static constexpr u64 kPoliteSpinWindowNs = 200000ULL;
 
     struct alignas(kCacheLineSize) WorkerSlot {
         GlobalTeamPool* pool = nullptr;
@@ -215,7 +215,7 @@ public:
             fn(0u, actual_nt, barrier);
         }
 
-        for (u32 fspin = 0u; fspin < 4096u; ++fspin) {
+        for (u32 fspin = 0u; fspin < 32768u; ++fspin) {
             if (m_remaining.load(MemoryOrder::Acquire) == 0u) break;
             cpu_pause();
         }
