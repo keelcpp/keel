@@ -5180,6 +5180,20 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (arg == "--crash-test-full-scratch-underflow") {
+            MemoryDiagConfig fcfg{};
+            fcfg.mode = MemoryDiagMode::FullVerify;
+            configure_memory_diagnostics(fcfg);
+
+            MemoryTagScope tag("CrashTest/FullScratchUnderflow");
+            ArenaTemp scratch = get_scratch();
+            u8* p = static_cast<u8*>(scratch.allocator()->try_alloc_bytes(128u, 8u));
+            if (p) {
+                volatile u8* bad = p - 2;
+                *bad = 0x7Au;
+            }
+            return 0;
+        }
         if (arg == "--crash-test-guard-heap-read" || arg == "--crash-test-guard-scratch-read") {
             // Also install os_crash_install_handler so Win32 child exits immediately without WER dialog popups
             // after VEH prints the KEEL MEMORY VIOLATION: GuardPageFault report.
@@ -6610,6 +6624,22 @@ int main(int argc, char** argv) {
             da->free_bytes(leaked_blk, 96u, 16u);
             da->free_bytes(ignored_blk, 64u, 16u);
             TEST_CHECK(dbg.report_leaks({}, mark_id) == 0u);
+
+            // 4i. Tombstone compaction under high alloc/free churn (DebugAllocator + MemoryTagScope)
+            {
+                MemoryTagScope churn_tag("Test/TombstoneChurn");
+                Allocator* sys = system_allocator();
+                for (u32 it = 0u; it < 20000u; ++it) {
+                    void* p = da->try_alloc_bytes(32u, 16u);
+                    if (p) da->free_bytes(p, 32u, 16u);
+                    void* raw_p = sys->try_alloc_bytes(24u, 8u);
+                    if (raw_p) sys->free_bytes(raw_p, 24u, 8u);
+                }
+                dbg.purge_quarantine();
+                TEST_CHECK(dbg.live_blocks() == 0ULL && dbg.live_bytes() == 0ULL);
+                TEST_CHECK(memory_tag_stats(churn_tag.tag_id()).live_bytes == 0ULL &&
+                           memory_tag_stats(churn_tag.tag_id()).live_blocks == 0ULL);
+            }
         }
 
         // 5. LeakCheckScope & cross-allocator container lifetime safety
@@ -6940,6 +6970,13 @@ int main(int argc, char** argv) {
                 *head_canary = saved_h;
                 TEST_CHECK(validate_heap());
 
+                // Array<u8> backing storage on a misaligned Arena must still guarantee kDefaultAlign alignment
+                keel::discard(moved_arena.alloc(3u, 1u));
+                Array<u8> aligned_bytes(128u, u8{0x5Au}, moved_arena.allocator());
+                TEST_CHECK((reinterpret_cast<usize>(aligned_bytes.data()) & (kDefaultAlign - 1u)) == 0u);
+                aligned_bytes.resize(300u);
+                TEST_CHECK((reinterpret_cast<usize>(aligned_bytes.data()) & (kDefaultAlign - 1u)) == 0u);
+
                 // Overflow bump-chunk WriteAfterFree (`0xDD` pop-poison inside 1 MiB overflow chunk)
                 Arena spill_arena(usize{64} * 1024u, system_allocator());
                 // Exhaust primary 64 KiB slab so subsequent allocations bump inside a 1 MiB overflow chunk
@@ -7128,6 +7165,16 @@ int main(int argc, char** argv) {
             configure_memory_diagnostics(restore_cfg);
         }
 
+        // 9e. `Array<u8>` on a misaligned `Arena` guarantees `kDefaultAlign` in `Off` mode too
+        {
+            Arena off_arena(usize{64} * 1024u);
+            keel::discard(off_arena.alloc(3u, 1u));
+            Array<u8> aligned_bytes(128u, u8{0x5Au}, off_arena.allocator());
+            TEST_CHECK((reinterpret_cast<usize>(aligned_bytes.data()) & (kDefaultAlign - 1u)) == 0u);
+            aligned_bytes.resize(300u);
+            TEST_CHECK((reinterpret_cast<usize>(aligned_bytes.data()) & (kDefaultAlign - 1u)) == 0u);
+        }
+
         // 10. Real hardware `PAGE_NOACCESS` / `PROT_NONE` fault tests in isolated child processes (`GuardPage` mode):
         //     (a) 1-byte silent READ overflow past heap allocation, and
         //     (b) silent READ from a dangling `StringRef` after `ArenaTemp` (`get_scratch()`) scope exit!
@@ -7160,6 +7207,20 @@ int main(int argc, char** argv) {
                     TEST_CHECK(err.contains("Detected at:"));
                     TEST_CHECK(err.contains("Allocated at:"));
                     TEST_CHECK(err.contains("Previously freed at:"));
+                }
+            }
+            {
+                const StringRef child_argv[] = {self_exe, "--crash-test-full-scratch-underflow"};
+                auto res = process_run(ArrayRef<StringRef>(child_argv, 2u));
+                TEST_CHECK(res.is_ok());
+                if (res.is_ok()) {
+                    TEST_CHECK(!res.value().ok());
+                    const StringRef err = res.value().stderr_text.as_ref();
+                    TEST_CHECK(err.contains("KEEL MEMORY VIOLATION: BufferUnderflow"));
+                    TEST_CHECK(err.contains("CrashTest/FullScratchUnderflow"));
+                    TEST_CHECK(err.contains("fault offset -2 B"));
+                    TEST_CHECK(err.contains("Detected at:"));
+                    TEST_CHECK(err.contains("Allocated at:"));
                 }
             }
         }

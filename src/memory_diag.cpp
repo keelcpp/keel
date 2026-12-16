@@ -84,13 +84,20 @@ inline void debug_trap() noexcept {
     return true;
 }
 
-[[nodiscard]] inline u8 canary_byte(const void* user_ptr, usize index) noexcept {
+[[nodiscard]] inline u64 canary_word64(const void* user_ptr, usize word_index) noexcept {
     u64 x = static_cast<u64>(reinterpret_cast<usize>(user_ptr));
-    x ^= (static_cast<u64>(index) + 1ULL) * 0x9E3779B97F4A7C15ULL;
+    x ^= (static_cast<u64>(word_index) + 1ULL) * 0x9E3779B97F4A7C15ULL;
     x ^= (x >> 30u);
     x *= 0xBF58476D1CE4E5B9ULL;
     x ^= (x >> 27u);
-    return static_cast<u8>((x & 0xFFu) ^ 0xA5u);
+    return x ^ 0xA5A5A5A5A5A5A5A5ULL;
+}
+
+[[nodiscard]] inline u8 canary_byte(const void* user_ptr, usize index) noexcept {
+    const u64 w = canary_word64(user_ptr, index >> 3u);
+    u8 bytes[8];
+    mem_copy(bytes, &w, sizeof(bytes));
+    return bytes[index & 7u];
 }
 
 [[nodiscard]] inline u64 prefix_magic(u64 tag, const void* user_ptr, u64 alloc_id) noexcept {
@@ -307,42 +314,37 @@ struct RawTagEntry {
     usize size = 0;
     MemoryTagId tag_id = kUntaggedMemoryTag;
     SourceLoc tag_loc{};
+    bool counted_telemetry = false;
 };
 
 class RawTagShard {
 public:
     static constexpr usize kEmpty = 0u;
-    static constexpr usize kTomb = 1u;
 
     Mutex mu{};
     usize* keys = nullptr;
     RawTagEntry* vals = nullptr;
     usize cap = 0u;
     usize count = 0u;
-    usize occupied = 0u;
 
     [[nodiscard]] bool insert_locked(const void* ptr, RawTagEntry entry) noexcept {
-        if (cap == 0u || (occupied + 1u) * 10u >= cap * 7u) {
+        if (cap == 0u || (count + 1u) * 10u >= cap * 7u) {
             const usize next_cap = (cap == 0u) ? 64u : (cap * 2u);
             if (!rehash_locked(next_cap)) return false;
         }
         const usize key = reinterpret_cast<usize>(ptr);
+        if (key == kEmpty) return false;
         const usize mask = cap - 1u;
         usize idx = mix_key(key) & mask;
-        usize tomb = kInvalidIndex;
         for (usize probe = 0u; probe < cap; ++probe) {
             const usize k = keys[idx];
             if (k == key) {
                 vals[idx] = entry;
                 return true;
             }
-            if (k == kTomb && tomb == kInvalidIndex) {
-                tomb = idx;
-            } else if (k == kEmpty) {
-                const usize dst = (tomb != kInvalidIndex) ? tomb : idx;
-                if (tomb == kInvalidIndex) ++occupied;
-                keys[dst] = key;
-                vals[dst] = entry;
+            if (k == kEmpty) {
+                keys[idx] = key;
+                vals[idx] = entry;
                 ++count;
                 return true;
             }
@@ -354,7 +356,7 @@ public:
     [[nodiscard]] bool take_locked(const void* ptr, RawTagEntry& out) noexcept {
         if (!keys || !ptr) return false;
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTomb) return false;
+        if (key == kEmpty) return false;
         const usize mask = cap - 1u;
         usize idx = mix_key(key) & mask;
         for (usize probe = 0u; probe < cap; ++probe) {
@@ -362,8 +364,18 @@ public:
             if (k == kEmpty) return false;
             if (k == key) {
                 out = vals[idx];
-                keys[idx] = kTomb;
-                vals[idx] = RawTagEntry{};
+                usize hole = idx;
+                usize scan = (hole + 1u) & mask;
+                while (keys[scan] != kEmpty) {
+                    const usize nat = mix_key(keys[scan]) & mask;
+                    if (((scan - hole) & mask) <= ((scan - nat) & mask)) {
+                        keys[hole] = keys[scan];
+                        vals[hole] = vals[scan];
+                        hole = scan;
+                    }
+                    scan = (scan + 1u) & mask;
+                }
+                keys[hole] = kEmpty;
                 --count;
                 return true;
             }
@@ -396,7 +408,7 @@ private:
         usize n = 0u;
         for (usize i = 0u; i < cap; ++i) {
             const usize k = keys[i];
-            if (k > kTomb) {
+            if (k != kEmpty) {
                 usize idx = mix_key(k) & mask;
                 while (nk[idx] != kEmpty) idx = (idx + 1u) & mask;
                 nk[idx] = k;
@@ -410,7 +422,6 @@ private:
         vals = nv;
         cap = next_cap;
         count = n;
-        occupied = n;
         return true;
     }
 };
@@ -509,6 +520,20 @@ inline void record_telemetry_free(usize bytes) noexcept {
     sh.total_frees.fetch_add(1ULL, MemoryOrder::Relaxed);
 }
 
+inline constinit Atomic<bool> g_fatal_abort_in_progress{false};
+
+[[noreturn]] inline void terminate_fatal_immediately() noexcept {
+#if defined(_WIN32)
+    // Bypass MSVC ExitProcess() -> LdrShutdownProcess() TLS teardown, which would re-run ~Arena()
+    // and deadlock in DbgHelp SymFromAddr while LdrpLoaderLock is held.
+    TerminateProcess(GetCurrentProcess(), 134u);
+    for (;;) {
+    }
+#else
+    std::_Exit(134);
+#endif
+}
+
 inline void dispatch_violation(
     const MemoryViolation& v,
     bool default_fatal,
@@ -526,16 +551,19 @@ inline void dispatch_violation(
         }
     }
 
+    if (default_fatal) {
+        if (g_fatal_abort_in_progress.exchange(true, MemoryOrder::AcqRel)) {
+            terminate_fatal_immediately();
+        }
+    }
+
     if (print_when_unhandled || default_fatal) {
         format_memory_violation(v, [](StringRef chunk) noexcept { stderr_write(chunk); });
         stderr_flush();
     }
 
     if (default_fatal) {
-#if defined(_WIN32) && defined(_MSC_VER)
-        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#endif
-        std::abort();
+        terminate_fatal_immediately();
     }
 }
 
@@ -602,6 +630,39 @@ inline void emit_tag_context(
     emit_str(emit, "\n");
 }
 
+[[nodiscard]] inline bool find_corrupted_poison_byte(const u8* buf, usize len, usize& out_bad_idx) noexcept {
+    if (!buf || len == 0u) return false;
+    constexpr u64 kPoisonWord = 0xDDDDDDDDDDDDDDDDULL;
+    usize i = 0u;
+    while (i < len && ((reinterpret_cast<usize>(buf + i) & 7u) != 0u)) {
+        if (buf[i] != kFreePoisonByte) {
+            out_bad_idx = i;
+            return true;
+        }
+        ++i;
+    }
+    while (i + 8u <= len) {
+        u64 w = 0ULL;
+        mem_copy(&w, buf + i, sizeof(w));
+        if (w != kPoisonWord) [[unlikely]] {
+            for (usize b = 0u; b < 8u; ++b) {
+                if (buf[i + b] != kFreePoisonByte) {
+                    out_bad_idx = i + b;
+                    return true;
+                }
+            }
+        }
+        i += 8u;
+    }
+    for (; i < len; ++i) {
+        if (buf[i] != kFreePoisonByte) {
+            out_bad_idx = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 // ============================================================================
 // 3. Out-of-Band Pointer Hash Table & Quarantine Data Structures (FullVerify)
 // ============================================================================
@@ -634,6 +695,34 @@ struct BlockRecord {
     bool ignore_leak = false;
 };
 
+inline void copy_stack_trace_active(StackTrace& dst, const StackTrace& src) noexcept {
+    const u32 n = (src.count <= StackTrace::kMaxFrames) ? src.count : StackTrace::kMaxFrames;
+    dst.count = n;
+    if (n > 0u) {
+        mem_copy(dst.frames, src.frames, static_cast<usize>(n) * sizeof(void*));
+    }
+}
+
+inline void copy_block_record_active(BlockRecord& dst, const BlockRecord& src) noexcept {
+    dst.user_ptr = src.user_ptr;
+    dst.raw_ptr = src.raw_ptr;
+    dst.raw_total = src.raw_total;
+    dst.head_space = src.head_space;
+    dst.user_size = src.user_size;
+    dst.logical_req_size = src.logical_req_size;
+    dst.user_align = src.user_align;
+    dst.alloc_id = src.alloc_id;
+    dst.alloc_tid = src.alloc_tid;
+    dst.free_tid = src.free_tid;
+    dst.tag_id = src.tag_id;
+    dst.tag_loc = src.tag_loc;
+    copy_stack_trace_active(dst.alloc_trace, src.alloc_trace);
+    copy_stack_trace_active(dst.free_trace, src.free_trace);
+    dst.is_quarantined = src.is_quarantined;
+    dst.in_caching_pool = src.in_caching_pool;
+    dst.ignore_leak = src.ignore_leak;
+}
+
 struct EvictedHistoryEntry {
     const void* user_ptr = nullptr;
     usize user_size = 0;
@@ -648,7 +737,6 @@ struct EvictedHistoryEntry {
 class BlockRecordTable {
 public:
     static constexpr usize kEmptyKey = 0u;
-    static constexpr usize kTombstoneKey = 1u;
 
     BlockRecordTable() noexcept = default;
     ~BlockRecordTable() noexcept { destroy(); }
@@ -661,54 +749,64 @@ public:
             system_allocator()->free_bytes(m_keys, m_cap * sizeof(usize), alignof(usize));
             m_keys = nullptr;
         }
-        if (m_vals) {
-            system_allocator()->free_bytes(m_vals, m_cap * sizeof(BlockRecord), alignof(BlockRecord));
-            m_vals = nullptr;
+        if (m_val_idx) {
+            system_allocator()->free_bytes(m_val_idx, m_cap * sizeof(u32), alignof(u32));
+            m_val_idx = nullptr;
+        }
+        if (m_pool) {
+            system_allocator()->free_bytes(m_pool, m_cap * sizeof(BlockRecord), alignof(BlockRecord));
+            m_pool = nullptr;
+        }
+        if (m_free_slots) {
+            system_allocator()->free_bytes(m_free_slots, m_cap * sizeof(u32), alignof(u32));
+            m_free_slots = nullptr;
         }
         m_cap = 0u;
         m_size = 0u;
-        m_occupied = 0u;
+        m_pool_top = 0u;
+        m_free_count = 0u;
     }
 
     [[nodiscard]] BlockRecord* find(const void* ptr) noexcept {
         if (!m_keys || !ptr) return nullptr;
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTombstoneKey) return nullptr;
+        if (key == kEmptyKey) return nullptr;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
         for (usize probe = 0u; probe < m_cap; ++probe) {
             const usize k = m_keys[idx];
             if (k == kEmptyKey) return nullptr;
-            if (k == key) return &m_vals[idx];
+            if (k == key) return &m_pool[m_val_idx[idx]];
             idx = (idx + 1u) & mask;
         }
         return nullptr;
     }
 
     [[nodiscard]] bool insert(const BlockRecord& rec) noexcept {
-        if (m_cap == 0u || (m_occupied + 1u) * 10u >= m_cap * 7u) {
+        if (m_cap == 0u || (m_size + 1u) * 10u >= m_cap * 7u) {
             const usize next_cap = (m_cap == 0u) ? 256u : (m_cap * 2u);
             if (!rehash(next_cap)) return false;
         }
         const usize key = reinterpret_cast<usize>(rec.user_ptr);
+        if (key == kEmptyKey) return false;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
-        usize first_tomb = kInvalidIndex;
         for (usize probe = 0u; probe < m_cap; ++probe) {
             const usize k = m_keys[idx];
             if (k == key) {
-                m_vals[idx] = rec;
+                copy_block_record_active(m_pool[m_val_idx[idx]], rec);
                 return true;
             }
-            if (k == kTombstoneKey && first_tomb == kInvalidIndex) {
-                first_tomb = idx;
-            } else if (k == kEmptyKey) {
-                const usize dst = (first_tomb != kInvalidIndex) ? first_tomb : idx;
-                if (first_tomb == kInvalidIndex) {
-                    ++m_occupied;
+            if (k == kEmptyKey) {
+                if (m_free_count == 0u && m_pool_top >= m_cap) [[unlikely]] {
+                    return false;
                 }
-                m_keys[dst] = key;
-                m_vals[dst] = rec;
+                const u32 slot = (m_free_count > 0u)
+                                     ? m_free_slots[--m_free_count]
+                                     : static_cast<u32>(m_pool_top++);
+                m_keys[idx] = key;
+                m_val_idx[idx] = slot;
+                copy_block_record_active(m_pool[slot], rec);
                 ++m_size;
                 return true;
             }
@@ -720,15 +818,30 @@ public:
     bool erase(const void* ptr) noexcept {
         if (!m_keys || !ptr) return false;
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTombstoneKey) return false;
+        if (key == kEmptyKey) return false;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
         for (usize probe = 0u; probe < m_cap; ++probe) {
             const usize k = m_keys[idx];
             if (k == kEmptyKey) return false;
             if (k == key) {
-                m_keys[idx] = kTombstoneKey;
-                m_vals[idx] = BlockRecord{};
+                const u32 freed_slot = m_val_idx[idx];
+                if (m_free_count < m_cap) {
+                    m_free_slots[m_free_count++] = freed_slot;
+                }
+                // Knuth Algorithm R shifts only 12 B (key + u32 pool index), keeping hash probes L2-resident.
+                usize hole = idx;
+                usize scan = (hole + 1u) & mask;
+                while (m_keys[scan] != kEmptyKey) {
+                    const usize nat = hash_ptr(m_keys[scan]) & mask;
+                    if (((scan - hole) & mask) <= ((scan - nat) & mask)) {
+                        m_keys[hole] = m_keys[scan];
+                        m_val_idx[hole] = m_val_idx[scan];
+                        hole = scan;
+                    }
+                    scan = (scan + 1u) & mask;
+                }
+                m_keys[hole] = kEmptyKey;
                 --m_size;
                 return true;
             }
@@ -739,10 +852,10 @@ public:
 
     [[nodiscard]] usize capacity() const noexcept { return m_cap; }
     [[nodiscard]] bool slot_Occupied(usize i) const noexcept {
-        return m_keys && i < m_cap && m_keys[i] > kTombstoneKey;
+        return m_keys && i < m_cap && m_keys[i] != kEmptyKey;
     }
-    [[nodiscard]] BlockRecord& slot_value(usize i) noexcept { return m_vals[i]; }
-    [[nodiscard]] const BlockRecord& slot_value(usize i) const noexcept { return m_vals[i]; }
+    [[nodiscard]] BlockRecord& slot_value(usize i) noexcept { return m_pool[m_val_idx[i]]; }
+    [[nodiscard]] const BlockRecord& slot_value(usize i) const noexcept { return m_pool[m_val_idx[i]]; }
 
 private:
     [[nodiscard]] static usize hash_ptr(usize k) noexcept {
@@ -759,9 +872,24 @@ private:
         auto* new_keys = static_cast<usize*>(
             system_allocator()->try_alloc_bytes(new_cap * sizeof(usize), alignof(usize)));
         if (!new_keys) return false;
-        auto* new_vals = static_cast<BlockRecord*>(
+        auto* new_val_idx = static_cast<u32*>(
+            system_allocator()->try_alloc_bytes(new_cap * sizeof(u32), alignof(u32)));
+        if (!new_val_idx) {
+            system_allocator()->free_bytes(new_keys, new_cap * sizeof(usize), alignof(usize));
+            return false;
+        }
+        auto* new_pool = static_cast<BlockRecord*>(
             system_allocator()->try_alloc_bytes(new_cap * sizeof(BlockRecord), alignof(BlockRecord)));
-        if (!new_vals) {
+        if (!new_pool) {
+            system_allocator()->free_bytes(new_val_idx, new_cap * sizeof(u32), alignof(u32));
+            system_allocator()->free_bytes(new_keys, new_cap * sizeof(usize), alignof(usize));
+            return false;
+        }
+        auto* new_free_slots = static_cast<u32*>(
+            system_allocator()->try_alloc_bytes(new_cap * sizeof(u32), alignof(u32)));
+        if (!new_free_slots) {
+            system_allocator()->free_bytes(new_pool, new_cap * sizeof(BlockRecord), alignof(BlockRecord));
+            system_allocator()->free_bytes(new_val_idx, new_cap * sizeof(u32), alignof(u32));
             system_allocator()->free_bytes(new_keys, new_cap * sizeof(usize), alignof(usize));
             return false;
         }
@@ -771,37 +899,46 @@ private:
         usize new_count = 0u;
         for (usize i = 0u; i < m_cap; ++i) {
             const usize k = m_keys[i];
-            if (k > kTombstoneKey) {
+            if (k != kEmptyKey) {
                 usize idx = hash_ptr(k) & mask;
                 while (new_keys[idx] != kEmptyKey) {
                     idx = (idx + 1u) & mask;
                 }
+                const u32 slot = static_cast<u32>(new_count);
                 new_keys[idx] = k;
-                new_vals[idx] = m_vals[i];
+                new_val_idx[idx] = slot;
+                copy_block_record_active(new_pool[slot], m_pool[m_val_idx[i]]);
                 ++new_count;
             }
         }
         if (m_keys) system_allocator()->free_bytes(m_keys, m_cap * sizeof(usize), alignof(usize));
-        if (m_vals) system_allocator()->free_bytes(m_vals, m_cap * sizeof(BlockRecord), alignof(BlockRecord));
+        if (m_val_idx) system_allocator()->free_bytes(m_val_idx, m_cap * sizeof(u32), alignof(u32));
+        if (m_pool) system_allocator()->free_bytes(m_pool, m_cap * sizeof(BlockRecord), alignof(BlockRecord));
+        if (m_free_slots) system_allocator()->free_bytes(m_free_slots, m_cap * sizeof(u32), alignof(u32));
         m_keys = new_keys;
-        m_vals = new_vals;
+        m_val_idx = new_val_idx;
+        m_pool = new_pool;
+        m_free_slots = new_free_slots;
         m_cap = new_cap;
         m_size = new_count;
-        m_occupied = new_count;
+        m_pool_top = new_count;
+        m_free_count = 0u;
         return true;
     }
 
     usize* m_keys = nullptr;
-    BlockRecord* m_vals = nullptr;
+    u32* m_val_idx = nullptr;
+    BlockRecord* m_pool = nullptr;
+    u32* m_free_slots = nullptr;
     usize m_cap = 0u;
     usize m_size = 0u;
-    usize m_occupied = 0u;
+    usize m_pool_top = 0u;
+    usize m_free_count = 0u;
 };
 
 class PtrSlotIndex {
 public:
     static constexpr usize kEmptyKey = 0u;
-    static constexpr usize kTombstoneKey = 1u;
 
     PtrSlotIndex() noexcept = default;
     ~PtrSlotIndex() noexcept { destroy(); }
@@ -820,13 +957,12 @@ public:
         }
         m_cap = 0u;
         m_size = 0u;
-        m_occupied = 0u;
     }
 
     [[nodiscard]] bool find(const void* ptr, usize& out_slot) const noexcept {
         if (!m_keys || !ptr) return false;
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTombstoneKey) return false;
+        if (key == kEmptyKey) return false;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
         for (usize probe = 0u; probe < m_cap; ++probe) {
@@ -843,30 +979,23 @@ public:
 
     [[nodiscard]] bool insert(const void* ptr, usize slot_idx) noexcept {
         if (!ptr) return false;
-        if (m_cap == 0u || (m_occupied + 1u) * 10u >= m_cap * 7u) {
+        if (m_cap == 0u || (m_size + 1u) * 10u >= m_cap * 7u) {
             const usize next_cap = (m_cap == 0u) ? 256u : (m_cap * 2u);
             if (!rehash(next_cap)) return false;
         }
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTombstoneKey) return false;
+        if (key == kEmptyKey) return false;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
-        usize first_tomb = kInvalidIndex;
         for (usize probe = 0u; probe < m_cap; ++probe) {
             const usize k = m_keys[idx];
             if (k == key) {
                 m_vals[idx] = slot_idx;
                 return true;
             }
-            if (k == kTombstoneKey && first_tomb == kInvalidIndex) {
-                first_tomb = idx;
-            } else if (k == kEmptyKey) {
-                const usize dst = (first_tomb != kInvalidIndex) ? first_tomb : idx;
-                if (first_tomb == kInvalidIndex) {
-                    ++m_occupied;
-                }
-                m_keys[dst] = key;
-                m_vals[dst] = slot_idx;
+            if (k == kEmptyKey) {
+                m_keys[idx] = key;
+                m_vals[idx] = slot_idx;
                 ++m_size;
                 return true;
             }
@@ -878,15 +1007,26 @@ public:
     bool erase(const void* ptr) noexcept {
         if (!m_keys || !ptr) return false;
         const usize key = reinterpret_cast<usize>(ptr);
-        if (key <= kTombstoneKey) return false;
+        if (key == kEmptyKey) return false;
         const usize mask = m_cap - 1u;
         usize idx = hash_ptr(key) & mask;
         for (usize probe = 0u; probe < m_cap; ++probe) {
             const usize k = m_keys[idx];
             if (k == kEmptyKey) return false;
             if (k == key) {
-                m_keys[idx] = kTombstoneKey;
-                m_vals[idx] = 0u;
+                usize hole = idx;
+                usize scan = (hole + 1u) & mask;
+                while (m_keys[scan] != kEmptyKey) {
+                    const usize nat = hash_ptr(m_keys[scan]) & mask;
+                    if (((scan - hole) & mask) <= ((scan - nat) & mask)) {
+                        m_keys[hole] = m_keys[scan];
+                        m_vals[hole] = m_vals[scan];
+                        hole = scan;
+                    }
+                    scan = (scan + 1u) & mask;
+                }
+                m_keys[hole] = kEmptyKey;
+                m_vals[hole] = 0u;
                 --m_size;
                 return true;
             }
@@ -922,7 +1062,7 @@ private:
         usize new_count = 0u;
         for (usize i = 0u; i < m_cap; ++i) {
             const usize k = m_keys[i];
-            if (k > kTombstoneKey) {
+            if (k != kEmptyKey) {
                 usize idx = hash_ptr(k) & mask;
                 while (new_keys[idx] != kEmptyKey) {
                     idx = (idx + 1u) & mask;
@@ -938,7 +1078,6 @@ private:
         m_vals = new_vals;
         m_cap = new_cap;
         m_size = new_count;
-        m_occupied = new_count;
         return true;
     }
 
@@ -946,7 +1085,6 @@ private:
     usize* m_vals = nullptr;
     usize m_cap = 0u;
     usize m_size = 0u;
-    usize m_occupied = 0u;
 };
 
 void format_stack_trace_impl(
@@ -1240,6 +1378,8 @@ void format_memory_violation(const MemoryViolation& v, FunctionRef<void(StringRe
 
 struct DebugAllocator::Impl {
     static constexpr usize kEvictedHistoryCap = 2048u;
+    // Cap quarantine by block count as well as byte budget so heavy small-block churn stays cache-resident.
+    static constexpr usize kMaxQuarantineBlocks = 16384u;
 
     Allocator* upstream = nullptr;
     Mutex mu{};
@@ -1305,8 +1445,11 @@ struct DebugAllocator::Impl {
         mem_copy(u_bytes - sizeof(detail::memdiag::CanaryPrefix), &pref, sizeof(pref));
 
         u8* tail = u_bytes + rec.user_size;
-        for (usize i = 0u; i < detail::memdiag::kTailCanaryBytes; ++i) {
-            tail[i] = detail::memdiag::canary_byte(rec.user_ptr, i);
+        static_assert((detail::memdiag::kTailCanaryBytes % 8u) == 0u);
+        constexpr usize kTailWords = detail::memdiag::kTailCanaryBytes / 8u;
+        for (usize q = 0u; q < kTailWords; ++q) {
+            const u64 w = detail::memdiag::canary_word64(rec.user_ptr, q);
+            mem_copy(tail + q * 8u, &w, sizeof(w));
         }
     }
 
@@ -1352,21 +1495,29 @@ struct DebugAllocator::Impl {
         }
 
         const u8* tail = u_bytes + rec.user_size;
-        for (usize i = 0u; i < detail::memdiag::kTailCanaryBytes; ++i) {
-            if (tail[i] != detail::memdiag::canary_byte(rec.user_ptr, i)) {
-                out_kind = MemoryViolationKind::BufferOverflow;
-                out_offset = static_cast<isize>(rec.user_size + i);
-                return false;
+        constexpr usize kTailWords = detail::memdiag::kTailCanaryBytes / 8u;
+        for (usize q = 0u; q < kTailWords; ++q) {
+            u64 actual = 0ULL;
+            mem_copy(&actual, tail + q * 8u, sizeof(actual));
+            const u64 expected = detail::memdiag::canary_word64(rec.user_ptr, q);
+            if (actual != expected) [[unlikely]] {
+                for (usize b = 0u; b < 8u; ++b) {
+                    const usize i = q * 8u + b;
+                    if (tail[i] != detail::memdiag::canary_byte(rec.user_ptr, i)) {
+                        out_kind = MemoryViolationKind::BufferOverflow;
+                        out_offset = static_cast<isize>(rec.user_size + i);
+                        return false;
+                    }
+                }
             }
         }
 
         if (rec.is_quarantined || rec.in_caching_pool) {
-            for (usize i = 0u; i < rec.user_size; ++i) {
-                if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
-                    out_kind = MemoryViolationKind::WriteAfterFree;
-                    out_offset = static_cast<isize>(i);
-                    return false;
-                }
+            usize bad_off = 0u;
+            if (detail::memdiag::find_corrupted_poison_byte(u_bytes, rec.user_size, bad_off)) {
+                out_kind = MemoryViolationKind::WriteAfterFree;
+                out_offset = static_cast<isize>(bad_off);
+                return false;
             }
         }
         return true;
@@ -1402,7 +1553,7 @@ struct DebugAllocator::Impl {
 
         detail::memdiag::BlockRecord* rec_ptr = table.find(q_ptr);
         if (!rec_ptr) return;
-        const detail::memdiag::BlockRecord rec = *rec_ptr;
+        const detail::memdiag::BlockRecord& rec = *rec_ptr;
         if (quarantine_bytes >= rec.user_size) {
             quarantine_bytes -= rec.user_size;
         } else {
@@ -1437,12 +1588,15 @@ struct DebugAllocator::Impl {
         hist.alloc_id = rec.alloc_id;
         hist.tag_id = rec.tag_id;
         hist.tag_loc = rec.tag_loc;
-        hist.alloc_trace = rec.alloc_trace;
-        hist.free_trace = rec.free_trace;
+        detail::memdiag::copy_stack_trace_active(hist.alloc_trace, rec.alloc_trace);
+        detail::memdiag::copy_stack_trace_active(hist.free_trace, rec.free_trace);
         history_cursor = (history_cursor + 1u) % kEvictedHistoryCap;
 
+        void* raw_p = rec.raw_ptr;
+        const usize raw_tot = rec.raw_total;
+        const usize eff_al = max(rec.user_align, kDefaultAlign);
         table.erase(q_ptr);
-        upstream->free_bytes(rec.raw_ptr, rec.raw_total, max(rec.user_align, kDefaultAlign));
+        upstream->free_bytes(raw_p, raw_tot, eff_al);
     }
 
     void purge_quarantine_locked(bool check_integrity) noexcept {
@@ -1518,7 +1672,7 @@ struct DebugAllocator::Impl {
 
         mem_set(user_ptr, detail::memdiag::kInitPoisonByte, size);
 
-        detail::memdiag::BlockRecord rec{};
+        detail::memdiag::BlockRecord rec;
         rec.user_ptr = user_ptr;
         rec.raw_ptr = raw_ptr;
         rec.raw_total = raw_total;
@@ -1528,13 +1682,18 @@ struct DebugAllocator::Impl {
         rec.user_align = align;
         rec.alloc_id = id;
         rec.alloc_tid = thread_id();
+        rec.free_tid = 0ULL;
         rec.tag_id = cur_tag;
         rec.tag_loc = cur_loc;
         rec.is_quarantined = false;
+        rec.in_caching_pool = false;
         rec.ignore_leak = ignore_leak_flag;
         if (capture_stacks.load(MemoryOrder::Relaxed)) {
             rec.alloc_trace = capture_stack_trace(stack_skip);
+        } else {
+            rec.alloc_trace.count = 0u;
         }
+        rec.free_trace.count = 0u;
         write_canaries(rec);
 
         {
@@ -1575,7 +1734,8 @@ struct DebugAllocator::Impl {
         if (!ptr) return;
         detail::memdiag::ReentrancyGuard guard;
 
-        StackTrace cur_trace{};
+        StackTrace cur_trace;
+        cur_trace.count = 0u;
         if (capture_stacks.load(MemoryOrder::Relaxed)) {
             cur_trace = capture_stack_trace(stack_skip);
         }
@@ -1699,7 +1859,7 @@ struct DebugAllocator::Impl {
         mem_set(rec->user_ptr, detail::memdiag::kFreePoisonByte, freed_user_size);
         rec->is_quarantined = true;
         rec->free_tid = thread_id();
-        rec->free_trace = cur_trace;
+        detail::memdiag::copy_stack_trace_active(rec->free_trace, cur_trace);
         write_canaries(*rec);
 
         const usize q_max = quarantine_max_bytes.load(MemoryOrder::Relaxed);
@@ -1711,8 +1871,8 @@ struct DebugAllocator::Impl {
             hist.alloc_id = rec->alloc_id;
             hist.tag_id = rec->tag_id;
             hist.tag_loc = rec->tag_loc;
-            hist.alloc_trace = rec->alloc_trace;
-            hist.free_trace = rec->free_trace;
+            detail::memdiag::copy_stack_trace_active(hist.alloc_trace, rec->alloc_trace);
+            detail::memdiag::copy_stack_trace_active(hist.free_trace, rec->free_trace);
             history_cursor = (history_cursor + 1u) % kEvictedHistoryCap;
 
             void* raw_p = rec->raw_ptr;
@@ -1724,7 +1884,7 @@ struct DebugAllocator::Impl {
         }
 
         quarantine_bytes += freed_user_size;
-        while (quarantine_bytes > q_max && quarantine_count > 0u) {
+        while ((quarantine_bytes > q_max || quarantine_count > kMaxQuarantineBlocks) && quarantine_count > 0u) {
             evict_one_quarantined_locked(true, &cur_trace);
         }
     }
@@ -3403,22 +3563,20 @@ struct DebugAllocator::GlobalAccess {
             if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
                 auto* u_bytes = static_cast<u8*>(ptr);
                 const usize check_cap = min(cap_bytes, rec->user_size);
-                for (usize i = 0u; i < check_cap; ++i) {
-                    if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
-                        MemoryViolation v{};
-                        v.kind = MemoryViolationKind::WriteAfterFree;
-                        v.address = ptr;
-                        v.expected_size = rec->user_size;
-                        v.expected_align = rec->user_align;
-                        v.fault_offset = static_cast<isize>(i);
-                        v.alloc_id = rec->alloc_id;
-                        v.thread_id = thread_id();
-                        v.current_trace = cur_trace;
-                        v.alloc_trace = rec->alloc_trace;
-                        v.free_trace = rec->free_trace;
-                        detail::memdiag::dispatch_violation(v, true);
-                        break;
-                    }
+                usize bad_off = 0u;
+                if (detail::memdiag::find_corrupted_poison_byte(u_bytes, check_cap, bad_off)) {
+                    MemoryViolation v{};
+                    v.kind = MemoryViolationKind::WriteAfterFree;
+                    v.address = ptr;
+                    v.expected_size = rec->user_size;
+                    v.expected_align = rec->user_align;
+                    v.fault_offset = static_cast<isize>(bad_off);
+                    v.alloc_id = rec->alloc_id;
+                    v.thread_id = thread_id();
+                    v.current_trace = cur_trace;
+                    v.alloc_trace = rec->alloc_trace;
+                    v.free_trace = rec->free_trace;
+                    detail::memdiag::dispatch_violation(v, true);
                 }
                 const usize clamped_req = min(req_bytes, rec->user_size);
                 mem_set(u_bytes, detail::memdiag::kInitPoisonByte, clamped_req);
@@ -3527,22 +3685,20 @@ struct DebugAllocator::GlobalAccess {
         if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
             const auto* u_bytes = static_cast<const u8*>(ptr);
             const usize check_cap = min(cap_bytes, rec->user_size);
-            for (usize i = 0u; i < check_cap; ++i) {
-                if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
-                    MemoryViolation v{};
-                    v.kind = MemoryViolationKind::WriteAfterFree;
-                    v.address = ptr;
-                    v.expected_size = rec->user_size;
-                    v.expected_align = rec->user_align;
-                    v.fault_offset = static_cast<isize>(i);
-                    v.alloc_id = rec->alloc_id;
-                    v.thread_id = thread_id();
-                    v.current_trace = cur_trace;
-                    v.alloc_trace = rec->alloc_trace;
-                    v.free_trace = rec->free_trace;
-                    detail::memdiag::dispatch_violation(v, true);
-                    break;
-                }
+            usize bad_off = 0u;
+            if (detail::memdiag::find_corrupted_poison_byte(u_bytes, check_cap, bad_off)) {
+                MemoryViolation v{};
+                v.kind = MemoryViolationKind::WriteAfterFree;
+                v.address = ptr;
+                v.expected_size = rec->user_size;
+                v.expected_align = rec->user_align;
+                v.fault_offset = static_cast<isize>(bad_off);
+                v.alloc_id = rec->alloc_id;
+                v.thread_id = thread_id();
+                v.current_trace = cur_trace;
+                v.alloc_trace = rec->alloc_trace;
+                v.free_trace = rec->free_trace;
+                detail::memdiag::dispatch_violation(v, true);
             }
             rec->in_caching_pool = false;
         }
@@ -3600,36 +3756,73 @@ inline void atexit_leak_report_hook() noexcept {
     return true;
 }
 
-[[nodiscard]] inline MemoryDiagMode parse_env_diag_mode(MemoryDiagMode fallback) noexcept {
-    char buf[32]{};
-    StringRef val{};
+[[nodiscard]] inline bool read_small_env_var(
+    const char* name_utf8,
+    char (&out_buf)[32],
+    StringRef& out_val
+) noexcept {
+    if (!name_utf8) {
+        out_val = StringRef{};
+        return false;
+    }
 #if defined(_WIN32)
+    wchar_t wname[48]{};
+    usize ni = 0u;
+    while (ni < 47u && name_utf8[ni] != '\0') {
+        wname[ni] = static_cast<wchar_t>(name_utf8[ni]);
+        ++ni;
+    }
+    wname[ni] = L'\0';
     wchar_t wbuf[32]{};
-    const DWORD wn = GetEnvironmentVariableW(L"KEEL_MEM_DIAG", wbuf, 31u);
+    const DWORD wn = GetEnvironmentVariableW(wname, wbuf, 31u);
     if (wn > 0u && wn < 31u) {
         for (DWORD i = 0u; i < wn; ++i) {
-            buf[i] = (wbuf[i] < 128u) ? static_cast<char>(wbuf[i]) : '?';
+            out_buf[i] = (wbuf[i] < 128u) ? static_cast<char>(wbuf[i]) : '?';
         }
-        val = StringRef(buf, static_cast<usize>(wn));
+        out_val = StringRef(out_buf, static_cast<usize>(wn));
+        return true;
     }
 #else
-    if (const char* raw = std::getenv("KEEL_MEM_DIAG")) {
-        val = StringRef(raw);
+    if (const char* raw = std::getenv(name_utf8)) {
+        out_val = StringRef(raw);
+        return !out_val.empty();
     }
 #endif
-    if (val.empty()) return fallback;
-    if (ascii_ieq(val, "0") || ascii_ieq(val, "off") || ascii_ieq(val, "none")) return MemoryDiagMode::Off;
-    if (ascii_ieq(val, "1") || ascii_ieq(val, "telemetry") || ascii_ieq(val, "stats")) {
-        return MemoryDiagMode::Telemetry;
+    out_val = StringRef{};
+    return false;
+}
+
+inline void apply_env_diag_config(MemoryDiagConfig& cfg, MemoryDiagMode fallback) noexcept {
+    cfg.mode = fallback;
+    char buf[32]{};
+    StringRef val{};
+    if (read_small_env_var("KEEL_MEM_DIAG", buf, val)) {
+        if (ascii_ieq(val, "0") || ascii_ieq(val, "off") || ascii_ieq(val, "none")) {
+            cfg.mode = MemoryDiagMode::Off;
+        } else if (ascii_ieq(val, "1") || ascii_ieq(val, "telemetry") || ascii_ieq(val, "stats")) {
+            cfg.mode = MemoryDiagMode::Telemetry;
+        } else if (ascii_ieq(val, "2") || ascii_ieq(val, "sampled") || ascii_ieq(val, "gwp")) {
+            cfg.mode = MemoryDiagMode::Sampled;
+        } else if (ascii_ieq(val, "3") || ascii_ieq(val, "full") || ascii_ieq(val, "verify") ||
+                   ascii_ieq(val, "debug")) {
+            cfg.mode = MemoryDiagMode::FullVerify;
+        } else if (ascii_ieq(val, "full_fast") || ascii_ieq(val, "verify_fast")) {
+            cfg.mode = MemoryDiagMode::FullVerify;
+            cfg.capture_callstacks = false;
+        } else if (ascii_ieq(val, "4") || ascii_ieq(val, "guard") || ascii_ieq(val, "guardpage")) {
+            cfg.mode = MemoryDiagMode::GuardPage;
+        }
     }
-    if (ascii_ieq(val, "2") || ascii_ieq(val, "sampled") || ascii_ieq(val, "gwp")) return MemoryDiagMode::Sampled;
-    if (ascii_ieq(val, "3") || ascii_ieq(val, "full") || ascii_ieq(val, "verify") || ascii_ieq(val, "debug")) {
-        return MemoryDiagMode::FullVerify;
+
+    char sbuf[32]{};
+    StringRef sval{};
+    if (read_small_env_var("KEEL_MEM_DIAG_STACKS", sbuf, sval)) {
+        if (ascii_ieq(sval, "0") || ascii_ieq(sval, "false") || ascii_ieq(sval, "off")) {
+            cfg.capture_callstacks = false;
+        } else if (ascii_ieq(sval, "1") || ascii_ieq(sval, "true") || ascii_ieq(sval, "on")) {
+            cfg.capture_callstacks = true;
+        }
     }
-    if (ascii_ieq(val, "4") || ascii_ieq(val, "guard") || ascii_ieq(val, "guardpage")) {
-        return MemoryDiagMode::GuardPage;
-    }
-    return fallback;
 }
 
 [[nodiscard]] inline Allocator* allocator_for_mode(const MemoryDiagConfig& cfg) noexcept {
@@ -3725,7 +3918,7 @@ void on_no_alloc_violation(usize size, usize align) noexcept {
     return !memdiag::t_in_diag && memdiag::t_active_tag_id != kUntaggedMemoryTag;
 }
 
-void on_raw_tagged_alloc(void* ptr, usize size) noexcept {
+void on_raw_tagged_alloc_ex(void* ptr, usize size, bool count_telemetry) noexcept {
     const MemoryTagId tid = memdiag::t_active_tag_id;
     const SourceLoc tloc = memdiag::t_active_tag_loc;
     if (!ptr || size == 0u || tid == kUntaggedMemoryTag) return;
@@ -3735,12 +3928,19 @@ void on_raw_tagged_alloc(void* ptr, usize size) noexcept {
     bool inserted = false;
     {
         LockGuard<Mutex> lk(shard.mu);
-        inserted = shard.insert_locked(ptr, memdiag::RawTagEntry{size, tid, tloc});
+        inserted = shard.insert_locked(ptr, memdiag::RawTagEntry{size, tid, tloc, count_telemetry});
     }
     if (inserted) {
         st.raw_tagged_blocks.fetch_add(1ULL, MemoryOrder::Relaxed);
+        if (count_telemetry) {
+            memdiag::record_telemetry_alloc(size);
+        }
         memdiag::charge_tag_alloc(tid, tloc, ptr, size);
     }
+}
+
+void on_raw_tagged_alloc(void* ptr, usize size) noexcept {
+    on_raw_tagged_alloc_ex(ptr, size, true);
 }
 
 [[nodiscard]] bool has_raw_tagged_blocks() noexcept {
@@ -3761,11 +3961,14 @@ void on_raw_tagged_free(void* ptr) noexcept {
     }
     if (found) {
         st.raw_tagged_blocks.fetch_sub(1ULL, MemoryOrder::Relaxed);
+        if (entry.counted_telemetry) {
+            memdiag::record_telemetry_free(entry.size);
+        }
         memdiag::charge_tag_free(entry.tag_id, entry.size);
     }
 }
 
-void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept {
+void on_raw_tagged_realloc_ex(void* old_ptr, void* new_ptr, usize new_size, bool count_telemetry) noexcept {
     if (!new_ptr) return;
     const MemoryTagId active_tid = memdiag::t_active_tag_id;
     const SourceLoc active_loc = memdiag::t_active_tag_loc;
@@ -3781,23 +3984,34 @@ void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcep
     }
     if (had_old) {
         st.raw_tagged_blocks.fetch_sub(1ULL, MemoryOrder::Relaxed);
+        if (old_entry.counted_telemetry) {
+            memdiag::record_telemetry_free(old_entry.size);
+        }
         memdiag::charge_tag_free(old_entry.tag_id, old_entry.size);
     }
 
     const MemoryTagId next_tid = (active_tid != kUntaggedMemoryTag) ? active_tid : old_entry.tag_id;
     const SourceLoc next_loc = (active_tid != kUntaggedMemoryTag) ? active_loc : old_entry.tag_loc;
+    const bool next_tel = had_old ? old_entry.counted_telemetry : count_telemetry;
     if (next_tid != kUntaggedMemoryTag && new_size > 0u) {
         memdiag::RawTagShard& new_shard = memdiag::raw_tag_shard_for(st, new_ptr);
         bool inserted = false;
         {
             LockGuard<Mutex> lk(new_shard.mu);
-            inserted = new_shard.insert_locked(new_ptr, memdiag::RawTagEntry{new_size, next_tid, next_loc});
+            inserted = new_shard.insert_locked(new_ptr, memdiag::RawTagEntry{new_size, next_tid, next_loc, next_tel});
         }
         if (inserted) {
             st.raw_tagged_blocks.fetch_add(1ULL, MemoryOrder::Relaxed);
+            if (next_tel) {
+                memdiag::record_telemetry_alloc(new_size);
+            }
             memdiag::charge_tag_alloc(next_tid, next_loc, new_ptr, new_size);
         }
     }
+}
+
+void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept {
+    on_raw_tagged_realloc_ex(old_ptr, new_ptr, new_size, true);
 }
 
 void on_arena_commit(usize delta_bytes) noexcept {
@@ -3868,6 +4082,40 @@ struct DiagArenaRegistry {
     return *s_reg;
 }
 
+struct DiagMetadataTlsCache {
+    static constexpr usize kSmallBytes = 64u;
+    static constexpr usize kLargeBytes = 512u;
+    static constexpr usize kBucketAlign = 16u;
+    static constexpr u32 kSmallCap = 128u;
+    static constexpr u32 kLargeCap = 256u;
+
+    void* small_head = nullptr;
+    void* large_head = nullptr;
+    u32 small_count = 0u;
+    u32 large_count = 0u;
+
+    ~DiagMetadataTlsCache() noexcept {
+        memdiag::ReentrancyGuard guard;
+        Allocator* sys = system_allocator();
+        while (small_head) {
+            void* next = nullptr;
+            mem_copy(&next, small_head, sizeof(next));
+            sys->free_bytes(small_head, kSmallBytes, kBucketAlign);
+            small_head = next;
+        }
+        while (large_head) {
+            void* next = nullptr;
+            mem_copy(&next, large_head, sizeof(next));
+            sys->free_bytes(large_head, kLargeBytes, kBucketAlign);
+            large_head = next;
+        }
+        small_count = 0u;
+        large_count = 0u;
+    }
+};
+
+inline thread_local DiagMetadataTlsCache t_diag_meta_cache{};
+
 } // namespace
 
 [[nodiscard]] u8 bootstrap_arena_fast_flags() noexcept {
@@ -3877,12 +4125,54 @@ struct DiagArenaRegistry {
 }
 
 [[nodiscard]] void* alloc_diag_metadata(usize bytes, usize align) noexcept {
+    DiagMetadataTlsCache& cache = t_diag_meta_cache;
+    if (bytes <= DiagMetadataTlsCache::kSmallBytes && align <= DiagMetadataTlsCache::kBucketAlign) {
+        if (cache.small_head) {
+            void* p = cache.small_head;
+            void* next = nullptr;
+            mem_copy(&next, p, sizeof(next));
+            cache.small_head = next;
+            --cache.small_count;
+            return p;
+        }
+        memdiag::ReentrancyGuard guard;
+        return system_allocator()->try_alloc_bytes(
+            DiagMetadataTlsCache::kSmallBytes, DiagMetadataTlsCache::kBucketAlign);
+    }
+    if (bytes <= DiagMetadataTlsCache::kLargeBytes && align <= DiagMetadataTlsCache::kBucketAlign) {
+        if (cache.large_head) {
+            void* p = cache.large_head;
+            void* next = nullptr;
+            mem_copy(&next, p, sizeof(next));
+            cache.large_head = next;
+            --cache.large_count;
+            return p;
+        }
+        memdiag::ReentrancyGuard guard;
+        return system_allocator()->try_alloc_bytes(
+            DiagMetadataTlsCache::kLargeBytes, DiagMetadataTlsCache::kBucketAlign);
+    }
     memdiag::ReentrancyGuard guard;
     return system_allocator()->try_alloc_bytes(bytes, align);
 }
 
 void free_diag_metadata(void* ptr, usize bytes, usize align) noexcept {
     if (!ptr) return;
+    DiagMetadataTlsCache& cache = t_diag_meta_cache;
+    if (bytes <= DiagMetadataTlsCache::kSmallBytes && align <= DiagMetadataTlsCache::kBucketAlign &&
+        cache.small_count < DiagMetadataTlsCache::kSmallCap) {
+        mem_copy(ptr, &cache.small_head, sizeof(cache.small_head));
+        cache.small_head = ptr;
+        ++cache.small_count;
+        return;
+    }
+    if (bytes > DiagMetadataTlsCache::kSmallBytes && bytes <= DiagMetadataTlsCache::kLargeBytes &&
+        align <= DiagMetadataTlsCache::kBucketAlign && cache.large_count < DiagMetadataTlsCache::kLargeCap) {
+        mem_copy(ptr, &cache.large_head, sizeof(cache.large_head));
+        cache.large_head = ptr;
+        ++cache.large_count;
+        return;
+    }
     memdiag::ReentrancyGuard guard;
     system_allocator()->free_bytes(ptr, bytes, align);
 }
@@ -3922,7 +4212,7 @@ void arena_capture_alloc_context(
     if (fv.impl.capture_stacks.load(MemoryOrder::Relaxed)) {
         out_trace = capture_stack_trace(2u);
     } else {
-        out_trace = StackTrace{};
+        out_trace.count = 0u;
     }
 }
 
@@ -3939,6 +4229,7 @@ void arena_report_violation(
     const SourceLoc& tag_loc,
     const StackTrace& alloc_trace
 ) noexcept {
+    if (memdiag::g_fatal_abort_in_progress.load(MemoryOrder::Relaxed)) return;
     memdiag::ReentrancyGuard guard;
     MemoryViolation v{};
     v.kind = kind;
@@ -4109,7 +4400,7 @@ void on_caching_pool_take(Allocator* upstream, void* ptr, usize req_bytes, usize
         return;
     }
     if (should_track_raw_tag_alloc()) {
-        on_raw_tagged_alloc(ptr, req_bytes);
+        on_raw_tagged_alloc_ex(ptr, req_bytes, false);
     }
 }
 
@@ -4127,7 +4418,7 @@ void on_caching_inplace_realloc(
         return;
     }
     if (should_track_raw_tag_alloc() || has_raw_tagged_blocks()) {
-        on_raw_tagged_realloc(ptr, ptr, new_req_bytes);
+        on_raw_tagged_realloc_ex(ptr, ptr, new_req_bytes, false);
     }
 }
 
@@ -4240,7 +4531,7 @@ void on_caching_violation(
     call_once(s_boot_once, []() noexcept {
         constexpr auto kCompileDefault = static_cast<MemoryDiagMode>(KEEL_MEM_DIAG_DEFAULT_MODE);
         MemoryDiagConfig cfg{};
-        cfg.mode = memdiag::parse_env_diag_mode(kCompileDefault);
+        memdiag::apply_env_diag_config(cfg, kCompileDefault);
         memdiag::GlobalDiagState& st = memdiag::global_state();
         st.mode.store(static_cast<u8>(cfg.mode), MemoryOrder::Release);
         st.report_leaks_at_exit.store(cfg.report_leaks_at_exit, MemoryOrder::Relaxed);

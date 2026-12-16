@@ -69,7 +69,7 @@ public:
     ~Array() noexcept {
         clear();
         if (m_data) {
-            m_alloc->free_array(m_data, m_cap);
+            free_storage(m_data, m_cap);
         }
     }
 
@@ -86,7 +86,7 @@ public:
     Array& operator=(Array&& other) noexcept {
         if (this != &other) {
             clear();
-            if (m_data) m_alloc->free_array(m_data, m_cap);
+            if (m_data) free_storage(m_data, m_cap);
             m_data = other.m_data;
             m_size = other.m_size;
             m_cap = other.m_cap;
@@ -173,7 +173,7 @@ public:
     void shrink_to_fit() {
         if (m_cap > m_size) {
             if (m_size == 0) {
-                m_alloc->free_array(m_data, m_cap);
+                free_storage(m_data, m_cap);
                 m_data = nullptr;
                 m_cap = 0;
             } else {
@@ -383,9 +383,25 @@ public:
     }
 
 private:
+    static constexpr usize kStorageAlign = max(alignof(T), kDefaultAlign);
+
+    [[nodiscard]] T* alloc_storage(usize cap) {
+        if (cap == 0) return nullptr;
+        if (cap > Limits<usize>::kMax / sizeof(T)) [[unlikely]] {
+            handle_oom(Limits<usize>::kMax, kStorageAlign);
+        }
+        return static_cast<T*>(m_alloc->alloc_bytes(cap * sizeof(T), kStorageAlign));
+    }
+
+    void free_storage(T* ptr, usize cap) noexcept {
+        if (ptr) {
+            m_alloc->free_bytes(ptr, cap * sizeof(T), kStorageAlign);
+        }
+    }
+
     template <typename... Args> T& emplace_back_slow(Args&&... args) {
         const usize new_cap = (m_cap == 0) ? 8 : (m_cap * 2);
-        T* new_data = m_alloc->alloc_array<T>(new_cap);
+        T* new_data = alloc_storage(new_cap);
         // Construct the new element before relocating/destroying existing elements so self-aliasing args stay valid
         T* slot = ::new (new_data + m_size) T(keel::forward<Args>(args)...);
         if (m_size > 0 && m_data) {
@@ -399,7 +415,7 @@ private:
             }
         }
         if (m_data) {
-            m_alloc->free_array(m_data, m_cap);
+            free_storage(m_data, m_cap);
         }
         m_data = new_data;
         m_cap = new_cap;
@@ -418,17 +434,20 @@ private:
 
     void reallocate(usize new_cap) {
         if constexpr (IsTriviallyCopyable<T>) {
-            m_data =
-                static_cast<T*>(m_alloc->realloc_bytes(m_data, m_cap * sizeof(T), new_cap * sizeof(T), alignof(T)));
+            if (new_cap > Limits<usize>::kMax / sizeof(T)) [[unlikely]] {
+                handle_oom(Limits<usize>::kMax, kStorageAlign);
+            }
+            m_data = static_cast<T*>(
+                m_alloc->realloc_bytes(m_data, m_cap * sizeof(T), new_cap * sizeof(T), kStorageAlign));
             m_cap = new_cap;
         } else {
-            T* new_data = m_alloc->alloc_array<T>(new_cap);
+            T* new_data = alloc_storage(new_cap);
             if (m_data) {
                 for (usize i = 0; i < m_size; ++i) {
                     ::new (new_data + i) T(keel::move(m_data[i]));
                     m_data[i].~T();
                 }
-                m_alloc->free_array(m_data, m_cap);
+                free_storage(m_data, m_cap);
             }
             m_data = new_data;
             m_cap = new_cap;

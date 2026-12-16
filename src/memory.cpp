@@ -350,19 +350,49 @@ struct Arena::GuardNode {
 
 namespace {
 
-constexpr usize kArenaHeadCanaryBytes = 16u;
-constexpr usize kArenaTailCanaryBytes = 16u;
-constexpr u8 kArenaInitPoisonByte = 0xCDu;
-constexpr u8 kArenaFreePoisonByte = 0xDDu;
+inline constexpr usize kArenaHeadCanaryBytes = 16u;
+inline constexpr usize kArenaTailCanaryBytes = 16u;
+static_assert((kArenaTailCanaryBytes % 8u) == 0u);
+inline constexpr u8 kArenaInitPoisonByte = 0xCDu;
+inline constexpr u8 kArenaFreePoisonByte = 0xDDu;
+
+[[nodiscard]] inline u64 fast_arena_canary_word(const void* user_ptr, u64 salt) noexcept {
+    u64 x = as<u64>(reinterpret_cast<usize>(user_ptr)) ^ salt;
+    x ^= (x >> 30u);
+    x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= (x >> 27u);
+    return x ^ 0xA5A5A5A5A5A5A5A5ULL;
+}
+
+[[nodiscard]] inline u8 fast_arena_canary_word_byte(u64 word, usize byte_idx) noexcept {
+    u8 bytes[8];
+    mem_copy(bytes, &word, sizeof(bytes));
+    return bytes[byte_idx & 7u];
+}
 
 inline void write_arena_canaries(u8* raw_begin, u8* user_ptr, usize user_size) noexcept {
     const usize head_len = as<usize>(user_ptr - raw_begin);
-    for (usize i = 0u; i < head_len; ++i) {
-        raw_begin[i] = detail::arena_canary_byte(user_ptr, i ^ 0xA55Au);
+    const usize head_words = head_len >> 3u;
+    for (usize q = 0u; q < head_words; ++q) {
+        const u64 w = fast_arena_canary_word(
+            user_ptr, 0x55AA55AA55AA55AAULL + as<u64>(q) * 0x9E3779B97F4A7C15ULL);
+        mem_copy(raw_begin + q * 8u, &w, sizeof(w));
     }
+    const usize head_rem_start = head_words * 8u;
+    if (head_rem_start < head_len) {
+        const u64 rem_w = fast_arena_canary_word(
+            user_ptr, 0x55AA55AA55AA55AAULL + as<u64>(head_words) * 0x9E3779B97F4A7C15ULL);
+        for (usize i = head_rem_start; i < head_len; ++i) {
+            raw_begin[i] = fast_arena_canary_word_byte(rem_w, i);
+        }
+    }
+
     u8* tail = user_ptr + user_size;
-    for (usize i = 0u; i < kArenaTailCanaryBytes; ++i) {
-        tail[i] = detail::arena_canary_byte(user_ptr, i);
+    constexpr usize kTailWords = kArenaTailCanaryBytes / 8u;
+    for (usize q = 0u; q < kTailWords; ++q) {
+        const u64 w = fast_arena_canary_word(
+            user_ptr, 0xA55AA55AA55AA55AULL + as<u64>(q) * 0x9E3779B97F4A7C15ULL);
+        mem_copy(tail + q * 8u, &w, sizeof(w));
     }
 }
 
@@ -377,39 +407,82 @@ inline void write_arena_canaries(u8* raw_begin, u8* user_ptr, usize user_size) n
     const StackTrace& alloc_trace
 ) noexcept {
     const usize head_len = as<usize>(user_ptr - raw_begin);
-    for (usize i = 0u; i < head_len; ++i) {
-        if (raw_begin[i] != detail::arena_canary_byte(user_ptr, i ^ 0xA55Au)) {
-            detail::arena_report_violation(
-                MemoryViolationKind::BufferUnderflow,
-                user_ptr,
-                user_size,
-                0u,
-                user_align,
-                0u,
-                -as<isize>(head_len - i),
-                alloc_id,
-                tag_id,
-                tag_loc,
-                alloc_trace);
-            return false;
+    const usize head_words = head_len >> 3u;
+    for (usize q = 0u; q < head_words; ++q) {
+        u64 actual = 0ULL;
+        mem_copy(&actual, raw_begin + q * 8u, sizeof(actual));
+        const u64 expected = fast_arena_canary_word(
+            user_ptr, 0x55AA55AA55AA55AAULL + as<u64>(q) * 0x9E3779B97F4A7C15ULL);
+        if (actual != expected) [[unlikely]] {
+            for (usize b = 0u; b < 8u; ++b) {
+                const usize i = q * 8u + b;
+                if (raw_begin[i] != fast_arena_canary_word_byte(expected, b)) {
+                    detail::arena_report_violation(
+                        MemoryViolationKind::BufferUnderflow,
+                        user_ptr,
+                        user_size,
+                        0u,
+                        user_align,
+                        0u,
+                        -as<isize>(head_len - i),
+                        alloc_id,
+                        tag_id,
+                        tag_loc,
+                        alloc_trace);
+                    return false;
+                }
+            }
         }
     }
+    const usize head_rem_start = head_words * 8u;
+    if (head_rem_start < head_len) {
+        const u64 rem_w = fast_arena_canary_word(
+            user_ptr, 0x55AA55AA55AA55AAULL + as<u64>(head_words) * 0x9E3779B97F4A7C15ULL);
+        for (usize i = head_rem_start; i < head_len; ++i) {
+            if (raw_begin[i] != fast_arena_canary_word_byte(rem_w, i)) [[unlikely]] {
+                detail::arena_report_violation(
+                    MemoryViolationKind::BufferUnderflow,
+                    user_ptr,
+                    user_size,
+                    0u,
+                    user_align,
+                    0u,
+                    -as<isize>(head_len - i),
+                    alloc_id,
+                    tag_id,
+                    tag_loc,
+                    alloc_trace);
+                return false;
+            }
+        }
+    }
+
     const u8* tail = user_ptr + user_size;
-    for (usize i = 0u; i < kArenaTailCanaryBytes; ++i) {
-        if (tail[i] != detail::arena_canary_byte(user_ptr, i)) {
-            detail::arena_report_violation(
-                MemoryViolationKind::BufferOverflow,
-                user_ptr,
-                user_size,
-                0u,
-                user_align,
-                0u,
-                as<isize>(user_size + i),
-                alloc_id,
-                tag_id,
-                tag_loc,
-                alloc_trace);
-            return false;
+    constexpr usize kTailWords = kArenaTailCanaryBytes / 8u;
+    for (usize q = 0u; q < kTailWords; ++q) {
+        u64 actual = 0ULL;
+        mem_copy(&actual, tail + q * 8u, sizeof(actual));
+        const u64 expected = fast_arena_canary_word(
+            user_ptr, 0xA55AA55AA55AA55AULL + as<u64>(q) * 0x9E3779B97F4A7C15ULL);
+        if (actual != expected) [[unlikely]] {
+            for (usize b = 0u; b < 8u; ++b) {
+                const usize i = q * 8u + b;
+                if (tail[i] != fast_arena_canary_word_byte(expected, b)) {
+                    detail::arena_report_violation(
+                        MemoryViolationKind::BufferOverflow,
+                        user_ptr,
+                        user_size,
+                        0u,
+                        user_align,
+                        0u,
+                        as<isize>(user_size + i),
+                        alloc_id,
+                        tag_id,
+                        tag_loc,
+                        alloc_trace);
+                    return false;
+                }
+            }
         }
     }
     return true;
@@ -884,7 +957,6 @@ void* Arena::alloc_overflow(usize size, usize align) noexcept {
         write_arena_canaries(blk->data, user_ptr, size);
         mem_set(user_ptr, kArenaInitPoisonByte, size);
 
-        ::new (dn) DiagNode{};
         dn->prev = m_diag_head;
         dn->overflow_blk = blk;
         dn->raw_begin = blk->data;
@@ -986,7 +1058,6 @@ void* Arena::try_alloc_full_verify(usize size, usize align) noexcept {
                     mem_set(user_ptr, kArenaInitPoisonByte, size);
 
                     const usize new_rz = new_phys_offset - logical_after;
-                    ::new (dn) DiagNode{};
                     dn->prev = m_diag_head;
                     dn->overflow_blk = nullptr;
                     dn->raw_begin = raw_begin;
@@ -1046,7 +1117,6 @@ void* Arena::try_alloc_full_verify(usize size, usize align) noexcept {
                     mem_set(user_ptr, kArenaInitPoisonByte, size);
 
                     const usize new_rz = new_chunk_phys - logical_after;
-                    ::new (dn) DiagNode{};
                     dn->prev = m_diag_head;
                     dn->overflow_blk = blk;
                     dn->raw_begin = raw_begin;
