@@ -178,6 +178,10 @@ template <typename T> struct RemovePtr<T*> {
 template <typename T> using RemovePointer = typename detail::RemovePtr<RemoveCv<T>>::Type;
 template <typename T> inline constexpr bool IsFunction = !IsConst<const T> && !IsReference<T>;
 
+template <typename T> inline constexpr bool IsArray = false;
+template <typename T> inline constexpr bool IsArray<T[]> = true;
+template <typename T, usize N> inline constexpr bool IsArray<T[N]> = true;
+
 namespace detail {
 template <typename U, bool IsFn = IsFunction<U>> struct DecayImpl {
     using Type = typename RemoveCv<U>::Type;
@@ -377,6 +381,24 @@ template <typename T> [[nodiscard]] constexpr T&& forward(RemoveReference<T>& va
 
 template <typename T> [[nodiscard]] constexpr T&& forward(RemoveReference<T>&& val) noexcept {
     return static_cast<T&&>(val);
+}
+
+struct InPlaceT {
+    explicit constexpr InPlaceT() noexcept = default;
+};
+
+inline constexpr InPlaceT kInPlace{};
+
+template <typename T> struct InPlaceTypeT {
+    explicit constexpr InPlaceTypeT() noexcept = default;
+};
+
+template <typename T> inline constexpr InPlaceTypeT<T> kInPlaceType{};
+
+template <typename T>
+    requires(!IsFunction<T> && !IsSame<RemoveCv<T>, void>)
+[[nodiscard]] constexpr T* launder(T* p) noexcept {
+    return __builtin_launder(p);
 }
 
 namespace detail {

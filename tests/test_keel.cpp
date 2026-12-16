@@ -1240,7 +1240,13 @@ void test_four_tier_symmetry_and_purity() {
 }
 
 struct PolyBase {
+    inline static i32 constructed = 0;
     inline static i32 destroyed = 0;
+    PolyBase() noexcept { ++constructed; }
+    PolyBase(const PolyBase&) noexcept { ++constructed; }
+    PolyBase(PolyBase&&) noexcept { ++constructed; }
+    PolyBase& operator=(const PolyBase&) noexcept = default;
+    PolyBase& operator=(PolyBase&&) noexcept = default;
     virtual ~PolyBase() noexcept { ++destroyed; }
     virtual i32 kind() const noexcept = 0;
 };
@@ -4456,6 +4462,353 @@ struct CustomCompositeKey {
     }
 };
 
+struct CountingAllocState {
+    usize alloc_calls = 0;
+    usize free_calls = 0;
+    usize bytes_live = 0;
+    usize last_align = 0;
+
+    static void* alloc_fn(void* ctx, usize size, usize align) noexcept {
+        auto* st = static_cast<CountingAllocState*>(ctx);
+        ++st->alloc_calls;
+        st->bytes_live += size;
+        st->last_align = align;
+        return default_allocator()->try_alloc_bytes(size, align);
+    }
+
+    static void* realloc_fn(void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept {
+        auto* st = static_cast<CountingAllocState*>(ctx);
+        ++st->alloc_calls;
+        st->bytes_live = (st->bytes_live - old_size) + new_size;
+        st->last_align = align;
+        return default_allocator()->try_realloc_bytes(ptr, old_size, new_size, align);
+    }
+
+    static void free_fn(void* ctx, void* ptr, usize size, usize align) noexcept {
+        auto* st = static_cast<CountingAllocState*>(ctx);
+        ++st->free_calls;
+        st->bytes_live -= size;
+        default_allocator()->free_bytes(ptr, size, align);
+    }
+
+    [[nodiscard]] Allocator make_allocator() noexcept {
+        return Allocator{&alloc_fn, &realloc_fn, &free_fn, this};
+    }
+};
+
+struct LeftPadA {
+    u64 pad_a = 0x1111222233334444ULL;
+    virtual ~LeftPadA() noexcept = default;
+    virtual u64 left_a() const noexcept { return pad_a; }
+};
+
+struct TopRightBase {
+    u64 right_magic = 0xAABBCCDDEEFF0011ULL;
+    virtual ~TopRightBase() noexcept = default;
+    virtual i32 compute() const noexcept = 0;
+};
+
+struct LeftPadB {
+    u64 pad_b = 0x5555666677778888ULL;
+    virtual ~LeftPadB() noexcept = default;
+    virtual u64 left_b() const noexcept { return pad_b; }
+};
+
+struct MiddleMultiBase : LeftPadB, TopRightBase {
+    i32 mid_bias = 10;
+    explicit MiddleMultiBase(i32 bias) noexcept : mid_bias(bias) {}
+};
+
+struct FinalMultiDerived final : LeftPadA, MiddleMultiBase {
+    inline static i32 live_count = 0;
+    inline static i32 move_count = 0;
+    i32 value = 0;
+
+    FinalMultiDerived(i32 v, i32 bias) noexcept : MiddleMultiBase(bias), value(v) { ++live_count; }
+
+    FinalMultiDerived(FinalMultiDerived&& other) noexcept
+        : LeftPadA(other), MiddleMultiBase(other.mid_bias), value(other.value) {
+        other.value = -1;
+        ++live_count;
+        ++move_count;
+    }
+
+    FinalMultiDerived(const FinalMultiDerived&) = delete;
+    FinalMultiDerived& operator=(const FinalMultiDerived&) = delete;
+    FinalMultiDerived& operator=(FinalMultiDerived&&) = delete;
+
+    ~FinalMultiDerived() noexcept override { --live_count; }
+
+    i32 compute() const noexcept override {
+        if (pad_a != 0x1111222233334444ULL || pad_b != 0x5555666677778888ULL ||
+            right_magic != 0xAABBCCDDEEFF0011ULL) {
+            return -9999;
+        }
+        return value + mid_bias;
+    }
+};
+
+struct NonVirtualBase {
+    i32 base_tag = 7;
+};
+
+struct NonVirtualDerived : NonVirtualBase {
+    inline static i32 dtor_calls = 0;
+    i64 extra_payload = 0;
+
+    explicit NonVirtualDerived(i32 t, i64 extra) noexcept {
+        base_tag = t;
+        extra_payload = extra;
+    }
+
+    NonVirtualDerived(NonVirtualDerived&& other) noexcept : NonVirtualBase(other), extra_payload(other.extra_payload) {
+        other.extra_payload = 0;
+    }
+
+    NonVirtualDerived(const NonVirtualDerived&) = delete;
+    NonVirtualDerived& operator=(const NonVirtualDerived&) = delete;
+    NonVirtualDerived& operator=(NonVirtualDerived&&) = delete;
+
+    ~NonVirtualDerived() noexcept { ++dtor_calls; }
+};
+
+struct ImmovableDerived final : PolyBase {
+    i32 code = 0;
+    const ImmovableDerived* self_addr = nullptr;
+
+    explicit ImmovableDerived(i32 c) noexcept : code(c), self_addr(this) {}
+    ImmovableDerived(const ImmovableDerived&) = delete;
+    ImmovableDerived(ImmovableDerived&&) = delete;
+    ImmovableDerived& operator=(const ImmovableDerived&) = delete;
+    ImmovableDerived& operator=(ImmovableDerived&&) = delete;
+
+    i32 kind() const noexcept override { return (self_addr == this) ? code : -1; }
+};
+
+struct alignas(64) OverAlignedDerived final : PolyBase {
+    i32 marker = 0;
+    u8 simd_block[48]{};
+
+    explicit OverAlignedDerived(i32 m) noexcept : marker(m) { simd_block[0] = as<u8>(m & 0xFF); }
+    OverAlignedDerived(OverAlignedDerived&& other) noexcept : marker(other.marker) {
+        simd_block[0] = other.simd_block[0];
+    }
+    OverAlignedDerived(const OverAlignedDerived&) = delete;
+    OverAlignedDerived& operator=(const OverAlignedDerived&) = delete;
+    OverAlignedDerived& operator=(OverAlignedDerived&&) = delete;
+
+    i32 kind() const noexcept override {
+        const bool aligned64 = (reinterpret_cast<usize>(this) & 63u) == 0u;
+        return aligned64 ? (marker + as<i32>(simd_block[0])) : -1;
+    }
+};
+
+struct BigHeapDerived final : PolyBase {
+    i32 tag = 0;
+    u64 blob[12]{};
+
+    explicit BigHeapDerived(i32 t) noexcept : tag(t) {
+        for (usize i = 0; i < 12; ++i) {
+            blob[i] = as<u64>(t) + i;
+        }
+    }
+
+    BigHeapDerived(BigHeapDerived&& other) noexcept : tag(other.tag) {
+        for (usize i = 0; i < 12; ++i) {
+            blob[i] = other.blob[i];
+            other.blob[i] = 0;
+        }
+    }
+
+    BigHeapDerived(const BigHeapDerived&) = delete;
+    BigHeapDerived& operator=(const BigHeapDerived&) = delete;
+    BigHeapDerived& operator=(BigHeapDerived&&) = delete;
+
+    i32 kind() const noexcept override { return tag + as<i32>(blob[11] - blob[0]); }
+};
+
+void test_fixed_and_small_ptr() {
+    // 1. Compile-time layout & constexpr empty construction
+    constexpr FixedPtr<PolyBase, 48> kEmptyFixed;
+    constexpr FixedPtr<PolyBase, 48> kNullFixed = nullptr;
+    static_assert(FixedPtr<PolyBase, 48>::inline_capacity() == 48);
+    static_assert(SmallPtr<PolyBase, 48>::inline_capacity() == 48);
+    static_assert(sizeof(FixedPtr<PolyBase, 48, 16>) == 64);
+    TEST_CHECK(!kEmptyFixed && kEmptyFixed.empty() && kEmptyFixed == nullptr && nullptr == kNullFixed);
+
+    // 2. Guaranteed in-place RVO (0 moves) + 2-step multiple-inheritance upcast + const upcast
+    FinalMultiDerived::live_count = 0;
+    FinalMultiDerived::move_count = 0;
+    {
+        auto p_mid = FixedPtr<MiddleMultiBase, 64>::make<FinalMultiDerived>(32, 10);
+        TEST_CHECK(FinalMultiDerived::live_count == 1);
+        TEST_CHECK(FinalMultiDerived::move_count == 0);
+        TEST_CHECK(p_mid && p_mid->compute() == 42);
+
+        // Verify MiddleMultiBase subobject is at a non-zero offset inside FinalMultiDerived
+        {
+            FinalMultiDerived probe(1, 2);
+            const auto* raw_probe = reinterpret_cast<const u8*>(&probe);
+            const auto* mid_probe = reinterpret_cast<const u8*>(static_cast<const MiddleMultiBase*>(&probe));
+            const auto* top_probe = reinterpret_cast<const u8*>(static_cast<const TopRightBase*>(&probe));
+            TEST_CHECK(mid_probe > raw_probe && top_probe > mid_probe);
+        }
+
+        // Step 1 upcast: FixedPtr<MiddleMultiBase, 64> -> FixedPtr<TopRightBase, 64>
+        FixedPtr<TopRightBase, 64> p_top = keel::move(p_mid);
+        TEST_CHECK(!p_mid && p_mid == nullptr); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(p_top && p_top->compute() == 42);
+        TEST_CHECK(FinalMultiDerived::live_count == 1 && FinalMultiDerived::move_count == 1);
+
+        // Same-type move after type erasure of both FinalMultiDerived and MiddleMultiBase
+        FixedPtr<TopRightBase, 64> p_top2 = keel::move(p_top);
+        TEST_CHECK(!p_top && p_top2 && p_top2->compute() == 42); // NOLINT(bugprone-use-after-move)
+
+        // Step 2 upcast to const base + spill from FixedPtr<..., 64> into smaller SmallPtr<..., 16>
+        CountingAllocState spill_stats;
+        Allocator spill_alloc = spill_stats.make_allocator();
+        SmallPtr<const TopRightBase, 16> s_spilled(keel::move(p_top2), &spill_alloc);
+        TEST_CHECK(!p_top2); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(s_spilled && !s_spilled.is_inline());
+        TEST_CHECK(spill_stats.alloc_calls == 1 && spill_stats.bytes_live == sizeof(FinalMultiDerived));
+        TEST_CHECK(s_spilled->compute() == 42);
+
+        // Move heap-spilled SmallPtr (0 additional moves of FinalMultiDerived, 0 extra allocations)
+        const i32 moves_before = FinalMultiDerived::move_count;
+        SmallPtr<const TopRightBase, 16> s_spilled2 = keel::move(s_spilled);
+        TEST_CHECK(!s_spilled && s_spilled2 && !s_spilled2.is_inline()); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(FinalMultiDerived::move_count == moves_before);
+        TEST_CHECK(s_spilled2->compute() == 42);
+
+        s_spilled2.reset();
+        TEST_CHECK(s_spilled2 == nullptr && s_spilled2.is_inline());
+        TEST_CHECK(spill_stats.free_calls == 1 && spill_stats.bytes_live == 0);
+    }
+    TEST_CHECK(FinalMultiDerived::live_count == 0);
+
+    // 3. Non-virtual base destructor safety in FixedPtr and SmallPtr (inline & heap)
+    NonVirtualDerived::dtor_calls = 0;
+    {
+        auto fx = make_fixed_as<NonVirtualBase, NonVirtualDerived, 32>(19, 999);
+        TEST_CHECK(fx && fx->base_tag == 19);
+    }
+    TEST_CHECK(NonVirtualDerived::dtor_calls == 1);
+
+    {
+        auto sm_in = SmallPtr<NonVirtualBase, 32>::make<NonVirtualDerived>(23, 1234);
+        TEST_CHECK(sm_in && sm_in.is_inline() && sm_in->base_tag == 23);
+        auto sm_heap = SmallPtr<NonVirtualBase, 8>::make<NonVirtualDerived>(29, 5678);
+        TEST_CHECK(sm_heap && !sm_heap.is_inline() && sm_heap->base_tag == 29);
+    }
+    TEST_CHECK(NonVirtualDerived::dtor_calls == 3);
+
+    // 4. Zero-heap guarantee for inline SmallPtr with CountingAllocator
+    PolyBase::constructed = 0;
+    PolyBase::destroyed = 0;
+    {
+        CountingAllocState inline_stats;
+        Allocator inline_alloc = inline_stats.make_allocator();
+
+        auto s1 = SmallPtr<PolyBase, 48>::make_in<PolyDerived>(&inline_alloc, 77);
+        TEST_CHECK(s1 && s1.is_inline() && s1->kind() == 77);
+        TEST_CHECK(inline_stats.alloc_calls == 0 && inline_stats.bytes_live == 0);
+
+        SmallPtr<const PolyBase, 48> s2 = keel::move(s1);
+        TEST_CHECK(!s1 && s2 && s2.is_inline() && s2->kind() == 77); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(inline_stats.alloc_calls == 0);
+
+        auto fx = make_fixed<PolyDerived>(88);
+        s2 = keel::move(fx);
+        TEST_CHECK(!fx && s2 && s2.is_inline() && s2->kind() == 88); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(inline_stats.alloc_calls == 0);
+    }
+    TEST_CHECK(PolyBase::constructed == 4 && PolyBase::destroyed == 4);
+
+    // 5. Immovable derived type (deleted move ctor) & over-aligned (alignas(64)) derived type
+    PolyBase::destroyed = 0;
+    {
+        CountingAllocState special_stats;
+        Allocator special_alloc = special_stats.make_allocator();
+
+        auto imm = SmallPtr<PolyBase, 64>::make_in<ImmovableDerived>(&special_alloc, 314);
+        TEST_CHECK(imm && !imm.is_inline() && imm->kind() == 314);
+        const PolyBase* orig_addr = imm.get();
+        SmallPtr<PolyBase, 64> imm_moved = keel::move(imm);
+        TEST_CHECK(!imm && imm_moved.get() == orig_addr && imm_moved->kind() == 314); // NOLINT(bugprone-use-after-move)
+
+        // OverAlignedDerived in FixedPtr<..., 128, 64> (inline 64-byte aligned) vs SmallPtr<..., 128, 16> (heap 64-aligned)
+        auto fx_simd = FixedPtr<PolyBase, 128, 64>::make<OverAlignedDerived>(50);
+        TEST_CHECK(fx_simd && fx_simd->kind() == 100);
+
+        auto sm_simd = SmallPtr<PolyBase, 128, 16>::make_in<OverAlignedDerived>(&special_alloc, 60);
+        TEST_CHECK(sm_simd && !sm_simd.is_inline() && sm_simd->kind() == 120);
+        TEST_CHECK(special_stats.last_align == 64);
+
+        auto sm_big = make_small_as_in<PolyBase, BigHeapDerived, 48>(&special_alloc, 100);
+        TEST_CHECK(sm_big && !sm_big.is_inline() && sm_big->kind() == 111);
+
+        imm_moved.reset();
+        sm_simd.reset();
+        sm_big.reset();
+        TEST_CHECK(special_stats.bytes_live == 0 && special_stats.alloc_calls == special_stats.free_calls);
+    }
+    TEST_CHECK(PolyBase::destroyed == 4);
+
+    // 6. Seamless UniquePtr<Derived> -> SmallPtr<Base> ownership transfer + Hash/keel_hash + swap
+    PolyBase::constructed = 0;
+    PolyBase::destroyed = 0;
+    {
+        CountingAllocState uq_stats;
+        Allocator uq_alloc = uq_stats.make_allocator();
+
+        UniquePtr<PolyDerived> uq = make_unique_in<PolyDerived>(&uq_alloc, 555);
+        TEST_CHECK(uq_stats.alloc_calls == 1);
+        const PolyDerived* raw_d = uq.get();
+
+        // Implicit conversion (e.g. passing UniquePtr into an API taking SmallPtr)
+        const auto accept_small = [](SmallPtr<PolyBase, 48> ptr) noexcept -> i32 {
+            return ptr ? ptr->kind() : -1;
+        };
+        SmallPtr<PolyBase, 48> adopted = keel::move(uq);
+        TEST_CHECK(!uq && adopted && !adopted.is_inline()); // NOLINT(bugprone-use-after-move)
+        TEST_CHECK(adopted.get() == raw_d && uq_stats.alloc_calls == 1);
+
+        auto s_inline = SmallPtr<PolyBase, 48>::make<PolyDerived>(222);
+        TEST_CHECK(s_inline.is_inline());
+        TEST_CHECK(adopted != s_inline);
+        const u64 h_adopted = Hash<SmallPtr<PolyBase, 48>>{}(adopted);
+        TEST_CHECK(h_adopted == Hash<PolyBase*>{}(adopted.get()));
+
+        HashMap<SmallPtr<PolyBase, 48>, i32> ptr_map;
+        keel::swap(adopted, s_inline);
+        TEST_CHECK(adopted.is_inline() && adopted->kind() == 222);
+        TEST_CHECK(!s_inline.is_inline() && s_inline->kind() == 555);
+
+        ptr_map.put(keel::move(adopted), 222);
+        TEST_CHECK(ptr_map.size() == 1);
+        ptr_map.clear();
+
+        TEST_CHECK(accept_small(keel::move(s_inline)) == 555);
+        TEST_CHECK(uq_stats.free_calls == 1 && uq_stats.bytes_live == 0);
+        TEST_CHECK(accept_small(make_unique<PolyDerived>(777)) == 777);
+        TEST_CHECK(accept_small(make_fixed<PolyDerived>(888)) == 888);
+
+        auto fx_a = FixedPtr<PolyBase, 48>::make<PolyDerived>(11);
+        auto fx_b = FixedPtr<PolyBase, 48>::make<PolyDerived>(22);
+        const u64 h_fx_a = Hash<FixedPtr<PolyBase, 48>>{}(fx_a);
+        TEST_CHECK(h_fx_a == Hash<PolyBase*>{}(fx_a.get()));
+        keel::swap(fx_a, fx_b);
+        TEST_CHECK(fx_a->kind() == 22 && fx_b->kind() == 11);
+
+        fx_a.emplace<PolyDerived>(33);
+        TEST_CHECK(fx_a->kind() == 33);
+        auto re_emplaced = SmallPtr<PolyBase, 48>::make<PolyDerived>(10);
+        re_emplaced.emplace<PolyDerived>(44);
+        TEST_CHECK(re_emplaced.is_inline() && re_emplaced->kind() == 44);
+    }
+    TEST_CHECK(PolyBase::constructed > 0 && PolyBase::constructed == PolyBase::destroyed);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4493,6 +4846,7 @@ int main(int argc, char** argv) {
     test_review_regressions();
     test_four_tier_symmetry_and_purity();
     test_stage1_primitives();
+    test_fixed_and_small_ptr();
     test_complex();
     test_math();
     test_step0_memory_and_arena_spillover();
