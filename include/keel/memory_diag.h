@@ -113,6 +113,8 @@ struct MemoryStats {
     u64 heap_live_blocks = 0;
     u64 heap_total_allocs = 0;
     u64 heap_total_frees = 0;
+    u64 arena_live_bytes = 0;
+    u64 arena_peak_bytes = 0;
     u64 arena_committed_bytes = 0;
     u64 arena_peak_committed_bytes = 0;
     u64 violation_count = 0;

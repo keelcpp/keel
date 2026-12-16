@@ -1,4 +1,5 @@
 #include "keel/memory_diag.h"
+#include "keel/arena.h"
 #include "keel/atomic.h"
 #include "keel/bits.h"
 #include "keel/format.h"
@@ -276,6 +277,7 @@ struct alignas(kCacheLineSize) TelemetryShard {
     Atomic<i64> net_blocks{0};
     Atomic<u64> total_allocs{0};
     Atomic<u64> total_frees{0};
+    Atomic<i64> arena_net_bytes{0};
 };
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(pop)
@@ -427,10 +429,12 @@ struct GlobalDiagState {
     Atomic<u32> tag_count{1u}; // slot 0 is always "Untagged"
     Atomic<u64> raw_tagged_blocks{0};
     Atomic<u64> observed_peak_bytes{0};
+    Atomic<u64> arena_peak_live_bytes{0};
     Atomic<u64> arena_committed_bytes{0};
     Atomic<u64> arena_peak_committed_bytes{0};
     Atomic<u64> violation_count{0};
     Atomic<u64> break_alloc_id{0};
+    Atomic<u32> leak_check_active_count{0};
     Atomic<u8> mode{static_cast<u8>(MemoryDiagMode::Off)};
     Atomic<bool> abort_on_no_alloc{true};
     Atomic<bool> report_leaks_at_exit{true};
@@ -474,6 +478,14 @@ inline void update_atomic_max(Atomic<u64>& target, u64 candidate) noexcept {
     i64 sum = 0;
     for (usize i = 0u; i < kTelemetryShardCount; ++i) {
         sum += st.shards[i].net_bytes.load(MemoryOrder::Relaxed);
+    }
+    return (sum > 0) ? static_cast<u64>(sum) : 0ULL;
+}
+
+[[nodiscard]] inline u64 sum_sharded_arena_live_bytes(const GlobalDiagState& st) noexcept {
+    i64 sum = 0;
+    for (usize i = 0u; i < kTelemetryShardCount; ++i) {
+        sum += st.shards[i].arena_net_bytes.load(MemoryOrder::Relaxed);
     }
     return (sum > 0) ? static_cast<u64>(sum) : 0ULL;
 }
@@ -608,6 +620,7 @@ struct BlockRecord {
     usize raw_total = 0;
     usize head_space = 0;
     usize user_size = 0;
+    usize logical_req_size = 0;
     usize user_align = 0;
     u64 alloc_id = 0;
     u64 alloc_tid = 0;
@@ -617,6 +630,7 @@ struct BlockRecord {
     StackTrace alloc_trace{};
     StackTrace free_trace{};
     bool is_quarantined = false;
+    bool in_caching_pool = false;
     bool ignore_leak = false;
 };
 
@@ -1188,7 +1202,10 @@ void detail::memdiag::format_memory_violation_impl(
         detail::memdiag::emit_str(emit, " B (align ");
         detail::memdiag::emit_u64(emit, static_cast<u64>(al));
         detail::memdiag::emit_str(emit, ")");
-        if (v.fault_offset != 0) {
+        if (v.fault_offset != 0 ||
+            v.kind == MemoryViolationKind::GuardPageFault ||
+            v.kind == MemoryViolationKind::WriteAfterFree ||
+            v.kind == MemoryViolationKind::BufferOverflow) {
             detail::memdiag::emit_str(emit, ", fault offset ");
             detail::memdiag::emit_i64(emit, static_cast<i64>(v.fault_offset));
             detail::memdiag::emit_str(emit, " B");
@@ -1323,6 +1340,17 @@ struct DebugAllocator::Impl {
             return false;
         }
 
+        if (!rec.is_quarantined && !rec.in_caching_pool &&
+            rec.logical_req_size > 0u && rec.logical_req_size < rec.user_size) {
+            for (usize off = rec.logical_req_size; off < rec.user_size; ++off) {
+                if (u_bytes[off] != detail::memdiag::canary_byte(rec.user_ptr, detail::memdiag::kTailCanaryBytes + off)) {
+                    out_kind = MemoryViolationKind::BufferOverflow;
+                    out_offset = static_cast<isize>(off);
+                    return false;
+                }
+            }
+        }
+
         const u8* tail = u_bytes + rec.user_size;
         for (usize i = 0u; i < detail::memdiag::kTailCanaryBytes; ++i) {
             if (tail[i] != detail::memdiag::canary_byte(rec.user_ptr, i)) {
@@ -1332,7 +1360,7 @@ struct DebugAllocator::Impl {
             }
         }
 
-        if (rec.is_quarantined) {
+        if (rec.is_quarantined || rec.in_caching_pool) {
             for (usize i = 0u; i < rec.user_size; ++i) {
                 if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
                     out_kind = MemoryViolationKind::WriteAfterFree;
@@ -1496,6 +1524,7 @@ struct DebugAllocator::Impl {
         rec.raw_total = raw_total;
         rec.head_space = head_space;
         rec.user_size = size;
+        rec.logical_req_size = size;
         rec.user_align = align;
         rec.alloc_id = id;
         rec.alloc_tid = thread_id();
@@ -1976,6 +2005,7 @@ inline LONG WINAPI win32_guard_veh(PEXCEPTION_POINTERS ep) noexcept {
         v.current_trace = capture_stack_trace(1u);
         format_memory_violation_impl(v, [](StringRef chunk) noexcept { stderr_write(chunk); }, true);
         stderr_flush();
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -2020,6 +2050,8 @@ inline void register_fault_inspector(
         }
         keel::discard(AddVectoredExceptionHandler(1u, &win32_guard_veh));
 #elif !defined(__EMSCRIPTEN__)
+        // Pre-warm _Unwind_Backtrace while heap and loader are healthy so libgcc_s is loaded before any SIGSEGV.
+        keel::discard(capture_stack_trace(0u));
         struct sigaction sa{};
         sa.sa_sigaction = &posix_guard_sigaction;
         sigemptyset(&sa.sa_mask);
@@ -2309,11 +2341,13 @@ struct GuardPageAllocator::Impl {
         MemoryTagId cur_tag,
         const SourceLoc& cur_loc,
         bool charge_tag_now,
-        u32 stack_skip
+        u32 stack_skip,
+        bool count_heap_telemetry = true,
+        bool check_no_alloc = true
     ) noexcept {
         if (size == 0u) return nullptr;
 
-        if (!detail::memdiag::t_in_diag && detail::memdiag::t_no_alloc_depth > 0u) [[unlikely]] {
+        if (check_no_alloc && !detail::memdiag::t_in_diag && detail::memdiag::t_no_alloc_depth > 0u) [[unlikely]] {
             ++detail::memdiag::t_no_alloc_violations;
             MemoryViolation v{};
             v.kind = MemoryViolationKind::NoAllocViolation;
@@ -2328,7 +2362,7 @@ struct GuardPageAllocator::Impl {
         }
 
         detail::memdiag::ReentrancyGuard guard;
-        const usize eff_align = max(align, kDefaultAlign);
+        const usize eff_align = (align != 0u && (align & (align - 1u)) == 0u) ? align : kDefaultAlign;
         const usize P = page_size;
 
         // Data bytes needed when right-aligning `size` down to `eff_align`
@@ -2420,7 +2454,7 @@ struct GuardPageAllocator::Impl {
         live_bytes.fetch_add(static_cast<u64>(size), MemoryOrder::Relaxed);
         live_blocks.fetch_add(1ULL, MemoryOrder::Relaxed);
         total_allocs.fetch_add(1ULL, MemoryOrder::Relaxed);
-        if (count_in_global_telemetry) {
+        if (count_in_global_telemetry && count_heap_telemetry) {
             detail::memdiag::record_telemetry_alloc(size);
             if (charge_tag_now) {
                 detail::memdiag::charge_tag_alloc(cur_tag, cur_loc, user_ptr, size);
@@ -2436,10 +2470,19 @@ struct GuardPageAllocator::Impl {
             detail::memdiag::t_active_tag_id,
             detail::memdiag::t_active_tag_loc,
             true,
-            2u);
+            2u,
+            true,
+            true);
     }
 
-    void free_impl(void* ptr, usize size, usize align, bool discharge_tag_now, u32 stack_skip) noexcept {
+    void free_impl(
+        void* ptr,
+        usize size,
+        usize align,
+        bool discharge_tag_now,
+        u32 stack_skip,
+        bool count_heap_telemetry = true
+    ) noexcept {
         if (!ptr) return;
         detail::memdiag::ReentrancyGuard guard;
 
@@ -2572,7 +2615,7 @@ struct GuardPageAllocator::Impl {
         live_bytes.fetch_sub(static_cast<u64>(freed_sz), MemoryOrder::Relaxed);
         live_blocks.fetch_sub(1ULL, MemoryOrder::Relaxed);
         total_frees.fetch_add(1ULL, MemoryOrder::Relaxed);
-        if (count_in_global_telemetry) {
+        if (count_in_global_telemetry && count_heap_telemetry) {
             detail::memdiag::record_telemetry_free(freed_sz);
             if (discharge_tag_now) {
                 detail::memdiag::charge_tag_free(freed_tag, freed_sz);
@@ -2897,7 +2940,7 @@ private:
         bool charge_tag_now
     ) noexcept {
         ReentrancyGuard guard;
-        const usize eff_align = max(align, kDefaultAlign);
+        const usize eff_align = (align != 0u && (align & (align - 1u)) == 0u) ? align : kDefaultAlign;
         u8* base_ptr = m_pool_base.load(MemoryOrder::Acquire);
         if (!base_ptr || eff_align > m_page_size || size > m_slot_data_bytes) {
             return nullptr;
@@ -3284,13 +3327,233 @@ struct DebugAllocator::GlobalAccess {
         alloc.free = &DebugAllocator::Impl::free_cb;
         alloc.ctx = &impl;
     }
+
+    [[nodiscard]] static bool try_pool_put(Allocator* upstream, void* ptr, usize cap_bytes) noexcept {
+        if (!upstream || upstream->alloc != &DebugAllocator::Impl::alloc_cb || !upstream->ctx) {
+            return false;
+        }
+        detail::memdiag::ReentrancyGuard guard;
+        auto* dbg = static_cast<DebugAllocator::Impl*>(upstream->ctx);
+        StackTrace cur_trace{};
+        if (dbg->capture_stacks.load(MemoryOrder::Relaxed)) {
+            cur_trace = capture_stack_trace(3u);
+        }
+        MemoryTagId old_tag = kUntaggedMemoryTag;
+        usize charged_sz = cap_bytes;
+        {
+            LockGuard<Mutex> lk(dbg->mu);
+            if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
+                const usize exp_req = (rec->logical_req_size > 0u) ? rec->logical_req_size : rec->user_size;
+                MemoryViolationKind vkind = MemoryViolationKind::BufferOverflow;
+                isize voff = 0;
+                if (!DebugAllocator::Impl::verify_block_integrity(*rec, vkind, voff)) {
+                    MemoryViolation v{};
+                    v.kind = vkind;
+                    v.address = ptr;
+                    v.expected_size = exp_req;
+                    v.expected_align = rec->user_align;
+                    v.fault_offset = voff;
+                    v.alloc_id = rec->alloc_id;
+                    v.thread_id = thread_id();
+                    v.tag_id = rec->tag_id;
+                    v.tag_loc = rec->tag_loc;
+                    v.current_trace = cur_trace;
+                    v.alloc_trace = rec->alloc_trace;
+                    detail::memdiag::dispatch_violation(v, true);
+                }
+                old_tag = rec->tag_id;
+                charged_sz = exp_req;
+                mem_set(ptr, detail::memdiag::kFreePoisonByte, min(cap_bytes, rec->user_size));
+                rec->tag_id = kUntaggedMemoryTag;
+                rec->tag_loc = SourceLoc{};
+                rec->logical_req_size = rec->user_size;
+                rec->in_caching_pool = true;
+                rec->ignore_leak = true;
+                rec->free_trace = cur_trace;
+            } else {
+                mem_set(ptr, detail::memdiag::kFreePoisonByte, cap_bytes);
+            }
+        }
+        if (dbg->count_in_global_telemetry && old_tag != kUntaggedMemoryTag) {
+            detail::memdiag::charge_tag_free(old_tag, charged_sz);
+        }
+        return true;
+    }
+
+    [[nodiscard]] static bool try_pool_take(
+        Allocator* upstream,
+        void* ptr,
+        usize req_bytes,
+        usize cap_bytes
+    ) noexcept {
+        if (!upstream || upstream->alloc != &DebugAllocator::Impl::alloc_cb || !upstream->ctx) {
+            return false;
+        }
+        const MemoryTagId cur_tag = detail::memdiag::t_active_tag_id;
+        const SourceLoc cur_loc = detail::memdiag::t_active_tag_loc;
+        detail::memdiag::ReentrancyGuard guard;
+        auto* dbg = static_cast<DebugAllocator::Impl*>(upstream->ctx);
+        StackTrace cur_trace{};
+        if (dbg->capture_stacks.load(MemoryOrder::Relaxed)) {
+            cur_trace = capture_stack_trace(3u);
+        }
+        usize charged_req = req_bytes;
+        {
+            LockGuard<Mutex> lk(dbg->mu);
+            if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
+                auto* u_bytes = static_cast<u8*>(ptr);
+                const usize check_cap = min(cap_bytes, rec->user_size);
+                for (usize i = 0u; i < check_cap; ++i) {
+                    if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
+                        MemoryViolation v{};
+                        v.kind = MemoryViolationKind::WriteAfterFree;
+                        v.address = ptr;
+                        v.expected_size = rec->user_size;
+                        v.expected_align = rec->user_align;
+                        v.fault_offset = static_cast<isize>(i);
+                        v.alloc_id = rec->alloc_id;
+                        v.thread_id = thread_id();
+                        v.current_trace = cur_trace;
+                        v.alloc_trace = rec->alloc_trace;
+                        v.free_trace = rec->free_trace;
+                        detail::memdiag::dispatch_violation(v, true);
+                        break;
+                    }
+                }
+                const usize clamped_req = min(req_bytes, rec->user_size);
+                mem_set(u_bytes, detail::memdiag::kInitPoisonByte, clamped_req);
+                for (usize off = clamped_req; off < rec->user_size; ++off) {
+                    u_bytes[off] = detail::memdiag::canary_byte(rec->user_ptr, detail::memdiag::kTailCanaryBytes + off);
+                }
+                rec->in_caching_pool = false;
+                rec->logical_req_size = clamped_req;
+                rec->tag_id = cur_tag;
+                rec->tag_loc = cur_loc;
+                rec->ignore_leak = (detail::memdiag::t_ignore_leaks_depth > 0u);
+                if (dbg->capture_stacks.load(MemoryOrder::Relaxed)) {
+                    rec->alloc_trace = cur_trace;
+                }
+                charged_req = clamped_req;
+            } else {
+                mem_set(ptr, detail::memdiag::kInitPoisonByte, req_bytes);
+            }
+        }
+        if (dbg->count_in_global_telemetry && cur_tag != kUntaggedMemoryTag) {
+            detail::memdiag::charge_tag_alloc(cur_tag, cur_loc, ptr, charged_req);
+        }
+        return true;
+    }
+
+    [[nodiscard]] static bool try_inplace_realloc(
+        Allocator* upstream,
+        void* ptr,
+        usize old_req_bytes,
+        usize new_req_bytes
+    ) noexcept {
+        if (!upstream || upstream->alloc != &DebugAllocator::Impl::alloc_cb || !upstream->ctx) {
+            return false;
+        }
+        const MemoryTagId active_tag = detail::memdiag::t_active_tag_id;
+        const SourceLoc active_loc = detail::memdiag::t_active_tag_loc;
+        detail::memdiag::ReentrancyGuard guard;
+        auto* dbg = static_cast<DebugAllocator::Impl*>(upstream->ctx);
+        StackTrace cur_trace{};
+        if (dbg->capture_stacks.load(MemoryOrder::Relaxed)) {
+            cur_trace = capture_stack_trace(3u);
+        }
+        MemoryTagId old_tag = kUntaggedMemoryTag;
+        MemoryTagId eff_tag = kUntaggedMemoryTag;
+        SourceLoc eff_loc{};
+        usize prev_charged = old_req_bytes;
+        usize next_charged = new_req_bytes;
+        {
+            LockGuard<Mutex> lk(dbg->mu);
+            if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
+                const usize exp_req = (rec->logical_req_size > 0u) ? rec->logical_req_size : rec->user_size;
+                MemoryViolationKind vkind = MemoryViolationKind::BufferOverflow;
+                isize voff = 0;
+                if (!DebugAllocator::Impl::verify_block_integrity(*rec, vkind, voff)) {
+                    MemoryViolation v{};
+                    v.kind = vkind;
+                    v.address = ptr;
+                    v.expected_size = exp_req;
+                    v.expected_align = rec->user_align;
+                    v.fault_offset = voff;
+                    v.alloc_id = rec->alloc_id;
+                    v.thread_id = thread_id();
+                    v.tag_id = rec->tag_id;
+                    v.tag_loc = rec->tag_loc;
+                    v.current_trace = cur_trace;
+                    v.alloc_trace = rec->alloc_trace;
+                    detail::memdiag::dispatch_violation(v, true);
+                }
+                auto* u_bytes = static_cast<u8*>(ptr);
+                prev_charged = exp_req;
+                next_charged = min(new_req_bytes, rec->user_size);
+                if (next_charged > prev_charged) {
+                    mem_set(u_bytes + prev_charged, detail::memdiag::kInitPoisonByte, next_charged - prev_charged);
+                } else if (next_charged < prev_charged) {
+                    for (usize off = next_charged; off < prev_charged; ++off) {
+                        u_bytes[off] =
+                            detail::memdiag::canary_byte(rec->user_ptr, detail::memdiag::kTailCanaryBytes + off);
+                    }
+                }
+                old_tag = rec->tag_id;
+                eff_tag = (active_tag != kUntaggedMemoryTag) ? active_tag : old_tag;
+                eff_loc = (active_tag != kUntaggedMemoryTag) ? active_loc : rec->tag_loc;
+                rec->logical_req_size = next_charged;
+                rec->tag_id = eff_tag;
+                rec->tag_loc = eff_loc;
+            }
+        }
+        if (dbg->count_in_global_telemetry) {
+            detail::memdiag::charge_tag_free(old_tag, prev_charged);
+            detail::memdiag::charge_tag_alloc(eff_tag, eff_loc, ptr, next_charged);
+        }
+        return true;
+    }
+
+    static void try_pool_evict(Allocator* upstream, void* ptr, usize cap_bytes) noexcept {
+        if (!ptr || !upstream || upstream->alloc != &DebugAllocator::Impl::alloc_cb || !upstream->ctx) {
+            return;
+        }
+        detail::memdiag::ReentrancyGuard guard;
+        auto* dbg = static_cast<DebugAllocator::Impl*>(upstream->ctx);
+        StackTrace cur_trace{};
+        if (dbg->capture_stacks.load(MemoryOrder::Relaxed)) {
+            cur_trace = capture_stack_trace(3u);
+        }
+        LockGuard<Mutex> lk(dbg->mu);
+        if (detail::memdiag::BlockRecord* rec = dbg->table.find(ptr)) {
+            const auto* u_bytes = static_cast<const u8*>(ptr);
+            const usize check_cap = min(cap_bytes, rec->user_size);
+            for (usize i = 0u; i < check_cap; ++i) {
+                if (u_bytes[i] != detail::memdiag::kFreePoisonByte) {
+                    MemoryViolation v{};
+                    v.kind = MemoryViolationKind::WriteAfterFree;
+                    v.address = ptr;
+                    v.expected_size = rec->user_size;
+                    v.expected_align = rec->user_align;
+                    v.fault_offset = static_cast<isize>(i);
+                    v.alloc_id = rec->alloc_id;
+                    v.thread_id = thread_id();
+                    v.current_trace = cur_trace;
+                    v.alloc_trace = rec->alloc_trace;
+                    v.free_trace = rec->free_trace;
+                    detail::memdiag::dispatch_violation(v, true);
+                    break;
+                }
+            }
+            rec->in_caching_pool = false;
+        }
+    }
 };
 
 struct GuardPageAllocator::GlobalAccess {
     GuardPageAllocator::Impl impl;
     Allocator alloc{};
 
-    GlobalAccess() noexcept : impl(64u, true, true) {
+    GlobalAccess() noexcept : impl(512u, true, true) {
         alloc.alloc = &GuardPageAllocator::Impl::alloc_cb;
         alloc.realloc = &GuardPageAllocator::Impl::realloc_cb;
         alloc.free = &GuardPageAllocator::Impl::free_cb;
@@ -3552,6 +3815,425 @@ void on_arena_decommit(usize released_bytes) noexcept {
         static_cast<u64>(released_bytes), MemoryOrder::Relaxed);
 }
 
+void on_arena_usage_delta(isize signed_delta_bytes) noexcept {
+    if (signed_delta_bytes == 0) return;
+    memdiag::GlobalDiagState& st = memdiag::global_state();
+    if (signed_delta_bytes < 0) {
+        // Snapshot the pre-rewind high-water mark so short-lived scratch bursts never escape `arena_peak_bytes`.
+        memdiag::update_atomic_max(st.arena_peak_live_bytes, memdiag::sum_sharded_arena_live_bytes(st));
+    }
+    memdiag::TelemetryShard& sh = memdiag::current_shard(st);
+    sh.arena_net_bytes.fetch_add(static_cast<i64>(signed_delta_bytes), MemoryOrder::Relaxed);
+}
+
+// ----------------------------------------------------------------------------
+// Arena Deep Sanitizer Registry & Helpers (`FullVerify` & `GuardPage`)
+// ----------------------------------------------------------------------------
+
+constinit Atomic<u8> g_arena_fast_flags{0x80u};
+
+namespace {
+
+inline void refresh_arena_fast_flags(const memdiag::GlobalDiagState& st) noexcept {
+    const u8 m = st.mode.load(MemoryOrder::Relaxed);
+    const bool leak_active = st.leak_check_active_count.load(MemoryOrder::Relaxed) != 0u;
+    u8 flags = 0u;
+    if (m >= static_cast<u8>(MemoryDiagMode::Telemetry) || leak_active) {
+        flags |= 0x10u; // kArenaFlagTelemetry
+    }
+    if (m >= static_cast<u8>(MemoryDiagMode::FullVerify)) {
+        flags |= (m & 0x07u);
+    } else if (leak_active) {
+        flags |= static_cast<u8>(MemoryDiagMode::FullVerify);
+    }
+    g_arena_fast_flags.store(flags, MemoryOrder::Release);
+}
+
+struct RegisteredDiagArena {
+    Arena* arena = nullptr;
+    u64 owner_tid = 0;
+};
+
+struct DiagArenaRegistry {
+    Mutex mu{};
+    RegisteredDiagArena* items = nullptr;
+    usize count = 0u;
+    usize cap = 0u;
+    Atomic<usize> active_count{0u};
+};
+
+[[nodiscard]] DiagArenaRegistry& diag_arena_registry() noexcept {
+    alignas(DiagArenaRegistry) static u8 s_storage[sizeof(DiagArenaRegistry)];
+    static DiagArenaRegistry* s_reg = ::new (static_cast<void*>(s_storage)) DiagArenaRegistry();
+    return *s_reg;
+}
+
+} // namespace
+
+[[nodiscard]] u8 bootstrap_arena_fast_flags() noexcept {
+    keel::discard(default_allocator());
+    refresh_arena_fast_flags(memdiag::global_state());
+    return g_arena_fast_flags.load(MemoryOrder::Acquire);
+}
+
+[[nodiscard]] void* alloc_diag_metadata(usize bytes, usize align) noexcept {
+    memdiag::ReentrancyGuard guard;
+    return system_allocator()->try_alloc_bytes(bytes, align);
+}
+
+void free_diag_metadata(void* ptr, usize bytes, usize align) noexcept {
+    if (!ptr) return;
+    memdiag::ReentrancyGuard guard;
+    system_allocator()->free_bytes(ptr, bytes, align);
+}
+
+[[nodiscard]] u8 active_arena_diag_mode() noexcept {
+    if (memdiag::t_in_diag) return 0u;
+    const memdiag::GlobalDiagState& st = memdiag::global_state();
+    const u8 m = st.mode.load(MemoryOrder::Relaxed);
+    if (m >= static_cast<u8>(MemoryDiagMode::FullVerify)) {
+        return m;
+    }
+    if (st.leak_check_active_count.load(MemoryOrder::Relaxed) != 0u) {
+        return static_cast<u8>(MemoryDiagMode::FullVerify);
+    }
+    return 0u;
+}
+
+[[nodiscard]] u8 arena_canary_byte(const void* user_ptr, usize index) noexcept {
+    return memdiag::canary_byte(user_ptr, index);
+}
+
+void arena_capture_alloc_context(
+    u64& out_alloc_id,
+    MemoryTagId& out_tag,
+    SourceLoc& out_loc,
+    StackTrace& out_trace
+) noexcept {
+    out_tag = memdiag::t_active_tag_id;
+    out_loc = memdiag::t_active_tag_loc;
+    memdiag::ReentrancyGuard guard;
+    DebugAllocator::GlobalAccess& fv = memdiag::global_full_verify();
+    out_alloc_id = fv.impl.next_id.fetch_add(1ULL, MemoryOrder::Relaxed) + 1ULL;
+    const u64 trap_id = memdiag::global_state().break_alloc_id.load(MemoryOrder::Relaxed);
+    if (trap_id != 0ULL && out_alloc_id == trap_id) [[unlikely]] {
+        memdiag::debug_trap();
+    }
+    if (fv.impl.capture_stacks.load(MemoryOrder::Relaxed)) {
+        out_trace = capture_stack_trace(2u);
+    } else {
+        out_trace = StackTrace{};
+    }
+}
+
+void arena_report_violation(
+    MemoryViolationKind kind,
+    const void* address,
+    usize expected_size,
+    usize actual_size,
+    usize expected_align,
+    usize actual_align,
+    isize fault_offset,
+    u64 alloc_id,
+    MemoryTagId tag_id,
+    const SourceLoc& tag_loc,
+    const StackTrace& alloc_trace
+) noexcept {
+    memdiag::ReentrancyGuard guard;
+    MemoryViolation v{};
+    v.kind = kind;
+    v.address = address;
+    v.expected_size = expected_size;
+    v.actual_size = actual_size;
+    v.expected_align = expected_align;
+    v.actual_align = actual_align;
+    v.fault_offset = fault_offset;
+    v.alloc_id = alloc_id;
+    v.thread_id = thread_id();
+    v.tag_id = tag_id;
+    v.tag_loc = tag_loc;
+    v.current_trace = capture_stack_trace(2u);
+    v.alloc_trace = alloc_trace;
+    memdiag::dispatch_violation(v, true);
+}
+
+[[nodiscard]] void* arena_guard_alloc(usize size, usize align, bool would_commit_or_spill) noexcept {
+    GuardPageAllocator::GlobalAccess& gp = memdiag::global_guard_page();
+    return gp.impl.alloc_impl(
+        size,
+        align,
+        memdiag::t_active_tag_id,
+        memdiag::t_active_tag_loc,
+        false,
+        3u,
+        false,
+        would_commit_or_spill);
+}
+
+void arena_guard_free(void* ptr, usize size, usize align) noexcept {
+    if (!ptr) return;
+    GuardPageAllocator::GlobalAccess& gp = memdiag::global_guard_page();
+    gp.impl.free_impl(ptr, size, align, false, 3u, false);
+}
+
+void register_diag_arena(Arena* a) noexcept {
+    if (!a) return;
+    memdiag::ReentrancyGuard guard;
+    DiagArenaRegistry& reg = diag_arena_registry();
+    const u64 tid = thread_id();
+    LockGuard<Mutex> lk(reg.mu);
+    for (usize i = 0u; i < reg.count; ++i) {
+        if (reg.items[i].arena == a) {
+            reg.items[i].owner_tid = tid;
+            return;
+        }
+    }
+    if (reg.count == reg.cap) {
+        const usize next_cap = (reg.cap == 0u) ? 32u : (reg.cap * 2u);
+        auto* next_items = static_cast<RegisteredDiagArena*>(
+            system_allocator()->try_alloc_bytes(next_cap * sizeof(RegisteredDiagArena), alignof(RegisteredDiagArena)));
+        if (!next_items) return;
+        if (reg.items) {
+            mem_copy(next_items, reg.items, reg.count * sizeof(RegisteredDiagArena));
+            system_allocator()->free_bytes(reg.items, reg.cap * sizeof(RegisteredDiagArena), alignof(RegisteredDiagArena));
+        }
+        reg.items = next_items;
+        reg.cap = next_cap;
+    }
+    reg.items[reg.count++] = RegisteredDiagArena{a, tid};
+    reg.active_count.store(reg.count, MemoryOrder::Relaxed);
+}
+
+void move_diag_arena(Arena* old_a, Arena* new_a) noexcept {
+    if (!old_a || !new_a) return;
+    memdiag::ReentrancyGuard guard;
+    DiagArenaRegistry& reg = diag_arena_registry();
+    const u64 tid = thread_id();
+    LockGuard<Mutex> lk(reg.mu);
+    for (usize i = 0u; i < reg.count; ++i) {
+        if (reg.items[i].arena == old_a) {
+            reg.items[i].arena = new_a;
+            reg.items[i].owner_tid = tid;
+            return;
+        }
+    }
+}
+
+void unregister_diag_arena(Arena* a) noexcept {
+    if (!a) return;
+    memdiag::ReentrancyGuard guard;
+    DiagArenaRegistry& reg = diag_arena_registry();
+    LockGuard<Mutex> lk(reg.mu);
+    for (usize i = 0u; i < reg.count; ++i) {
+        if (reg.items[i].arena == a) {
+            reg.items[i] = reg.items[reg.count - 1u];
+            --reg.count;
+            reg.active_count.store(reg.count, MemoryOrder::Relaxed);
+            return;
+        }
+    }
+}
+
+[[nodiscard]] bool validate_current_thread_arenas() noexcept {
+    DiagArenaRegistry& reg = diag_arena_registry();
+    if (reg.active_count.load(MemoryOrder::Relaxed) == 0u) return true;
+
+    Arena* local_buf[64]{};
+    usize local_n = 0u;
+    const u64 my_tid = thread_id();
+    {
+        memdiag::ReentrancyGuard guard;
+        LockGuard<Mutex> lk(reg.mu);
+        for (usize i = 0u; i < reg.count && local_n < 64u; ++i) {
+            if (reg.items[i].owner_tid == my_tid && reg.items[i].arena != nullptr) {
+                local_buf[local_n++] = reg.items[i].arena;
+            }
+        }
+    }
+    bool ok = true;
+    for (usize i = 0u; i < local_n; ++i) {
+        if (!local_buf[i]->validate()) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// ----------------------------------------------------------------------------
+// CachingAllocator Diagnostics Hooks
+// ----------------------------------------------------------------------------
+
+[[nodiscard]] bool should_bypass_default_caching_allocator() noexcept {
+    const memdiag::GlobalDiagState& st = memdiag::global_state();
+    if (st.mode.load(MemoryOrder::Relaxed) >= static_cast<u8>(MemoryDiagMode::FullVerify)) {
+        return true;
+    }
+    return st.leak_check_active_count.load(MemoryOrder::Relaxed) != 0u;
+}
+
+void on_caching_alloc_attempt(usize bytes, usize align) noexcept {
+    if (should_trap_no_alloc()) [[unlikely]] {
+        on_no_alloc_violation(bytes, align);
+    }
+}
+
+[[nodiscard]] u16 enter_allocator_metadata_scope() noexcept {
+    const MemoryTagId prev = memdiag::t_active_tag_id;
+    memdiag::t_active_tag_id = kUntaggedMemoryTag;
+    ++memdiag::t_ignore_leaks_depth;
+    return prev;
+}
+
+void leave_allocator_metadata_scope(u16 saved_tag_id) noexcept {
+    memdiag::t_active_tag_id = saved_tag_id;
+    if (memdiag::t_ignore_leaks_depth > 0u) {
+        --memdiag::t_ignore_leaks_depth;
+    }
+}
+
+void on_caching_pool_put(Allocator* upstream, void* ptr, usize req_bytes, usize cap_bytes, usize align) noexcept {
+    if (!ptr) return;
+    keel::unused(req_bytes, align);
+    if (DebugAllocator::GlobalAccess::try_pool_put(upstream, ptr, cap_bytes)) {
+        return;
+    }
+    if (has_raw_tagged_blocks()) {
+        on_raw_tagged_free(ptr);
+    }
+}
+
+void on_caching_pool_take(Allocator* upstream, void* ptr, usize req_bytes, usize cap_bytes, usize align) noexcept {
+    if (!ptr) return;
+    keel::unused(align);
+    if (DebugAllocator::GlobalAccess::try_pool_take(upstream, ptr, req_bytes, cap_bytes)) {
+        return;
+    }
+    if (should_track_raw_tag_alloc()) {
+        on_raw_tagged_alloc(ptr, req_bytes);
+    }
+}
+
+void on_caching_pool_evict(Allocator* upstream, void* ptr, usize cap_bytes) noexcept {
+    DebugAllocator::GlobalAccess::try_pool_evict(upstream, ptr, cap_bytes);
+}
+
+void on_caching_inplace_realloc(
+    Allocator* upstream,
+    void* ptr,
+    usize old_req_bytes,
+    usize new_req_bytes
+) noexcept {
+    if (DebugAllocator::GlobalAccess::try_inplace_realloc(upstream, ptr, old_req_bytes, new_req_bytes)) {
+        return;
+    }
+    if (should_track_raw_tag_alloc() || has_raw_tagged_blocks()) {
+        on_raw_tagged_realloc(ptr, ptr, new_req_bytes);
+    }
+}
+
+void on_caching_violation(
+    u8 kind_code,
+    const void* ptr,
+    usize expected_sz,
+    usize actual_sz,
+    usize expected_al,
+    usize actual_al
+) noexcept {
+    memdiag::ReentrancyGuard guard;
+    MemoryViolation v{};
+    v.kind = static_cast<MemoryViolationKind>(kind_code);
+    v.address = ptr;
+    v.expected_size = expected_sz;
+    v.actual_size = actual_sz;
+    v.expected_align = expected_al;
+    v.actual_align = actual_al;
+    v.thread_id = thread_id();
+    v.current_trace = capture_stack_trace(2u);
+    memdiag::dispatch_violation(v, true);
+}
+
+[[nodiscard]] bool try_route_diag_owned_free(void* ptr, usize bytes, usize align) noexcept {
+    if (!ptr) return false;
+    memdiag::SampledGwpPool& sp = memdiag::global_sampled_pool();
+    if (sp.owns_pointer(ptr)) {
+        sp.allocator()->free_bytes(ptr, bytes, align);
+        return true;
+    }
+    DebugAllocator::GlobalAccess& fv = memdiag::global_full_verify();
+    if (fv.impl.total_allocs.load(MemoryOrder::Relaxed) != 0ULL) {
+        bool owned = false;
+        {
+            memdiag::ReentrancyGuard guard;
+            LockGuard<Mutex> lk(fv.impl.mu);
+            owned = (fv.impl.table.find(ptr) != nullptr) || (fv.impl.find_in_history(ptr) != nullptr);
+        }
+        if (owned) {
+            fv.alloc.free_bytes(ptr, bytes, align);
+            return true;
+        }
+    }
+    GuardPageAllocator::GlobalAccess& gp = memdiag::global_guard_page();
+    if (gp.impl.total_allocs.load(MemoryOrder::Relaxed) != 0ULL) {
+        bool owned = false;
+        {
+            memdiag::ReentrancyGuard guard;
+            LockGuard<Mutex> lk(gp.impl.mu);
+            usize idx = 0u;
+            owned = (gp.impl.find_by_user_ptr(ptr, idx) != nullptr) ||
+                    (gp.impl.find_in_history_locked(ptr) != nullptr);
+        }
+        if (owned) {
+            gp.alloc.free_bytes(ptr, bytes, align);
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool try_route_diag_owned_realloc(
+    void* ptr,
+    usize old_bytes,
+    usize new_bytes,
+    usize align,
+    void*& out_new_ptr
+) noexcept {
+    if (!ptr) return false;
+    memdiag::SampledGwpPool& sp = memdiag::global_sampled_pool();
+    if (sp.owns_pointer(ptr)) {
+        out_new_ptr = sp.allocator()->try_realloc_bytes(ptr, old_bytes, new_bytes, align);
+        return true;
+    }
+    DebugAllocator::GlobalAccess& fv = memdiag::global_full_verify();
+    if (fv.impl.total_allocs.load(MemoryOrder::Relaxed) != 0ULL) {
+        bool owned = false;
+        {
+            memdiag::ReentrancyGuard guard;
+            LockGuard<Mutex> lk(fv.impl.mu);
+            owned = (fv.impl.table.find(ptr) != nullptr) || (fv.impl.find_in_history(ptr) != nullptr);
+        }
+        if (owned) {
+            out_new_ptr = fv.alloc.try_realloc_bytes(ptr, old_bytes, new_bytes, align);
+            return true;
+        }
+    }
+    GuardPageAllocator::GlobalAccess& gp = memdiag::global_guard_page();
+    if (gp.impl.total_allocs.load(MemoryOrder::Relaxed) != 0ULL) {
+        bool owned = false;
+        {
+            memdiag::ReentrancyGuard guard;
+            LockGuard<Mutex> lk(gp.impl.mu);
+            usize idx = 0u;
+            owned = (gp.impl.find_by_user_ptr(ptr, idx) != nullptr) ||
+                    (gp.impl.find_in_history_locked(ptr) != nullptr);
+        }
+        if (owned) {
+            out_new_ptr = gp.alloc.try_realloc_bytes(ptr, old_bytes, new_bytes, align);
+            return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] Allocator* bootstrap_default_allocator() noexcept {
     static OnceFlag s_boot_once;
     static Allocator* s_resolved = nullptr;
@@ -3563,6 +4245,7 @@ void on_arena_decommit(usize released_bytes) noexcept {
         st.mode.store(static_cast<u8>(cfg.mode), MemoryOrder::Release);
         st.report_leaks_at_exit.store(cfg.report_leaks_at_exit, MemoryOrder::Relaxed);
         st.abort_on_no_alloc.store(cfg.abort_on_no_alloc_violation, MemoryOrder::Relaxed);
+        refresh_arena_fast_flags(st);
         s_resolved = memdiag::allocator_for_mode(cfg);
     });
     return s_resolved ? s_resolved : system_allocator();
@@ -3580,6 +4263,7 @@ void configure_memory_diagnostics(const MemoryDiagConfig& cfg) noexcept {
     st.mode.store(static_cast<u8>(cfg.mode), MemoryOrder::Release);
     st.report_leaks_at_exit.store(cfg.report_leaks_at_exit, MemoryOrder::Relaxed);
     st.abort_on_no_alloc.store(cfg.abort_on_no_alloc_violation, MemoryOrder::Relaxed);
+    detail::refresh_arena_fast_flags(st);
     Allocator* target = detail::memdiag::allocator_for_mode(cfg);
     set_default_allocator(target);
 }
@@ -3598,11 +4282,13 @@ MemoryStats memory_stats() noexcept {
     i64 net_blocks = 0;
     u64 tot_allocs = 0;
     u64 tot_frees = 0;
+    i64 arena_net = 0;
     for (usize i = 0u; i < detail::memdiag::kTelemetryShardCount; ++i) {
         net_bytes += st.shards[i].net_bytes.load(MemoryOrder::Relaxed);
         net_blocks += st.shards[i].net_blocks.load(MemoryOrder::Relaxed);
         tot_allocs += st.shards[i].total_allocs.load(MemoryOrder::Relaxed);
         tot_frees += st.shards[i].total_frees.load(MemoryOrder::Relaxed);
+        arena_net += st.shards[i].arena_net_bytes.load(MemoryOrder::Relaxed);
     }
 
     out.heap_live_bytes = (net_bytes > 0) ? static_cast<u64>(net_bytes) : 0ULL;
@@ -3635,6 +4321,8 @@ MemoryStats memory_stats() noexcept {
         out.heap_total_frees = max(out.heap_total_frees, tagged_frees);
     }
 
+    out.arena_live_bytes = (arena_net > 0) ? static_cast<u64>(arena_net) : 0ULL;
+    out.arena_peak_bytes = max(out.arena_live_bytes, st.arena_peak_live_bytes.load(MemoryOrder::Relaxed));
     out.arena_committed_bytes = st.arena_committed_bytes.load(MemoryOrder::Relaxed);
     out.arena_peak_committed_bytes = st.arena_peak_committed_bytes.load(MemoryOrder::Relaxed);
     out.violation_count = st.violation_count.load(MemoryOrder::Relaxed);
@@ -3662,30 +4350,35 @@ bool validate_heap() noexcept {
     if (fv.impl.capture_stacks.load(MemoryOrder::Relaxed)) {
         cur_trace = capture_stack_trace(1u);
     }
-    LockGuard<Mutex> lk(fv.impl.mu);
     bool all_ok = true;
-    for (usize i = 0u; i < fv.impl.table.capacity(); ++i) {
-        if (!fv.impl.table.slot_Occupied(i)) continue;
-        const detail::memdiag::BlockRecord& rec = fv.impl.table.slot_value(i);
-        MemoryViolationKind vkind = MemoryViolationKind::BufferOverflow;
-        isize voff = 0;
-        if (!DebugAllocator::Impl::verify_block_integrity(rec, vkind, voff)) {
-            all_ok = false;
-            MemoryViolation v{};
-            v.kind = vkind;
-            v.address = rec.user_ptr;
-            v.expected_size = rec.user_size;
-            v.expected_align = rec.user_align;
-            v.fault_offset = voff;
-            v.alloc_id = rec.alloc_id;
-            v.thread_id = thread_id();
-            v.tag_id = rec.tag_id;
-            v.tag_loc = rec.tag_loc;
-            v.current_trace = cur_trace;
-            v.alloc_trace = rec.alloc_trace;
-            v.free_trace = rec.free_trace;
-            detail::memdiag::dispatch_violation(v, true);
+    {
+        LockGuard<Mutex> lk(fv.impl.mu);
+        for (usize i = 0u; i < fv.impl.table.capacity(); ++i) {
+            if (!fv.impl.table.slot_Occupied(i)) continue;
+            const detail::memdiag::BlockRecord& rec = fv.impl.table.slot_value(i);
+            MemoryViolationKind vkind = MemoryViolationKind::BufferOverflow;
+            isize voff = 0;
+            if (!DebugAllocator::Impl::verify_block_integrity(rec, vkind, voff)) {
+                all_ok = false;
+                MemoryViolation v{};
+                v.kind = vkind;
+                v.address = rec.user_ptr;
+                v.expected_size = rec.user_size;
+                v.expected_align = rec.user_align;
+                v.fault_offset = voff;
+                v.alloc_id = rec.alloc_id;
+                v.thread_id = thread_id();
+                v.tag_id = rec.tag_id;
+                v.tag_loc = rec.tag_loc;
+                v.current_trace = cur_trace;
+                v.alloc_trace = rec.alloc_trace;
+                v.free_trace = rec.free_trace;
+                detail::memdiag::dispatch_violation(v, true);
+            }
         }
+    }
+    if (!detail::validate_current_thread_arenas()) {
+        all_ok = false;
     }
     return all_ok;
 }
@@ -3984,6 +4677,11 @@ void format_memory_tag_report(FunctionRef<void(StringRef)> emit) noexcept {
     }
     const MemoryStats glob = memory_stats();
     detail::memdiag::emit_str(emit, "  -------------------------------------------------------------\n");
+    detail::memdiag::emit_str(emit, "  Arena Payload Used      : live ");
+    detail::memdiag::emit_u64(emit, glob.arena_live_bytes);
+    detail::memdiag::emit_str(emit, " B | peak ");
+    detail::memdiag::emit_u64(emit, glob.arena_peak_bytes);
+    detail::memdiag::emit_str(emit, " B\n");
     detail::memdiag::emit_str(emit, "  Arena Virtual Committed : live ");
     detail::memdiag::emit_u64(emit, glob.arena_committed_bytes);
     detail::memdiag::emit_str(emit, " B | peak ");
@@ -4019,7 +4717,10 @@ SourceLoc MemoryTagScope::active_location() noexcept {
 
 LeakCheckScope::LeakCheckScope(bool report_on_destruction) noexcept
     : m_report_on_dtor(report_on_destruction) {
+    detail::memdiag::GlobalDiagState& st = detail::memdiag::global_state();
+    st.leak_check_active_count.fetch_add(1u, MemoryOrder::Relaxed);
     m_prev_default = default_allocator();
+    detail::refresh_arena_fast_flags(st);
     DebugAllocator::GlobalAccess& fv = detail::memdiag::global_full_verify();
     if (m_prev_default != &fv.alloc) {
         set_default_allocator(&fv.alloc);
@@ -4036,6 +4737,9 @@ usize LeakCheckScope::check(FunctionRef<void(StringRef)> emit) noexcept {
 }
 
 LeakCheckScope::~LeakCheckScope() noexcept {
+    detail::memdiag::GlobalDiagState& st = detail::memdiag::global_state();
+    st.leak_check_active_count.fetch_sub(1u, MemoryOrder::Relaxed);
+    detail::refresh_arena_fast_flags(st);
     if (m_switched_alloc) {
         set_default_allocator(m_prev_default);
     }
@@ -4067,7 +4771,6 @@ LeakCheckScope::~LeakCheckScope() noexcept {
                 }
             }
             detail::memdiag::ReentrancyGuard guard;
-            detail::memdiag::GlobalDiagState& st = detail::memdiag::global_state();
             st.violation_count.fetch_add(1ULL, MemoryOrder::Relaxed);
             MemoryViolationHandler handler = st.violation_handler.load(MemoryOrder::Acquire);
             if (handler) {

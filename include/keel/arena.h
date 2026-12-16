@@ -196,7 +196,12 @@ public:
     void rewind_to(usize offset) noexcept;
     void release_memory() noexcept;
 
-    [[nodiscard]] usize used() const noexcept { return m_offset + m_overflow_used; }
+    // Verifies all live redzone canaries and popped 0xDD scratch poison in this arena (active in `FullVerify` mode).
+    [[nodiscard]] bool validate() const noexcept;
+
+    [[nodiscard]] usize used() const noexcept {
+        return (m_offset - m_slab_redzone_bytes) + m_overflow_used + m_guard_used;
+    }
     [[nodiscard]] usize committed() const noexcept { return m_committed; }
     [[nodiscard]] usize reserved() const noexcept { return m_reserved; }
     [[nodiscard]] usize overflow_used() const noexcept { return m_overflow_used; }
@@ -218,30 +223,51 @@ private:
         u8* data = nullptr;
         usize chunk_used = 0;
         usize chunk_cap = 0;
-        usize birth_slab_offset = 0;
+        usize chunk_redzone_bytes = 0;
+        usize chunk_poisoned_end = 0;
+        usize birth_slab_logical = 0;
         usize birth_overflow_used = 0;
+        usize birth_guard_used = 0;
         usize alloc_bytes = 0;
         usize alloc_align = kDefaultAlign;
         bool is_bump_chunk = false;
 
-        [[nodiscard]] usize birth_mark() const noexcept { return birth_slab_offset + birth_overflow_used; }
+        [[nodiscard]] usize birth_mark() const noexcept {
+            return birth_slab_logical + birth_overflow_used + birth_guard_used;
+        }
     };
 
+    struct DiagNode;
+    struct GuardNode;
+
     void init_allocator() noexcept;
+    void sync_live_telemetry() noexcept;
     void run_destructors_from(usize offset) noexcept;
+    void rewind_diag_and_guard_from(usize offset) noexcept;
     void free_overflow_from(usize offset) noexcept;
     void* alloc_overflow(usize size, usize align) noexcept;
+    void* try_alloc_full_verify(usize size, usize align) noexcept;
+    void* try_alloc_guard_page(usize size, usize align) noexcept;
 
     u8* m_base = nullptr;
     usize m_offset = 0;
     usize m_committed = 0;
     usize m_reserved = 0;
+    usize m_os_reserved = 0;
+    usize m_slab_redzone_bytes = 0;
+    usize m_poisoned_end = 0;
     usize m_last_alloc_end = 0;
     usize m_overflow_used = 0;
+    usize m_guard_used = 0;
+    usize m_high_water_used = 0;
+    usize m_reported_live = 0;
     DtorNode* m_dtor_head = nullptr;
     OverflowBlock* m_overflow_head = nullptr;
+    DiagNode* m_diag_head = nullptr;
+    GuardNode* m_guard_head = nullptr;
     Allocator* m_upstream = nullptr;
     bool m_has_bump_chunk = false;
+    bool m_registered_for_diag = false;
     Allocator m_allocator{};
 };
 

@@ -1,6 +1,7 @@
 #include "keel/memory.h"
 #include "keel/allocators.h"
 #include "keel/arena.h"
+#include "keel/atomic.h"
 #include "keel/bits.h"
 #include "keel/io.h"
 #include "keel/memory_diag.h"
@@ -77,6 +78,14 @@ i32 rt_char_cmp(const char* a, const char* b, usize n) noexcept {
 #endif
 
 namespace detail {
+inline constexpr u8 kArenaFlagUnbootstrapped = 0x80u;
+inline constexpr u8 kArenaFlagTelemetry      = 0x10u;
+inline constexpr u8 kArenaFlagModeMask       = 0x07u;
+extern Atomic<u8> g_arena_fast_flags;
+
+[[nodiscard]] u8 bootstrap_arena_fast_flags() noexcept;
+[[nodiscard]] void* alloc_diag_metadata(usize bytes, usize align) noexcept;
+void free_diag_metadata(void* ptr, usize bytes, usize align) noexcept;
 [[nodiscard]] bool should_trap_no_alloc() noexcept;
 void on_no_alloc_violation(usize size, usize align) noexcept;
 [[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
@@ -86,6 +95,33 @@ void on_raw_tagged_free(void* ptr) noexcept;
 void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
 void on_arena_commit(usize delta_bytes) noexcept;
 void on_arena_decommit(usize released_bytes) noexcept;
+void on_arena_usage_delta(isize signed_delta_bytes) noexcept;
+[[nodiscard]] u8 active_arena_diag_mode() noexcept;
+[[nodiscard]] u8 arena_canary_byte(const void* user_ptr, usize index) noexcept;
+void arena_capture_alloc_context(
+    u64& out_alloc_id,
+    MemoryTagId& out_tag,
+    SourceLoc& out_loc,
+    StackTrace& out_trace
+) noexcept;
+void arena_report_violation(
+    MemoryViolationKind kind,
+    const void* address,
+    usize expected_size,
+    usize actual_size,
+    usize expected_align,
+    usize actual_align,
+    isize fault_offset,
+    u64 alloc_id,
+    MemoryTagId tag_id,
+    const SourceLoc& tag_loc,
+    const StackTrace& alloc_trace
+) noexcept;
+[[nodiscard]] void* arena_guard_alloc(usize size, usize align, bool would_commit_or_spill) noexcept;
+void arena_guard_free(void* ptr, usize size, usize align) noexcept;
+void register_diag_arena(Arena* a) noexcept;
+void move_diag_arena(Arena* old_a, Arena* new_a) noexcept;
+void unregister_diag_arena(Arena* a) noexcept;
 [[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
 } // namespace detail
 
@@ -264,7 +300,10 @@ Allocator* default_caching_allocator() noexcept {
     static CachingAllocator* s_instance = []() noexcept -> CachingAllocator* {
         IgnoreLeaksScope ignore;
         alignas(CachingAllocator) static u8 s_storage[sizeof(CachingAllocator)];
-        return ::new (static_cast<void*>(s_storage)) CachingAllocator(system_allocator());
+        auto* ca = ::new (static_cast<void*>(s_storage)) CachingAllocator(system_allocator());
+        ca->m_follow_default_alloc = true;
+        ca->m_bypass_on_diag.store(true, MemoryOrder::Relaxed);
+        return ca;
     }();
     return s_instance->allocator();
 }
@@ -285,6 +324,198 @@ void QuotaAllocator::destroySelf() noexcept {
 // Arena
 // ============================================================================
 
+struct Arena::DiagNode {
+    DiagNode* prev = nullptr;
+    OverflowBlock* overflow_blk = nullptr; // nullptr => primary virtual slab
+    u8* raw_begin = nullptr;
+    u8* user_ptr = nullptr;
+    usize user_size = 0;
+    usize user_align = 0;
+    usize birth_mark = 0;
+    usize phys_end_offset = 0;
+    usize redzone_after = 0;
+    u64 alloc_id = 0;
+    MemoryTagId tag_id = kUntaggedMemoryTag;
+    SourceLoc tag_loc{};
+    StackTrace alloc_trace{};
+};
+
+struct Arena::GuardNode {
+    GuardNode* prev = nullptr;
+    void* user_ptr = nullptr;
+    usize user_size = 0;
+    usize user_align = 0;
+    usize birth_mark = 0;
+};
+
+namespace {
+
+constexpr usize kArenaHeadCanaryBytes = 16u;
+constexpr usize kArenaTailCanaryBytes = 16u;
+constexpr u8 kArenaInitPoisonByte = 0xCDu;
+constexpr u8 kArenaFreePoisonByte = 0xDDu;
+
+inline void write_arena_canaries(u8* raw_begin, u8* user_ptr, usize user_size) noexcept {
+    const usize head_len = as<usize>(user_ptr - raw_begin);
+    for (usize i = 0u; i < head_len; ++i) {
+        raw_begin[i] = detail::arena_canary_byte(user_ptr, i ^ 0xA55Au);
+    }
+    u8* tail = user_ptr + user_size;
+    for (usize i = 0u; i < kArenaTailCanaryBytes; ++i) {
+        tail[i] = detail::arena_canary_byte(user_ptr, i);
+    }
+}
+
+[[nodiscard]] bool verify_arena_diag_node(
+    u8* raw_begin,
+    const u8* user_ptr,
+    usize user_size,
+    usize user_align,
+    u64 alloc_id,
+    MemoryTagId tag_id,
+    const SourceLoc& tag_loc,
+    const StackTrace& alloc_trace
+) noexcept {
+    const usize head_len = as<usize>(user_ptr - raw_begin);
+    for (usize i = 0u; i < head_len; ++i) {
+        if (raw_begin[i] != detail::arena_canary_byte(user_ptr, i ^ 0xA55Au)) {
+            detail::arena_report_violation(
+                MemoryViolationKind::BufferUnderflow,
+                user_ptr,
+                user_size,
+                0u,
+                user_align,
+                0u,
+                -as<isize>(head_len - i),
+                alloc_id,
+                tag_id,
+                tag_loc,
+                alloc_trace);
+            return false;
+        }
+    }
+    const u8* tail = user_ptr + user_size;
+    for (usize i = 0u; i < kArenaTailCanaryBytes; ++i) {
+        if (tail[i] != detail::arena_canary_byte(user_ptr, i)) {
+            detail::arena_report_violation(
+                MemoryViolationKind::BufferOverflow,
+                user_ptr,
+                user_size,
+                0u,
+                user_align,
+                0u,
+                as<isize>(user_size + i),
+                alloc_id,
+                tag_id,
+                tag_loc,
+                alloc_trace);
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool verify_arena_popped_poison(const u8* base, usize from_off, usize to_off) noexcept {
+    if (!base || from_off >= to_off) return true;
+    constexpr u64 kPoisonWord = 0xDDDDDDDDDDDDDDDDULL;
+    usize i = from_off;
+    while (i < to_off && ((reinterpret_cast<usize>(base + i) & 7u) != 0u)) {
+        if (base[i] != kArenaFreePoisonByte) {
+            detail::arena_report_violation(
+                MemoryViolationKind::WriteAfterFree,
+                base + from_off,
+                to_off - from_off,
+                0u,
+                1u,
+                0u,
+                as<isize>(i - from_off),
+                0ULL,
+                MemoryTagScope::active_tag_id(),
+                MemoryTagScope::active_location(),
+                StackTrace{});
+            return false;
+        }
+        ++i;
+    }
+    while (i + 8u <= to_off) {
+        u64 w = 0ULL;
+        mem_copy(&w, base + i, sizeof(w));
+        if (w != kPoisonWord) {
+            for (usize b = 0u; b < 8u; ++b) {
+                if (base[i + b] != kArenaFreePoisonByte) {
+                    detail::arena_report_violation(
+                        MemoryViolationKind::WriteAfterFree,
+                        base + from_off,
+                        to_off - from_off,
+                        0u,
+                        1u,
+                        0u,
+                        as<isize>((i + b) - from_off),
+                        0ULL,
+                        MemoryTagScope::active_tag_id(),
+                        MemoryTagScope::active_location(),
+                        StackTrace{});
+                    return false;
+                }
+            }
+        }
+        i += 8u;
+    }
+    for (; i < to_off; ++i) {
+        if (base[i] != kArenaFreePoisonByte) {
+            detail::arena_report_violation(
+                MemoryViolationKind::WriteAfterFree,
+                base + from_off,
+                to_off - from_off,
+                0u,
+                1u,
+                0u,
+                as<isize>(i - from_off),
+                0ULL,
+                MemoryTagScope::active_tag_id(),
+                MemoryTagScope::active_location(),
+                StackTrace{});
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool commit_arena_slab_up_to(
+    u8* base,
+    usize os_reserved,
+    usize& io_committed,
+    usize needed_phys_offset,
+    bool check_no_alloc
+) noexcept {
+    if (needed_phys_offset <= io_committed) return true;
+    if (needed_phys_offset > os_reserved) return false;
+    usize aligned_commit = needed_phys_offset;
+    if (!checked_align_up(needed_phys_offset, kCommitGranularity, aligned_commit)) {
+        aligned_commit = os_reserved;
+    }
+    const usize target_commit = min(aligned_commit, os_reserved);
+    const usize commit_bytes = target_commit - io_committed;
+    if (check_no_alloc && detail::should_trap_no_alloc()) [[unlikely]] {
+        detail::on_no_alloc_violation(commit_bytes, kCommitGranularity);
+    }
+#if defined(_WIN32)
+    // Commits pages inside the already-MEM_RESERVE'd region `base` (released as a whole in ~Arena).
+    if (!VirtualAlloc(base + io_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, PAGE_READWRITE)) [[unlikely]] { //-V773
+        return false;
+    }
+#elif !defined(__EMSCRIPTEN__)
+    if (mprotect(base + io_committed, commit_bytes, PROT_READ | PROT_WRITE) != 0) [[unlikely]] {
+        return false;
+    }
+#endif
+    detail::on_arena_commit(commit_bytes);
+    io_committed = target_commit;
+    return true;
+}
+
+} // namespace
+
 Arena::Arena(usize reserve_size, Allocator* upstream) noexcept : m_upstream(upstream) {
     init_allocator();
     if (reserve_size == 0) reserve_size = kDefaultReserveSize;
@@ -293,13 +524,30 @@ Arena::Arena(usize reserve_size, Allocator* upstream) noexcept : m_upstream(upst
         return;
     }
 #if defined(_WIN32)
-    m_base = static_cast<u8*>(VirtualAlloc(nullptr, static_cast<SIZE_T>(m_reserved), MEM_RESERVE, PAGE_NOACCESS));
-    if (!m_base) {
-        m_reserved = 0;
+    // Reserve extra uncommitted virtual headroom (0 physical RAM cost) so `FullVerify` in-slab redzone canaries
+    // never alter logical primary-slab spillover boundaries relative to `Off` mode.
+    usize want_os = m_reserved;
+    if (m_reserved <= Limits<usize>::kMax / 2u) {
+        const usize extra = max<usize>(m_reserved, usize{4} * 1024u * 1024u);
+        if (m_reserved <= Limits<usize>::kMax - extra) {
+            want_os = m_reserved + extra;
+        }
+    }
+    m_base = static_cast<u8*>(VirtualAlloc(nullptr, static_cast<SIZE_T>(want_os), MEM_RESERVE, PAGE_NOACCESS));
+    if (m_base) {
+        m_os_reserved = want_os;
+    } else {
+        m_base = static_cast<u8*>(VirtualAlloc(nullptr, static_cast<SIZE_T>(m_reserved), MEM_RESERVE, PAGE_NOACCESS));
+        if (m_base) {
+            m_os_reserved = m_reserved;
+        } else {
+            m_reserved = 0;
+        }
     }
 #elif defined(__EMSCRIPTEN__)
     // On 32-bit WebAssembly, virtual memory reservation without commit is not available;
     // allocate a page-aligned reserved arena block upfront so pointers and SIMD alignments remain valid.
+    m_os_reserved = m_reserved;
     m_committed = m_reserved;
     void* aligned_ptr = nullptr;
     if (posix_memalign(&aligned_ptr, 4096, m_committed) == 0) {
@@ -309,14 +557,29 @@ Arena::Arena(usize reserve_size, Allocator* upstream) noexcept : m_upstream(upst
         m_base = nullptr;
         m_committed = 0;
         m_reserved = 0;
+        m_os_reserved = 0;
     }
 #else
-    void* p = mmap(nullptr, m_reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) {
-        m_base = nullptr;
-        m_reserved = 0;
-    } else {
+    usize want_os = m_reserved;
+    if (m_reserved <= Limits<usize>::kMax / 2u) {
+        const usize extra = max<usize>(m_reserved, usize{4} * 1024u * 1024u);
+        if (m_reserved <= Limits<usize>::kMax - extra) {
+            want_os = m_reserved + extra;
+        }
+    }
+    void* p = mmap(nullptr, want_os, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
         m_base = static_cast<u8*>(p);
+        m_os_reserved = want_os;
+    } else {
+        p = mmap(nullptr, m_reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            m_base = nullptr;
+            m_reserved = 0;
+        } else {
+            m_base = static_cast<u8*>(p);
+            m_os_reserved = m_reserved;
+        }
     }
 #endif
 }
@@ -324,19 +587,47 @@ Arena::Arena(usize reserve_size, Allocator* upstream) noexcept : m_upstream(upst
 Arena::~Arena() noexcept { release_memory(); }
 
 Arena::Arena(Arena&& other) noexcept
-    : m_base(other.m_base), m_offset(other.m_offset), m_committed(other.m_committed), m_reserved(other.m_reserved),
-      m_last_alloc_end(other.m_last_alloc_end), m_overflow_used(other.m_overflow_used), m_dtor_head(other.m_dtor_head),
-      m_overflow_head(other.m_overflow_head), m_upstream(other.m_upstream), m_has_bump_chunk(other.m_has_bump_chunk) {
+    : m_base(other.m_base),
+      m_offset(other.m_offset),
+      m_committed(other.m_committed),
+      m_reserved(other.m_reserved),
+      m_os_reserved(other.m_os_reserved),
+      m_slab_redzone_bytes(other.m_slab_redzone_bytes),
+      m_poisoned_end(other.m_poisoned_end),
+      m_last_alloc_end(other.m_last_alloc_end),
+      m_overflow_used(other.m_overflow_used),
+      m_guard_used(other.m_guard_used),
+      m_high_water_used(other.m_high_water_used),
+      m_reported_live(other.m_reported_live),
+      m_dtor_head(other.m_dtor_head),
+      m_overflow_head(other.m_overflow_head),
+      m_diag_head(other.m_diag_head),
+      m_guard_head(other.m_guard_head),
+      m_upstream(other.m_upstream),
+      m_has_bump_chunk(other.m_has_bump_chunk),
+      m_registered_for_diag(other.m_registered_for_diag) {
     init_allocator();
+    if (m_registered_for_diag) [[unlikely]] {
+        detail::move_diag_arena(&other, this);
+    }
     other.m_base = nullptr;
     other.m_offset = 0;
     other.m_committed = 0;
     other.m_reserved = 0;
+    other.m_os_reserved = 0;
+    other.m_slab_redzone_bytes = 0;
+    other.m_poisoned_end = 0;
     other.m_last_alloc_end = 0;
     other.m_overflow_used = 0;
+    other.m_guard_used = 0;
+    other.m_high_water_used = 0;
+    other.m_reported_live = 0;
     other.m_dtor_head = nullptr;
     other.m_overflow_head = nullptr;
+    other.m_diag_head = nullptr;
+    other.m_guard_head = nullptr;
     other.m_has_bump_chunk = false;
+    other.m_registered_for_diag = false;
 }
 
 Arena& Arena::operator=(Arena&& other) noexcept {
@@ -346,23 +637,67 @@ Arena& Arena::operator=(Arena&& other) noexcept {
         m_offset = other.m_offset;
         m_committed = other.m_committed;
         m_reserved = other.m_reserved;
+        m_os_reserved = other.m_os_reserved;
+        m_slab_redzone_bytes = other.m_slab_redzone_bytes;
+        m_poisoned_end = other.m_poisoned_end;
         m_last_alloc_end = other.m_last_alloc_end;
         m_overflow_used = other.m_overflow_used;
+        m_guard_used = other.m_guard_used;
+        m_high_water_used = other.m_high_water_used;
+        m_reported_live = other.m_reported_live;
         m_dtor_head = other.m_dtor_head;
         m_overflow_head = other.m_overflow_head;
+        m_diag_head = other.m_diag_head;
+        m_guard_head = other.m_guard_head;
         m_upstream = other.m_upstream;
         m_has_bump_chunk = other.m_has_bump_chunk;
+        m_registered_for_diag = other.m_registered_for_diag;
+        if (m_registered_for_diag) [[unlikely]] {
+            detail::move_diag_arena(&other, this);
+        }
         other.m_base = nullptr;
         other.m_offset = 0;
         other.m_committed = 0;
         other.m_reserved = 0;
+        other.m_os_reserved = 0;
+        other.m_slab_redzone_bytes = 0;
+        other.m_poisoned_end = 0;
         other.m_last_alloc_end = 0;
         other.m_overflow_used = 0;
+        other.m_guard_used = 0;
+        other.m_high_water_used = 0;
+        other.m_reported_live = 0;
         other.m_dtor_head = nullptr;
         other.m_overflow_head = nullptr;
+        other.m_diag_head = nullptr;
+        other.m_guard_head = nullptr;
         other.m_has_bump_chunk = false;
+        other.m_registered_for_diag = false;
     }
     return *this;
+}
+
+void Arena::sync_live_telemetry() noexcept {
+    const usize cur = used();
+    if (cur > m_high_water_used) {
+        usize aligned_hw = cur;
+        if (!checked_align_up(cur, kCommitGranularity, aligned_hw)) {
+            aligned_hw = Limits<usize>::kMax;
+        }
+        m_high_water_used = max(m_high_water_used, aligned_hw);
+    }
+    u8 flags = detail::g_arena_fast_flags.load(MemoryOrder::Relaxed);
+    if ((flags & detail::kArenaFlagUnbootstrapped) != 0u) [[unlikely]] {
+        flags = detail::bootstrap_arena_fast_flags();
+    }
+    if (((flags & detail::kArenaFlagTelemetry) == 0u) && m_reported_live == 0u) [[likely]] {
+        return;
+    }
+    if (cur != m_reported_live) {
+        const isize delta = as<isize>(cur) - as<isize>(m_reported_live);
+        m_reported_live = cur;
+        detail::on_arena_usage_delta(delta);
+    }
 }
 
 void Arena::init_allocator() noexcept {
@@ -373,20 +708,97 @@ void Arena::init_allocator() noexcept {
     m_allocator.realloc = [](void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept -> void* {
         return static_cast<Arena*>(ctx)->try_realloc(ptr, old_size, new_size, align);
     };
-    m_allocator.free = [](void* ctx, void* ptr, usize size, usize) noexcept {
+    m_allocator.free = [](void* ctx, void* ptr, usize size, usize align) noexcept {
         Arena* self = static_cast<Arena*>(ctx);
         if (!ptr || size == 0) return;
+
+        if (self->m_guard_head && self->m_guard_head->user_ptr == ptr) [[unlikely]] {
+            GuardNode* gn = self->m_guard_head;
+            if (gn->user_size != size) {
+                detail::arena_report_violation(
+                    MemoryViolationKind::SizeMismatch, ptr, gn->user_size, size, gn->user_align, align,
+                    0, 0ULL, MemoryTagScope::active_tag_id(), MemoryTagScope::active_location(), StackTrace{});
+            }
+            if (gn->user_align != align) {
+                detail::arena_report_violation(
+                    MemoryViolationKind::AlignMismatch, ptr, gn->user_size, size, gn->user_align, align,
+                    0, 0ULL, MemoryTagScope::active_tag_id(), MemoryTagScope::active_location(), StackTrace{});
+            }
+            self->m_guard_head = gn->prev;
+            self->m_guard_used -= gn->user_size;
+            detail::arena_guard_free(gn->user_ptr, gn->user_size, gn->user_align);
+            detail::free_diag_metadata(gn, sizeof(GuardNode), alignof(GuardNode));
+            self->sync_live_telemetry();
+            return;
+        }
+
+        if (self->m_diag_head && self->m_diag_head->user_ptr == ptr) [[unlikely]] {
+            DiagNode* dn = self->m_diag_head;
+            keel::discard(verify_arena_diag_node(
+                dn->raw_begin, dn->user_ptr, dn->user_size, dn->user_align,
+                dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace));
+            if (dn->user_size != size) {
+                detail::arena_report_violation(
+                    MemoryViolationKind::SizeMismatch, ptr, dn->user_size, size, dn->user_align, align,
+                    0, dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+            }
+            if (dn->user_align != align) {
+                detail::arena_report_violation(
+                    MemoryViolationKind::AlignMismatch, ptr, dn->user_size, size, dn->user_align, align,
+                    0, dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+            }
+            if (!self->m_has_bump_chunk && dn->overflow_blk == nullptr && dn->phys_end_offset == self->m_offset) {
+                const usize prev_phys = as<usize>(dn->raw_begin - self->m_base);
+                const usize prev_logical = dn->birth_mark - self->m_overflow_used - self->m_guard_used;
+                const usize old_end = self->m_offset;
+                self->m_diag_head = dn->prev;
+                detail::free_diag_metadata(dn, sizeof(DiagNode), alignof(DiagNode));
+                mem_set(self->m_base + prev_phys, kArenaFreePoisonByte, old_end - prev_phys);
+                self->m_poisoned_end = max(self->m_poisoned_end, old_end);
+                self->m_offset = prev_phys;
+                self->m_slab_redzone_bytes = prev_phys - prev_logical;
+                self->m_last_alloc_end = self->m_offset;
+                self->sync_live_telemetry();
+                return;
+            }
+            if (self->m_has_bump_chunk && self->m_overflow_head && dn->overflow_blk == self->m_overflow_head &&
+                self->m_overflow_head->is_bump_chunk && dn->phys_end_offset == self->m_overflow_head->chunk_used) {
+                OverflowBlock* blk = self->m_overflow_head;
+                const usize prev_phys = as<usize>(dn->raw_begin - blk->data);
+                if (prev_phys > 0u) {
+                    const usize prev_logical =
+                        dn->birth_mark - blk->birth_slab_logical - blk->birth_overflow_used - self->m_guard_used;
+                    const usize old_logical = blk->chunk_used - blk->chunk_redzone_bytes;
+                    const usize old_chunk_end = blk->chunk_used;
+                    mem_set(blk->data + prev_phys, kArenaFreePoisonByte, old_chunk_end - prev_phys);
+                    blk->chunk_poisoned_end = max(blk->chunk_poisoned_end, old_chunk_end);
+                    blk->chunk_used = prev_phys;
+                    blk->chunk_redzone_bytes = prev_phys - prev_logical;
+                    self->m_overflow_used -= (old_logical - prev_logical);
+                    self->m_diag_head = dn->prev;
+                    detail::free_diag_metadata(dn, sizeof(DiagNode), alignof(DiagNode));
+                    self->sync_live_telemetry();
+                    return;
+                }
+            }
+            return;
+        }
+
         if (!self->m_has_bump_chunk) {
             if (self->m_base && static_cast<u8*>(ptr) + size == self->m_base + self->m_offset) {
                 self->m_offset -= size;
                 self->m_last_alloc_end = self->m_offset;
+                self->m_poisoned_end = 0u;
+                self->sync_live_telemetry();
             }
         } else if (self->m_overflow_head && self->m_overflow_head->is_bump_chunk) {
             u8* base = self->m_overflow_head->data;
             if (static_cast<u8*>(ptr) > base &&
                 static_cast<u8*>(ptr) + size == base + self->m_overflow_head->chunk_used) {
                 self->m_overflow_head->chunk_used -= size;
+                self->m_overflow_head->chunk_poisoned_end = 0u;
                 self->m_overflow_used -= size;
+                self->sync_live_telemetry();
             }
         }
     };
@@ -395,8 +807,24 @@ void Arena::init_allocator() noexcept {
 void* Arena::alloc_overflow(usize size, usize align) noexcept {
     constexpr usize kMinOverflowChunkSize = 1024 * 1024; // 1 MiB chunk when bumping in overflow mode
     Allocator* upstream = m_upstream ? m_upstream : default_allocator();
-    const bool is_bump = m_has_bump_chunk || !m_base || (m_reserved - m_offset) <= kCommitGranularity;
-    const usize payload_cap = is_bump ? max(size, kMinOverflowChunkSize) : size;
+    const usize slab_logical = m_offset - m_slab_redzone_bytes;
+    const bool is_bump = m_has_bump_chunk || !m_base || (m_reserved - slab_logical) <= kCommitGranularity;
+    const bool full_verify = (detail::active_arena_diag_mode() == as<u8>(MemoryDiagMode::FullVerify));
+
+    usize redzone_extra = 0u;
+    if (full_verify) {
+        if (!checked_align_up(kArenaHeadCanaryBytes, align, redzone_extra) ||
+            redzone_extra > Limits<usize>::kMax - kArenaTailCanaryBytes) [[unlikely]] {
+            return nullptr;
+        }
+        redzone_extra += kArenaTailCanaryBytes;
+        if (size > Limits<usize>::kMax - redzone_extra) [[unlikely]] {
+            return nullptr;
+        }
+    }
+
+    const usize min_needed = size + redzone_extra;
+    const usize payload_cap = is_bump ? max(min_needed, kMinOverflowChunkSize + redzone_extra) : min_needed;
     const usize block_align = max(align, max(kDefaultAlign, alignof(OverflowBlock)));
 
     usize data_offset = 0;
@@ -409,7 +837,7 @@ void* Arena::alloc_overflow(usize size, usize align) noexcept {
     if (size > Limits<usize>::kMax - m_overflow_used) [[unlikely]] {
         return nullptr;
     }
-    if (m_offset > Limits<usize>::kMax - (m_overflow_used + size)) [[unlikely]] {
+    if ((slab_logical + m_guard_used) > Limits<usize>::kMax - (m_overflow_used + size)) [[unlikely]] {
         return nullptr;
     }
 
@@ -419,28 +847,251 @@ void* Arena::alloc_overflow(usize size, usize align) noexcept {
         return nullptr;
     }
 
+    const usize birth = used();
     auto* blk = ::new (raw) OverflowBlock{};
     blk->prev = m_overflow_head;
     blk->data = raw + data_offset;
-    blk->chunk_used = size;
     blk->chunk_cap = payload_cap;
-    blk->birth_slab_offset = m_offset;
+    blk->birth_slab_logical = slab_logical;
     blk->birth_overflow_used = m_overflow_used;
+    blk->birth_guard_used = m_guard_used;
     blk->alloc_bytes = total_alloc;
     blk->alloc_align = block_align;
     blk->is_bump_chunk = is_bump;
+
+    u8* user_ptr = blk->data;
+    if (full_verify) {
+        const usize base_addr = reinterpret_cast<usize>(blk->data);
+        usize user_addr = 0u;
+        if (!checked_align_up(base_addr + kArenaHeadCanaryBytes, align, user_addr)) [[unlikely]] {
+            blk->~OverflowBlock();
+            upstream->free_bytes(raw, total_alloc, block_align);
+            return nullptr;
+        }
+        auto* dn = static_cast<DiagNode*>(detail::alloc_diag_metadata(sizeof(DiagNode), alignof(DiagNode)));
+        if (!dn) [[unlikely]] {
+            blk->~OverflowBlock();
+            upstream->free_bytes(raw, total_alloc, block_align);
+            return nullptr;
+        }
+        if (!m_registered_for_diag) {
+            detail::register_diag_arena(this);
+            m_registered_for_diag = true;
+        }
+        const usize user_off = user_addr - base_addr;
+        const usize phys_end = user_off + size + kArenaTailCanaryBytes;
+        user_ptr = blk->data + user_off;
+        write_arena_canaries(blk->data, user_ptr, size);
+        mem_set(user_ptr, kArenaInitPoisonByte, size);
+
+        ::new (dn) DiagNode{};
+        dn->prev = m_diag_head;
+        dn->overflow_blk = blk;
+        dn->raw_begin = blk->data;
+        dn->user_ptr = user_ptr;
+        dn->user_size = size;
+        dn->user_align = align;
+        dn->birth_mark = birth;
+        dn->phys_end_offset = phys_end;
+        dn->redzone_after = phys_end - size;
+        detail::arena_capture_alloc_context(dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+        m_diag_head = dn;
+
+        blk->chunk_used = phys_end;
+        blk->chunk_redzone_bytes = phys_end - size;
+    } else {
+        blk->chunk_used = size;
+        blk->chunk_redzone_bytes = 0u;
+    }
 
     m_overflow_head = blk;
     m_overflow_used += size;
     if (is_bump) {
         m_has_bump_chunk = true;
     }
-    return blk->data;
+    sync_live_telemetry();
+    return user_ptr;
+}
+
+void* Arena::try_alloc_guard_page(usize size, usize align) noexcept {
+    const usize cur_used = used();
+    if (size > Limits<usize>::kMax - cur_used) [[unlikely]] {
+        return nullptr;
+    }
+    const usize prewarmed_cap = max(m_committed, m_high_water_used);
+    const bool would_commit_or_spill = (cur_used + size) > prewarmed_cap;
+    auto* gn = static_cast<GuardNode*>(detail::alloc_diag_metadata(sizeof(GuardNode), alignof(GuardNode)));
+    if (!gn) [[unlikely]] {
+        return nullptr;
+    }
+    void* gp_ptr = detail::arena_guard_alloc(size, align, would_commit_or_spill);
+    if (!gp_ptr) [[unlikely]] {
+        detail::free_diag_metadata(gn, sizeof(GuardNode), alignof(GuardNode));
+        return nullptr;
+    }
+    ::new (gn) GuardNode{};
+    gn->prev = m_guard_head;
+    gn->user_ptr = gp_ptr;
+    gn->user_size = size;
+    gn->user_align = align;
+    gn->birth_mark = cur_used;
+    m_guard_head = gn;
+    m_guard_used += size;
+    sync_live_telemetry();
+    return gp_ptr;
+}
+
+void* Arena::try_alloc_full_verify(usize size, usize align) noexcept {
+    if (!m_registered_for_diag) {
+        detail::register_diag_arena(this);
+        m_registered_for_diag = true;
+    }
+    const usize birth = used();
+
+    if (!m_has_bump_chunk && m_base != nullptr) {
+        const usize base_addr = reinterpret_cast<usize>(m_base);
+        const usize logical_before = m_offset - m_slab_redzone_bytes;
+        usize logical_aligned_addr = 0u;
+        usize user_addr = 0u;
+        if (base_addr <= Limits<usize>::kMax - logical_before &&
+            checked_align_up(base_addr + logical_before, align, logical_aligned_addr) &&
+            m_offset <= Limits<usize>::kMax - kArenaHeadCanaryBytes &&
+            base_addr <= Limits<usize>::kMax - (m_offset + kArenaHeadCanaryBytes) &&
+            checked_align_up(base_addr + m_offset + kArenaHeadCanaryBytes, align, user_addr)) {
+            const usize logical_aligned_off = logical_aligned_addr - base_addr;
+            const usize user_off = user_addr - base_addr;
+            if (size <= m_reserved && logical_aligned_off <= m_reserved - size &&
+                size <= m_os_reserved && user_off <= m_os_reserved - size &&
+                (user_off + size) <= m_os_reserved - kArenaTailCanaryBytes) {
+                const usize logical_after = logical_aligned_off + size;
+                const usize new_phys_offset = user_off + size + kArenaTailCanaryBytes;
+                if (logical_after <= Limits<usize>::kMax - (m_overflow_used + m_guard_used)) {
+                    if (m_poisoned_end > m_offset) {
+                        keel::discard(verify_arena_popped_poison(m_base, m_offset, m_poisoned_end));
+                    }
+                    const usize next_logical_total = logical_after + m_overflow_used + m_guard_used;
+                    const bool check_no_alloc = next_logical_total > max(m_committed, m_high_water_used);
+                    if (!commit_arena_slab_up_to(m_base, m_os_reserved, m_committed, new_phys_offset, check_no_alloc)) [[unlikely]] {
+                        return nullptr;
+                    }
+                    auto* dn = static_cast<DiagNode*>(
+                        detail::alloc_diag_metadata(sizeof(DiagNode), alignof(DiagNode)));
+                    if (!dn) [[unlikely]] {
+                        return nullptr;
+                    }
+
+                    u8* raw_begin = m_base + m_offset;
+                    u8* user_ptr = m_base + user_off;
+                    write_arena_canaries(raw_begin, user_ptr, size);
+                    mem_set(user_ptr, kArenaInitPoisonByte, size);
+
+                    const usize new_rz = new_phys_offset - logical_after;
+                    ::new (dn) DiagNode{};
+                    dn->prev = m_diag_head;
+                    dn->overflow_blk = nullptr;
+                    dn->raw_begin = raw_begin;
+                    dn->user_ptr = user_ptr;
+                    dn->user_size = size;
+                    dn->user_align = align;
+                    dn->birth_mark = birth;
+                    dn->phys_end_offset = new_phys_offset;
+                    dn->redzone_after = new_rz;
+                    detail::arena_capture_alloc_context(dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+                    m_diag_head = dn;
+
+                    m_offset = new_phys_offset;
+                    m_slab_redzone_bytes = new_rz;
+                    m_last_alloc_end = new_phys_offset;
+                    if (m_offset >= m_poisoned_end) {
+                        m_poisoned_end = 0u;
+                    }
+                    sync_live_telemetry();
+                    return user_ptr;
+                }
+            }
+        }
+    } else if (m_has_bump_chunk && m_overflow_head != nullptr && m_overflow_head->is_bump_chunk) {
+        OverflowBlock* blk = m_overflow_head;
+        const usize base_addr = reinterpret_cast<usize>(blk->data);
+        const usize logical_before = blk->chunk_used - blk->chunk_redzone_bytes;
+        usize logical_aligned_addr = 0u;
+        usize user_addr = 0u;
+        if (base_addr <= Limits<usize>::kMax - logical_before &&
+            checked_align_up(base_addr + logical_before, align, logical_aligned_addr) &&
+            blk->chunk_used <= Limits<usize>::kMax - kArenaHeadCanaryBytes &&
+            base_addr <= Limits<usize>::kMax - (blk->chunk_used + kArenaHeadCanaryBytes) &&
+            checked_align_up(base_addr + blk->chunk_used + kArenaHeadCanaryBytes, align, user_addr)) {
+            const usize logical_aligned_off = logical_aligned_addr - base_addr;
+            const usize user_off = user_addr - base_addr;
+            if (size <= blk->chunk_cap && user_off <= blk->chunk_cap - size &&
+                (user_off + size) <= blk->chunk_cap - kArenaTailCanaryBytes) {
+                const usize logical_after = logical_aligned_off + size;
+                const usize logical_delta = logical_after - logical_before;
+                const usize new_chunk_phys = user_off + size + kArenaTailCanaryBytes;
+                const usize slab_logical = m_offset - m_slab_redzone_bytes;
+                if (logical_delta <= Limits<usize>::kMax - m_overflow_used &&
+                    (slab_logical + m_guard_used) <= Limits<usize>::kMax - (m_overflow_used + logical_delta)) {
+                    if (blk->chunk_poisoned_end > blk->chunk_used) {
+                        keel::discard(verify_arena_popped_poison(blk->data, blk->chunk_used, blk->chunk_poisoned_end));
+                    }
+                    auto* dn = static_cast<DiagNode*>(
+                        detail::alloc_diag_metadata(sizeof(DiagNode), alignof(DiagNode)));
+                    if (!dn) [[unlikely]] {
+                        return nullptr;
+                    }
+
+                    u8* raw_begin = blk->data + blk->chunk_used;
+                    u8* user_ptr = blk->data + user_off;
+                    write_arena_canaries(raw_begin, user_ptr, size);
+                    mem_set(user_ptr, kArenaInitPoisonByte, size);
+
+                    const usize new_rz = new_chunk_phys - logical_after;
+                    ::new (dn) DiagNode{};
+                    dn->prev = m_diag_head;
+                    dn->overflow_blk = blk;
+                    dn->raw_begin = raw_begin;
+                    dn->user_ptr = user_ptr;
+                    dn->user_size = size;
+                    dn->user_align = align;
+                    dn->birth_mark = birth;
+                    dn->phys_end_offset = new_chunk_phys;
+                    dn->redzone_after = new_rz;
+                    detail::arena_capture_alloc_context(dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+                    m_diag_head = dn;
+
+                    blk->chunk_used = new_chunk_phys;
+                    blk->chunk_redzone_bytes = new_rz;
+                    if (blk->chunk_used >= blk->chunk_poisoned_end) {
+                        blk->chunk_poisoned_end = 0u;
+                    }
+                    m_overflow_used += logical_delta;
+                    sync_live_telemetry();
+                    return user_ptr;
+                }
+            }
+        }
+    }
+
+    return alloc_overflow(size, align);
 }
 
 void* Arena::try_alloc(usize size, usize align) noexcept {
     KEEL_ASSERT(align > 0 && (align & (align - 1)) == 0);
     if (size == 0) return nullptr;
+
+    u8 fast_flags = detail::g_arena_fast_flags.load(MemoryOrder::Relaxed);
+    if ((fast_flags & detail::kArenaFlagUnbootstrapped) != 0u) [[unlikely]] {
+        fast_flags = detail::bootstrap_arena_fast_flags();
+    }
+    if ((fast_flags & detail::kArenaFlagModeMask) != 0u) [[unlikely]] {
+        const u8 diag_mode = detail::active_arena_diag_mode();
+        if (diag_mode != 0u) {
+            if (diag_mode == as<u8>(MemoryDiagMode::GuardPage) && m_upstream == nullptr) {
+                return try_alloc_guard_page(size, align);
+            }
+            return try_alloc_full_verify(size, align);
+        }
+    }
 
     if (!m_has_bump_chunk && m_base != nullptr) {
         usize aligned_addr = 0;
@@ -448,32 +1099,26 @@ void* Arena::try_alloc(usize size, usize align) noexcept {
         if (base_addr <= Limits<usize>::kMax - m_offset &&
             checked_align_up(base_addr + m_offset, align, aligned_addr)) {
             const usize aligned_offset = aligned_addr - base_addr;
-            if (size <= m_reserved && aligned_offset <= m_reserved - size) {
+            const usize max_phys = m_reserved + m_slab_redzone_bytes;
+            if (size <= max_phys && aligned_offset <= max_phys - size) {
                 const usize new_offset = aligned_offset + size;
-                if (new_offset <= Limits<usize>::kMax - m_overflow_used) {
-                    if (new_offset > m_committed) {
-                        usize aligned_commit = new_offset;
-                        if (!checked_align_up(new_offset, kCommitGranularity, aligned_commit)) {
-                            aligned_commit = m_reserved;
-                        }
-                        const usize target_commit = min(aligned_commit, m_reserved);
-                        const usize commit_bytes = target_commit - m_committed;
-#if defined(_WIN32)
-                        // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
-                        if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, //-V773
-                                          PAGE_READWRITE)) [[unlikely]] {
+                const usize logical_after = new_offset - m_slab_redzone_bytes;
+                if (logical_after <= m_reserved &&
+                    logical_after <= Limits<usize>::kMax - (m_overflow_used + m_guard_used)) {
+                    if (new_offset > m_committed) [[unlikely]] {
+                        if (!commit_arena_slab_up_to(m_base, m_os_reserved, m_committed, new_offset, true)) [[unlikely]] {
                             return nullptr;
                         }
-#elif !defined(__EMSCRIPTEN__)
-                        if (mprotect(m_base + m_committed, commit_bytes, PROT_READ | PROT_WRITE) != 0) [[unlikely]] {
-                            return nullptr;
+                        if (m_committed > m_high_water_used) {
+                            m_high_water_used = m_committed;
                         }
-#endif
-                        detail::on_arena_commit(commit_bytes);
-                        m_committed = target_commit;
                     }
                     m_offset = new_offset;
                     m_last_alloc_end = new_offset;
+                    m_poisoned_end = 0u;
+                    if (((fast_flags & detail::kArenaFlagTelemetry) != 0u) || m_reported_live != 0u) [[unlikely]] {
+                        sync_live_telemetry();
+                    }
                     return m_base + aligned_offset;
                 }
             }
@@ -487,10 +1132,15 @@ void* Arena::try_alloc(usize size, usize align) noexcept {
             if (size <= m_overflow_head->chunk_cap && aligned_offset <= m_overflow_head->chunk_cap - size) {
                 const usize new_chunk_used = aligned_offset + size;
                 const usize delta = new_chunk_used - m_overflow_head->chunk_used;
+                const usize slab_logical = m_offset - m_slab_redzone_bytes;
                 if (delta <= Limits<usize>::kMax - m_overflow_used &&
-                    m_offset <= Limits<usize>::kMax - (m_overflow_used + delta)) {
+                    (slab_logical + m_guard_used) <= Limits<usize>::kMax - (m_overflow_used + delta)) {
                     m_overflow_head->chunk_used = new_chunk_used;
+                    m_overflow_head->chunk_poisoned_end = 0u;
                     m_overflow_used += delta;
+                    if (((fast_flags & detail::kArenaFlagTelemetry) != 0u) || m_reported_live != 0u) [[unlikely]] {
+                        sync_live_telemetry();
+                    }
                     return m_overflow_head->data + aligned_offset;
                 }
             }
@@ -514,6 +1164,125 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
     if (!ptr) return false;
     u8* byte_ptr = static_cast<u8*>(ptr);
 
+    if (m_guard_head && m_guard_head->user_ptr == ptr) [[unlikely]] {
+        if (m_guard_head->user_size != old_size) {
+            detail::arena_report_violation(
+                MemoryViolationKind::SizeMismatch, ptr, m_guard_head->user_size, old_size,
+                m_guard_head->user_align, m_guard_head->user_align,
+                0, 0ULL, MemoryTagScope::active_tag_id(), MemoryTagScope::active_location(), StackTrace{});
+        }
+        return false;
+    }
+
+    if (m_diag_head && m_diag_head->user_ptr == ptr) [[unlikely]] {
+        DiagNode* dn = m_diag_head;
+        keel::discard(verify_arena_diag_node(
+            dn->raw_begin, dn->user_ptr, dn->user_size, dn->user_align,
+            dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace));
+        if (dn->user_size != old_size) {
+            detail::arena_report_violation(
+                MemoryViolationKind::SizeMismatch, ptr, dn->user_size, old_size, dn->user_align, dn->user_align,
+                0, dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace);
+            return false;
+        }
+
+        if (!m_has_bump_chunk && dn->overflow_blk == nullptr && m_base && dn->phys_end_offset == m_offset) {
+            const usize user_off = as<usize>(byte_ptr - m_base);
+            if (new_size <= old_size) {
+                const usize new_phys_end = user_off + new_size + kArenaTailCanaryBytes;
+                const usize old_phys_end = m_offset;
+                dn->user_size = new_size;
+                dn->phys_end_offset = new_phys_end;
+                write_arena_canaries(dn->raw_begin, dn->user_ptr, new_size);
+                if (old_phys_end > new_phys_end) {
+                    mem_set(m_base + new_phys_end, kArenaFreePoisonByte, old_phys_end - new_phys_end);
+                    m_poisoned_end = max(m_poisoned_end, old_phys_end);
+                }
+                m_offset = new_phys_end;
+                m_last_alloc_end = new_phys_end;
+                sync_live_telemetry();
+                return true;
+            }
+            const usize extra = new_size - old_size;
+            const usize cur_logical = m_offset - m_slab_redzone_bytes;
+            if (extra > m_reserved - cur_logical ||
+                extra > Limits<usize>::kMax - m_offset ||
+                (m_offset + extra) > m_os_reserved ||
+                (cur_logical + extra) > Limits<usize>::kMax - (m_overflow_used + m_guard_used)) {
+                return false;
+            }
+            const usize new_phys_end = m_offset + extra;
+            if (m_poisoned_end > m_offset) {
+                keel::discard(verify_arena_popped_poison(m_base, m_offset, m_poisoned_end));
+            }
+            const usize next_logical_total = (cur_logical + extra) + m_overflow_used + m_guard_used;
+            const bool check_no_alloc = next_logical_total > max(m_committed, m_high_water_used);
+            if (!commit_arena_slab_up_to(m_base, m_os_reserved, m_committed, new_phys_end, check_no_alloc)) {
+                return false;
+            }
+            mem_set(byte_ptr + old_size, kArenaInitPoisonByte, extra);
+            dn->user_size = new_size;
+            dn->phys_end_offset = new_phys_end;
+            write_arena_canaries(dn->raw_begin, dn->user_ptr, new_size);
+            m_offset = new_phys_end;
+            m_last_alloc_end = new_phys_end;
+            if (m_offset >= m_poisoned_end) {
+                m_poisoned_end = 0u;
+            }
+            sync_live_telemetry();
+            return true;
+        }
+
+        if (m_has_bump_chunk && m_overflow_head && dn->overflow_blk == m_overflow_head &&
+            m_overflow_head->is_bump_chunk && dn->phys_end_offset == m_overflow_head->chunk_used) {
+            OverflowBlock* blk = m_overflow_head;
+            const usize user_off = as<usize>(byte_ptr - blk->data);
+            if (new_size <= old_size) {
+                const usize shrink = old_size - new_size;
+                const usize new_phys_end = user_off + new_size + kArenaTailCanaryBytes;
+                if (new_phys_end <= blk->chunk_redzone_bytes) {
+                    return false;
+                }
+                const usize old_phys_end = blk->chunk_used;
+                dn->user_size = new_size;
+                dn->phys_end_offset = new_phys_end;
+                write_arena_canaries(dn->raw_begin, dn->user_ptr, new_size);
+                if (old_phys_end > new_phys_end) {
+                    mem_set(blk->data + new_phys_end, kArenaFreePoisonByte, old_phys_end - new_phys_end);
+                    blk->chunk_poisoned_end = max(blk->chunk_poisoned_end, old_phys_end);
+                }
+                blk->chunk_used = new_phys_end;
+                m_overflow_used -= shrink;
+                sync_live_telemetry();
+                return true;
+            }
+            const usize extra = new_size - old_size;
+            const usize slab_logical = m_offset - m_slab_redzone_bytes;
+            if (extra > blk->chunk_cap - blk->chunk_used ||
+                extra > Limits<usize>::kMax - m_overflow_used ||
+                (slab_logical + m_guard_used) > Limits<usize>::kMax - (m_overflow_used + extra)) {
+                return false;
+            }
+            if (blk->chunk_poisoned_end > blk->chunk_used) {
+                keel::discard(verify_arena_popped_poison(blk->data, blk->chunk_used, blk->chunk_poisoned_end));
+            }
+            const usize new_phys_end = blk->chunk_used + extra;
+            mem_set(byte_ptr + old_size, kArenaInitPoisonByte, extra);
+            dn->user_size = new_size;
+            dn->phys_end_offset = new_phys_end;
+            write_arena_canaries(dn->raw_begin, dn->user_ptr, new_size);
+            blk->chunk_used = new_phys_end;
+            if (blk->chunk_used >= blk->chunk_poisoned_end) {
+                blk->chunk_poisoned_end = 0u;
+            }
+            m_overflow_used += extra;
+            sync_live_telemetry();
+            return true;
+        }
+
+        return false;
+    }
+
     if (!m_has_bump_chunk) {
         if (!m_base) return false;
         if (byte_ptr < m_base || byte_ptr + old_size != m_base + m_offset) {
@@ -522,6 +1291,8 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
         if (new_size <= old_size) {
             m_offset = as<usize>(byte_ptr - m_base) + new_size;
             m_last_alloc_end = m_offset;
+            m_poisoned_end = 0u;
+            sync_live_telemetry();
             return true;
         }
         const usize extra = new_size - old_size;
@@ -529,31 +1300,21 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
             return false;
         }
         const usize new_offset = m_offset + extra;
-        if (new_offset > m_reserved || new_offset > Limits<usize>::kMax - m_overflow_used) {
+        const usize logical_after = new_offset - m_slab_redzone_bytes;
+        if (logical_after > m_reserved || new_offset > m_os_reserved ||
+            logical_after > Limits<usize>::kMax - (m_overflow_used + m_guard_used)) {
             return false;
         }
-        if (new_offset > m_committed) {
-            usize aligned_commit = new_offset;
-            if (!checked_align_up(new_offset, kCommitGranularity, aligned_commit)) {
-                aligned_commit = m_reserved;
-            }
-            const usize target_commit = min(aligned_commit, m_reserved);
-            const usize commit_bytes = target_commit - m_committed;
-#if defined(_WIN32)
-            // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
-            if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, PAGE_READWRITE)) { //-V773
-                return false;
-            }
-#elif !defined(__EMSCRIPTEN__)
-            if (mprotect(m_base + m_committed, commit_bytes, PROT_READ | PROT_WRITE) != 0) {
-                return false;
-            }
-#endif
-            detail::on_arena_commit(commit_bytes);
-            m_committed = target_commit;
+        if (!commit_arena_slab_up_to(m_base, m_os_reserved, m_committed, new_offset, true)) {
+            return false;
+        }
+        if (m_committed > m_high_water_used) {
+            m_high_water_used = m_committed;
         }
         m_offset = new_offset;
         m_last_alloc_end = new_offset;
+        m_poisoned_end = 0u;
+        sync_live_telemetry();
         return true;
     }
 
@@ -564,23 +1325,29 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
         }
         if (new_size <= old_size) {
             const usize new_chunk_used = as<usize>(byte_ptr - base) + new_size;
-            if (new_chunk_used == 0) {
+            if (new_chunk_used <= m_overflow_head->chunk_redzone_bytes) {
                 return false;
             }
             const usize shrink = m_overflow_head->chunk_used - new_chunk_used;
             m_overflow_head->chunk_used = new_chunk_used;
+            m_overflow_head->chunk_poisoned_end = 0u;
             m_overflow_used -= shrink;
+            sync_live_telemetry();
             return true;
         }
         const usize extra = new_size - old_size;
         if (extra > m_overflow_head->chunk_cap - m_overflow_head->chunk_used) {
             return false;
         }
-        if (extra > Limits<usize>::kMax - m_overflow_used || m_offset > Limits<usize>::kMax - (m_overflow_used + extra)) {
+        const usize slab_logical = m_offset - m_slab_redzone_bytes;
+        if (extra > Limits<usize>::kMax - m_overflow_used ||
+            (slab_logical + m_guard_used) > Limits<usize>::kMax - (m_overflow_used + extra)) {
             return false;
         }
         m_overflow_head->chunk_used += extra;
+        m_overflow_head->chunk_poisoned_end = 0u;
         m_overflow_used += extra;
+        sync_live_telemetry();
         return true;
     }
 
@@ -590,7 +1357,7 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
 void* Arena::try_realloc(void* ptr, usize old_size, usize new_size, usize align) noexcept {
     if (!ptr) return try_alloc(new_size, align);
     if (new_size == 0) {
-        keel::discard(try_extend(ptr, old_size, 0));
+        m_allocator.free(this, ptr, old_size, align);
         return nullptr;
     }
 
@@ -598,9 +1365,19 @@ void* Arena::try_realloc(void* ptr, usize old_size, usize new_size, usize align)
         return ptr;
     }
 
+    GuardNode* old_top_guard = (m_guard_head && m_guard_head->user_ptr == ptr) ? m_guard_head : nullptr;
+    const usize safe_copy_old = old_top_guard ? min(old_size, old_top_guard->user_size) : old_size;
+
     void* new_ptr = try_alloc(new_size, align);
-    if (new_ptr && old_size > 0) {
-        mem_copy(new_ptr, ptr, min(old_size, new_size));
+    if (new_ptr && safe_copy_old > 0) {
+        mem_copy(new_ptr, ptr, min(safe_copy_old, new_size));
+    }
+    if (new_ptr && old_top_guard && m_guard_head && m_guard_head->prev == old_top_guard) {
+        m_guard_head->prev = old_top_guard->prev;
+        m_guard_used -= old_top_guard->user_size;
+        detail::arena_guard_free(old_top_guard->user_ptr, old_top_guard->user_size, old_top_guard->user_align);
+        detail::free_diag_metadata(old_top_guard, sizeof(GuardNode), alignof(GuardNode));
+        sync_live_telemetry();
     }
     return new_ptr;
 }
@@ -608,7 +1385,7 @@ void* Arena::try_realloc(void* ptr, usize old_size, usize new_size, usize align)
 void* Arena::realloc(void* ptr, usize old_size, usize new_size, usize align) {
     if (!ptr) return alloc(new_size, align);
     if (new_size == 0) {
-        keel::discard(try_extend(ptr, old_size, 0));
+        m_allocator.free(this, ptr, old_size, align);
         return nullptr;
     }
     void* new_ptr = try_realloc(ptr, old_size, new_size, align);
@@ -626,26 +1403,113 @@ void Arena::run_destructors_from(usize offset) noexcept {
     }
 }
 
-void Arena::free_overflow_from(usize offset) noexcept {
-    Allocator* upstream = m_upstream ? m_upstream : default_allocator();
-    while (m_overflow_head && m_overflow_head->birth_mark() >= offset) {
-        OverflowBlock* blk = m_overflow_head;
-        m_overflow_head = blk->prev;
-        m_overflow_used = blk->birth_overflow_used;
-        const usize bytes = blk->alloc_bytes;
-        const usize align = blk->alloc_align;
-        blk->~OverflowBlock();
-        upstream->free_bytes(blk, bytes, align);
+void Arena::rewind_diag_and_guard_from(usize offset) noexcept {
+    while (m_guard_head && m_guard_head->birth_mark >= offset) {
+        GuardNode* gn = m_guard_head;
+        m_guard_head = gn->prev;
+        m_guard_used -= gn->user_size;
+        detail::arena_guard_free(gn->user_ptr, gn->user_size, gn->user_align);
+        detail::free_diag_metadata(gn, sizeof(GuardNode), alignof(GuardNode));
     }
+
+    while (m_diag_head && m_diag_head->birth_mark >= offset) {
+        DiagNode* dn = m_diag_head;
+        m_diag_head = dn->prev;
+        keel::discard(verify_arena_diag_node(
+            dn->raw_begin, dn->user_ptr, dn->user_size, dn->user_align,
+            dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace));
+        detail::free_diag_metadata(dn, sizeof(DiagNode), alignof(DiagNode));
+    }
+}
+
+void Arena::free_overflow_from(usize offset) noexcept {
+    if (m_overflow_head) {
+        Allocator* upstream = m_upstream ? m_upstream : default_allocator();
+        while (m_overflow_head && m_overflow_head->birth_mark() >= offset) {
+            OverflowBlock* blk = m_overflow_head;
+            m_overflow_head = blk->prev;
+            m_overflow_used = blk->birth_overflow_used;
+            const usize bytes = blk->alloc_bytes;
+            const usize align = blk->alloc_align;
+            blk->~OverflowBlock();
+            upstream->free_bytes(blk, bytes, align);
+        }
+    }
+
+    const u8 fast_flags = detail::g_arena_fast_flags.load(MemoryOrder::Relaxed);
+    const bool full_verify = ((fast_flags & detail::kArenaFlagModeMask) != 0u) &&
+                             (detail::active_arena_diag_mode() == as<u8>(MemoryDiagMode::FullVerify));
+
     if (m_overflow_head && m_overflow_head->is_bump_chunk) {
-        m_offset = m_overflow_head->birth_slab_offset;
-        const usize new_chunk_used = offset - m_offset - m_overflow_head->birth_overflow_used;
-        m_overflow_head->chunk_used = new_chunk_used;
-        m_overflow_used = m_overflow_head->birth_overflow_used + new_chunk_used;
+        OverflowBlock* blk = m_overflow_head;
+        const usize target_chunk_logical =
+            offset - blk->birth_slab_logical - blk->birth_overflow_used - m_guard_used;
+
+        const DiagNode* top_chunk_dn = m_diag_head;
+        while (top_chunk_dn && top_chunk_dn->overflow_blk != blk) {
+            top_chunk_dn = top_chunk_dn->prev;
+        }
+        usize new_chunk_phys = target_chunk_logical;
+        usize new_chunk_rz = 0u;
+        if (top_chunk_dn) {
+            const usize top_logical = top_chunk_dn->phys_end_offset - top_chunk_dn->redzone_after;
+            const usize raw_tail = (target_chunk_logical >= top_logical) ? (target_chunk_logical - top_logical) : 0u;
+            new_chunk_phys = top_chunk_dn->phys_end_offset + raw_tail;
+            new_chunk_rz = top_chunk_dn->redzone_after;
+        }
+        const usize old_chunk_phys = blk->chunk_used;
+        if (full_verify) {
+            if (blk->chunk_poisoned_end > old_chunk_phys) {
+                if (!verify_arena_popped_poison(blk->data, old_chunk_phys, blk->chunk_poisoned_end)) {
+                    mem_set(blk->data + old_chunk_phys, kArenaFreePoisonByte, blk->chunk_poisoned_end - old_chunk_phys);
+                }
+            }
+            if (old_chunk_phys > new_chunk_phys) {
+                mem_set(blk->data + new_chunk_phys, kArenaFreePoisonByte, old_chunk_phys - new_chunk_phys);
+                blk->chunk_poisoned_end = max(blk->chunk_poisoned_end, old_chunk_phys);
+            }
+        } else {
+            blk->chunk_poisoned_end = 0u;
+        }
+        blk->chunk_used = new_chunk_phys;
+        blk->chunk_redzone_bytes = new_chunk_rz;
+        m_overflow_used = blk->birth_overflow_used + target_chunk_logical;
         m_has_bump_chunk = true;
     } else {
         m_has_bump_chunk = false;
-        m_offset = offset - m_overflow_used;
+        const usize target_slab_logical = offset - m_overflow_used - m_guard_used;
+
+        const DiagNode* top_slab_dn = m_diag_head;
+        while (top_slab_dn && top_slab_dn->overflow_blk != nullptr) {
+            top_slab_dn = top_slab_dn->prev;
+        }
+        usize new_slab_phys = target_slab_logical;
+        usize new_slab_rz = 0u;
+        if (top_slab_dn) {
+            const usize top_logical = top_slab_dn->phys_end_offset - top_slab_dn->redzone_after;
+            const usize raw_tail = (target_slab_logical >= top_logical) ? (target_slab_logical - top_logical) : 0u;
+            new_slab_phys = top_slab_dn->phys_end_offset + raw_tail;
+            new_slab_rz = top_slab_dn->redzone_after;
+        }
+
+        const usize old_slab_phys = m_offset;
+        if (m_base) {
+            if (full_verify) {
+                if (m_poisoned_end > old_slab_phys) {
+                    if (!verify_arena_popped_poison(m_base, old_slab_phys, m_poisoned_end)) {
+                        mem_set(m_base + old_slab_phys, kArenaFreePoisonByte, m_poisoned_end - old_slab_phys);
+                    }
+                }
+                if (old_slab_phys > new_slab_phys) {
+                    mem_set(m_base + new_slab_phys, kArenaFreePoisonByte, old_slab_phys - new_slab_phys);
+                    m_poisoned_end = max(m_poisoned_end, old_slab_phys);
+                }
+            } else {
+                m_poisoned_end = 0u;
+            }
+        }
+        m_offset = new_slab_phys;
+        m_slab_redzone_bytes = new_slab_rz;
     }
     m_last_alloc_end = m_offset;
 }
@@ -655,11 +1519,19 @@ void Arena::reset() noexcept { rewind_to(0); }
 void Arena::rewind_to(usize offset) noexcept {
     KEEL_ASSERT(offset <= used());
     run_destructors_from(offset);
+    if (m_diag_head != nullptr || m_guard_head != nullptr) [[unlikely]] {
+        rewind_diag_and_guard_from(offset);
+    }
     free_overflow_from(offset);
+    sync_live_telemetry();
 }
 
 void Arena::release_memory() noexcept {
     rewind_to(0);
+    if (m_registered_for_diag) [[unlikely]] {
+        detail::unregister_diag_arena(this);
+        m_registered_for_diag = false;
+    }
     if (m_base) {
         if (m_committed > 0) {
             detail::on_arena_decommit(m_committed);
@@ -669,30 +1541,46 @@ void Arena::release_memory() noexcept {
 #elif defined(__EMSCRIPTEN__)
         std::free(m_base);
 #else
-        munmap(m_base, m_reserved);
+        munmap(m_base, m_os_reserved);
 #endif
         m_base = nullptr;
     }
     m_offset = 0;
     m_committed = 0;
     m_reserved = 0;
+    m_os_reserved = 0;
+    m_slab_redzone_bytes = 0;
+    m_poisoned_end = 0;
     m_last_alloc_end = 0;
     m_overflow_used = 0;
+    m_guard_used = 0;
+    m_high_water_used = 0;
     m_has_bump_chunk = false;
 }
 
-namespace detail {
-[[nodiscard]] bool should_trap_no_alloc() noexcept;
-void on_no_alloc_violation(usize size, usize align) noexcept;
-[[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
-void on_raw_tagged_alloc(void* ptr, usize size) noexcept;
-[[nodiscard]] bool has_raw_tagged_blocks() noexcept;
-void on_raw_tagged_free(void* ptr) noexcept;
-void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
-void on_arena_commit(usize delta_bytes) noexcept;
-void on_arena_decommit(usize released_bytes) noexcept;
-[[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
-} // namespace detail
+bool Arena::validate() const noexcept {
+    bool ok = true;
+    for (const DiagNode* dn = m_diag_head; dn != nullptr; dn = dn->prev) {
+        if (!verify_arena_diag_node(
+                dn->raw_begin, dn->user_ptr, dn->user_size, dn->user_align,
+                dn->alloc_id, dn->tag_id, dn->tag_loc, dn->alloc_trace)) {
+            ok = false;
+        }
+    }
+    if (m_base && m_poisoned_end > m_offset) {
+        if (!verify_arena_popped_poison(m_base, m_offset, m_poisoned_end)) {
+            ok = false;
+        }
+    }
+    for (const OverflowBlock* blk = m_overflow_head; blk != nullptr; blk = blk->prev) {
+        if (blk->is_bump_chunk && blk->data && blk->chunk_poisoned_end > blk->chunk_used) {
+            if (!verify_arena_popped_poison(blk->data, blk->chunk_used, blk->chunk_poisoned_end)) {
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
 
 namespace {
 struct ScratchPool {
@@ -737,19 +1625,6 @@ ArenaTemp get_scratch(const Allocator* conflict_alloc) noexcept {
 // ============================================================================
 // SIMD/SWAR + Crochemore–Perrin Two-Way O(N + M) Search Engine
 // ============================================================================
-
-namespace detail {
-[[nodiscard]] bool should_trap_no_alloc() noexcept;
-void on_no_alloc_violation(usize size, usize align) noexcept;
-[[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
-void on_raw_tagged_alloc(void* ptr, usize size) noexcept;
-[[nodiscard]] bool has_raw_tagged_blocks() noexcept;
-void on_raw_tagged_free(void* ptr) noexcept;
-void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
-void on_arena_commit(usize delta_bytes) noexcept;
-void on_arena_decommit(usize released_bytes) noexcept;
-[[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
-} // namespace detail
 
 namespace {
 

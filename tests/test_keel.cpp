@@ -5180,6 +5180,42 @@ int main(int argc, char** argv) {
             }
             return 0;
         }
+        if (arg == "--crash-test-guard-heap-read" || arg == "--crash-test-guard-scratch-read") {
+            // Also install os_crash_install_handler so Win32 child exits immediately without WER dialog popups
+            // after VEH prints the KEEL MEMORY VIOLATION: GuardPageFault report.
+            OsCrashOptions copts{};
+            copts.print_default_report = false;
+            copts.print_backtrace = false;
+            keel::discard(os_crash_install_handler(copts));
+
+            MemoryDiagConfig gcfg{};
+            gcfg.mode = MemoryDiagMode::GuardPage;
+            configure_memory_diagnostics(gcfg);
+
+            const auto opaque_ro_byte = [](const void* p, isize off) noexcept -> const volatile u8* {
+                volatile usize raw = reinterpret_cast<usize>(p);
+                const usize target = as<usize>(as<isize>(raw) + off);
+                return reinterpret_cast<const volatile u8*>(target);
+            };
+
+            if (arg == "--crash-test-guard-heap-read") {
+                MemoryTagScope tag("CrashTest/HeapReadGuard");
+                void* p = default_allocator()->try_alloc_bytes(29u, 1u);
+                volatile u8 sink = *opaque_ro_byte(p, 29);
+                keel::unused(sink);
+            } else {
+                const char* raw_dangling = nullptr;
+                {
+                    MemoryTagScope tag("CrashTest/ScratchDanglingRef");
+                    ArenaTemp scratch = get_scratch();
+                    const StringRef s = scratch.arena().alloc_string("dangling_scratch_payload");
+                    raw_dangling = s.data();
+                }
+                volatile u8 sink = *opaque_ro_byte(raw_dangling, 0);
+                keel::unused(sink);
+            }
+            return 0;
+        }
     }
     const StringRef self_exe = (argc >= 1 && argv[0]) ? StringRef(argv[0]) : StringRef{};
     g_post_exit_keel_pools.armed = true;
@@ -6407,18 +6443,48 @@ int main(int argc, char** argv) {
 #endif
         }
 
-        // 2. Arena virtual memory commit/decommit telemetry
+        // 2. Arena payload & virtual memory commit/decommit telemetry
         {
-            const u64 base_arena = memory_stats().arena_committed_bytes;
+            // OS commit/decommit page counters are always active even in `Off` mode
+            const MemoryStats off_base = memory_stats();
+            {
+                Arena off_arena(usize{256} * 1024u, system_allocator());
+                TEST_CHECK(off_arena.alloc(4096u, 16u) != nullptr);
+                TEST_CHECK(memory_stats().arena_committed_bytes > off_base.arena_committed_bytes);
+            }
+            TEST_CHECK(memory_stats().arena_committed_bytes == off_base.arena_committed_bytes);
+
+            // Byte-level `arena_live_bytes` & `arena_peak_bytes` telemetry in `Telemetry`+ modes
+            const MemoryDiagMode prev_mode = memory_diagnostics_mode();
+            MemoryDiagConfig tel_cfg{};
+            tel_cfg.mode = MemoryDiagMode::Telemetry;
+            configure_memory_diagnostics(tel_cfg);
+
+            const MemoryStats base_st = memory_stats();
             {
                 Arena tracked_arena(usize{256} * 1024u, system_allocator());
                 void* ablk = tracked_arena.alloc(4096u, 16u);
                 TEST_CHECK(ablk != nullptr);
+                {
+                    ArenaTemp tmp = tracked_arena.begin_temp();
+                    void* tmp_blk = tmp.arena().alloc(8192u, 16u);
+                    TEST_CHECK(tmp_blk != nullptr);
+                    const MemoryStats peak_mid = memory_stats();
+                    TEST_CHECK(peak_mid.arena_live_bytes >= base_st.arena_live_bytes + 12288ULL);
+                }
                 const MemoryStats mid = memory_stats();
-                TEST_CHECK(mid.arena_committed_bytes > base_arena);
+                TEST_CHECK(mid.arena_live_bytes == base_st.arena_live_bytes + 4096ULL);
+                TEST_CHECK(mid.arena_peak_bytes >= base_st.arena_live_bytes + 12288ULL);
+                TEST_CHECK(mid.arena_committed_bytes > base_st.arena_committed_bytes);
                 TEST_CHECK(mid.arena_peak_committed_bytes >= mid.arena_committed_bytes);
             }
-            TEST_CHECK(memory_stats().arena_committed_bytes == base_arena);
+            const MemoryStats after_st = memory_stats();
+            TEST_CHECK(after_st.arena_live_bytes == base_st.arena_live_bytes);
+            TEST_CHECK(after_st.arena_committed_bytes == base_st.arena_committed_bytes);
+
+            MemoryDiagConfig restore_cfg{};
+            restore_cfg.mode = prev_mode;
+            configure_memory_diagnostics(restore_cfg);
         }
 
         // 3. NoAllocScope catches heap allocations even in default Off mode
@@ -6800,6 +6866,304 @@ int main(int argc, char** argv) {
                 configure_memory_diagnostics(restore_cfg);
             }
         }
+
+        // 9. Arena & ArenaTemp (`get_scratch`) Deep Sanitizer (`FullVerify` redzones, 0xDD pop-poisoning,
+        //    Write-After-Rewind, SizeMismatch, move-safety) + `CachingAllocator` bypass & pool-WAF checks
+        {
+            const auto opaque_byte_at = [](void* base_ptr, isize byte_off) noexcept -> u8* {
+                volatile usize raw_addr = reinterpret_cast<usize>(base_ptr);
+                const usize addr = as<usize>(as<isize>(raw_addr) + byte_off);
+                return reinterpret_cast<u8*>(addr);
+            };
+
+            LeakCheckScope scope(false);
+
+            // 9a. Arena 0xCD init-poison, 1-byte BufferOverflow on `~ArenaTemp`, 1-byte BufferUnderflow,
+            //     SizeMismatch on `try_extend`, and Write-After-Rewind (`WriteAfterFree`) on popped scratch memory
+            {
+                Arena san_arena(usize{128} * 1024u, system_allocator());
+                auto* base_p = static_cast<u8*>(san_arena.alloc(48u, 16u));
+                TEST_CHECK(base_p != nullptr && base_p[0] == 0xCDu && base_p[47] == 0xCDu);
+                TEST_CHECK(san_arena.used() == 48u);
+
+                // SizeMismatch on try_extend
+                cap.reset();
+                TEST_CHECK(!san_arena.try_extend(base_p, 32u, 64u));
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::SizeMismatch &&
+                           cap.last.expected_size == 48u && cap.last.actual_size == 32u);
+
+                // Valid in-place growth preserves logical `used()`
+                cap.reset();
+                TEST_CHECK(san_arena.try_extend(base_p, 48u, 80u));
+                TEST_CHECK(san_arena.used() == 80u && base_p[79] == 0xCDu && cap.count == 0u);
+
+                // 1-byte BufferOverflow inside `ArenaTemp` caught automatically by `validate_heap()` AND `~ArenaTemp`
+                u8* popped_probe = nullptr;
+                {
+                    MemoryTagScope arena_tag("TestDiag/ArenaScratchOverflow");
+                    ArenaTemp tmp = san_arena.begin_temp();
+                    auto* scratch_buf = static_cast<u8*>(tmp.arena().alloc(33u, 16u));
+                    popped_probe = opaque_byte_at(scratch_buf, 5);
+                    u8* tail_canary = opaque_byte_at(scratch_buf, 33);
+                    const u8 saved_c = *tail_canary;
+                    *tail_canary = as<u8>(saved_c ^ 0xFFu);
+
+                    cap.reset();
+                    TEST_CHECK(!validate_heap());
+                    TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferOverflow &&
+                               cap.last.fault_offset == 33 &&
+                               memory_tag_name(cap.last.tag_id) == "TestDiag/ArenaScratchOverflow");
+
+                    // Leave corrupted on exit to verify `~ArenaTemp` itself also catches it if validate_heap wasn't run
+                    cap.reset();
+                }
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferOverflow);
+                TEST_CHECK(san_arena.used() == 80u);
+
+                // Popped region was poisoned with 0xDD; writing through dangling `popped_probe` triggers WriteAfterFree!
+                TEST_CHECK(*popped_probe == 0xDDu);
+                *popped_probe = 0x77u;
+                cap.reset();
+                TEST_CHECK(!san_arena.validate());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::WriteAfterFree);
+                *popped_probe = 0xDDu;
+                TEST_CHECK(san_arena.validate());
+
+                // 1-byte BufferUnderflow + Arena move constructor registration safety
+                Arena moved_arena = keel::move(san_arena);
+                u8* head_canary = opaque_byte_at(base_p, -1);
+                const u8 saved_h = *head_canary;
+                *head_canary = as<u8>(saved_h ^ 0xFFu);
+                cap.reset();
+                TEST_CHECK(!validate_heap());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferUnderflow);
+                *head_canary = saved_h;
+                TEST_CHECK(validate_heap());
+
+                // Overflow bump-chunk WriteAfterFree (`0xDD` pop-poison inside 1 MiB overflow chunk)
+                Arena spill_arena(usize{64} * 1024u, system_allocator());
+                // Exhaust primary 64 KiB slab so subsequent allocations bump inside a 1 MiB overflow chunk
+                TEST_CHECK(spill_arena.alloc(usize{64} * 1024u, 16u) != nullptr);
+                TEST_CHECK(spill_arena.alloc(128u, 16u) != nullptr);
+                TEST_CHECK(spill_arena.overflow_used() == 128u);
+                u8* ovf_popped = nullptr;
+                {
+                    ArenaTemp ovf_tmp = spill_arena.begin_temp();
+                    auto* ovf_s = static_cast<u8*>(ovf_tmp.arena().alloc(64u, 16u));
+                    ovf_popped = opaque_byte_at(ovf_s, 12);
+                }
+                TEST_CHECK(*ovf_popped == 0xDDu);
+                *ovf_popped = 0x33u;
+                cap.reset();
+                TEST_CHECK(!validate_heap());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::WriteAfterFree);
+                *ovf_popped = 0xDDu;
+                TEST_CHECK(validate_heap());
+            }
+
+            // 9a-rt. Pre-warmed `Arena` / `get_scratch()` under `NoAllocScope` produces 0 false violations
+            //        even in `FullVerify` (while cold OS commit or overflow spill IS caught!)
+            {
+                Arena rt_arena(usize{128} * 1024u, system_allocator());
+                cap.reset();
+                {
+                    // Cold arena has 0 committed pages -> first touch commits 64 KiB from OS -> caught!
+                    NoAllocScope cold_rt;
+                    TEST_CHECK(rt_arena.alloc(256u, 16u) != nullptr);
+#if !defined(__EMSCRIPTEN__)
+                    TEST_CHECK(cold_rt.violations() == 1u);
+#endif
+                }
+                rt_arena.reset();
+                {
+                    // Pre-warmed 64 KiB -> `ArenaTemp` + out-of-band `DiagNode` must trigger 0 violations!
+                    cap.reset();
+                    NoAllocScope warm_rt;
+                    ArenaTemp tmp = rt_arena.begin_temp();
+                    auto s = tmp.arena().alloc_slice<f32>(128u);
+                    TEST_CHECK(s.size() == 128u);
+                    TEST_CHECK(warm_rt.violations() == 0u && cap.count == 0u);
+                }
+            }
+
+            // 9b. `default_caching_allocator()` auto-bypasses pooling during `LeakCheckScope` / `FullVerify`
+            {
+                cap.reset();
+                Allocator* dca = default_caching_allocator();
+                auto* pooled_buf = static_cast<u8*>(dca->try_alloc_bytes(usize{300} * 1024u, 64u));
+                TEST_CHECK(pooled_buf != nullptr && pooled_buf[0] == 0xCDu);
+                // Because pooling is bypassed to DebugAllocator, LeakCheckScope sees it as 1 live allocation!
+                TEST_CHECK(scope.check() == 1u);
+
+                u8* waf_byte = opaque_byte_at(pooled_buf, 16);
+                dca->free_bytes(pooled_buf, usize{300} * 1024u, 64u);
+                TEST_CHECK(scope.check() == 0u);
+                TEST_CHECK(*waf_byte == 0xDDu);
+                *waf_byte = 0x11u;
+                cap.reset();
+                TEST_CHECK(!validate_heap());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::WriteAfterFree);
+                *waf_byte = 0xDDu;
+                TEST_CHECK(validate_heap());
+            }
+
+            // 9c. Explicit `CachingAllocator`: preserves pooling while catching DoubleFree, pool WriteAfterFree,
+            //     `NoAllocScope` on warm cache hits, and `MemoryTagScope` borrow/return attribution!
+            {
+                const MemoryTagId tag_a = register_memory_tag("TestDiag/CacheTagA");
+                const MemoryTagId tag_b = register_memory_tag("TestDiag/CacheTagB");
+                CachingAllocator ca(default_allocator(), 1024u, 8192u);
+                Allocator* cap_alloc = ca.allocator();
+
+                void* blk = nullptr;
+                {
+                    MemoryTagScope sa(tag_a);
+                    blk = cap_alloc->try_alloc_bytes(2048u, 32u);
+                    TEST_CHECK(blk != nullptr && memory_tag_stats(tag_a).live_bytes == 2048ULL);
+                }
+                // Returning `blk` to `ca`'s warm cache discharges `tag_a` back to 0 and poisons `blk` with 0xDD
+                cap_alloc->free_bytes(blk, 2048u, 32u);
+                TEST_CHECK(ca.cached_bytes() == 2048u);
+                TEST_CHECK(memory_tag_stats(tag_a).live_bytes == 0ULL);
+
+                // Double-free into `CachingAllocator` while block is already cached
+                cap.reset();
+                cap_alloc->free_bytes(blk, 2048u, 32u);
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::DoubleFree);
+
+                // Writing to `blk` while it sits in `CachingAllocator` free-list is caught as WriteAfterFree on take!
+                u8* cached_poke = opaque_byte_at(blk, 23);
+                TEST_CHECK(*cached_poke == 0xDDu);
+                *cached_poke = 0x55u;
+
+                cap.reset();
+                void* blk2 = nullptr;
+                {
+                    MemoryTagScope sb(tag_b);
+                    NoAllocScope rt_no_alloc;
+                    blk2 = cap_alloc->try_alloc_bytes(2048u, 32u);
+                    TEST_CHECK(rt_no_alloc.violations() == 1u);
+                }
+                TEST_CHECK(blk2 == blk);
+                TEST_CHECK(cap.count == 2u &&
+                           cap.kinds[0] == MemoryViolationKind::NoAllocViolation &&
+                           cap.kinds[1] == MemoryViolationKind::WriteAfterFree &&
+                           cap.last.fault_offset == 23);
+                TEST_CHECK(memory_tag_stats(tag_b).live_bytes == 2048ULL);
+
+                cap_alloc->free_bytes(blk2, 2048u, 32u);
+                TEST_CHECK(memory_tag_stats(tag_b).live_bytes == 0ULL);
+
+                // `validate_heap()` also catches WriteAfterFree while `blk2` sits idle inside `ca`'s free-list!
+                *cached_poke = 0x99u;
+                cap.reset();
+                TEST_CHECK(!validate_heap());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::WriteAfterFree &&
+                           cap.last.fault_offset == 23);
+                *cached_poke = 0xDDu;
+                TEST_CHECK(validate_heap());
+
+                // Best-fit reuse (1200 B request served from 2048 B cached block):
+                // charges exact 1200 B to `tag_a`, places byte-exact tail canaries at [1200..2048),
+                // catches 1-byte overflow at offset 1200, supports in-place realloc 1200 -> 1600,
+                // and catches exact SizeMismatch on free!
+                u8* bf = nullptr;
+                {
+                    MemoryTagScope sa2(tag_a);
+                    bf = static_cast<u8*>(cap_alloc->try_alloc_bytes(1200u, 32u));
+                    TEST_CHECK(bf == blk2 && bf[0] == 0xCDu && bf[1199] == 0xCDu);
+                    TEST_CHECK(memory_tag_stats(tag_a).live_bytes == 1200ULL);
+                }
+                u8* bf_canary = opaque_byte_at(bf, 1200);
+                const u8 saved_bf_c = *bf_canary;
+                *bf_canary = as<u8>(saved_bf_c ^ 0xFFu);
+                cap.reset();
+                TEST_CHECK(!validate_heap());
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferOverflow &&
+                           cap.last.fault_offset == 1200);
+                *bf_canary = saved_bf_c;
+                TEST_CHECK(validate_heap());
+
+                // In-place realloc 1200 -> 1600 inside 2048 B pooled capacity inherits `tag_a` and poisons [1200..1600)
+                auto* bf_grown = static_cast<u8*>(cap_alloc->try_realloc_bytes(bf, 1200u, 1600u, 32u));
+                TEST_CHECK(bf_grown == bf && bf_grown[1200] == 0xCDu && bf_grown[1599] == 0xCDu);
+                TEST_CHECK(memory_tag_stats(tag_a).live_bytes == 1600ULL);
+
+                // Wrong free size (1200 instead of 1600, or 512 < min_cache) is caught as SizeMismatch!
+                cap.reset();
+                cap_alloc->free_bytes(bf_grown, 512u, 32u);
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::SizeMismatch &&
+                           cap.last.expected_size == 1600u && cap.last.actual_size == 512u);
+                TEST_CHECK(memory_tag_stats(tag_a).live_bytes == 0ULL);
+
+                ca.release_cached();
+            }
+
+            TEST_CHECK(scope.check() == 0u);
+        }
+
+        // 9d. Pre-warmed `Arena` under `NoAllocScope` in `GuardPage` mode also produces 0 false violations
+        {
+            const MemoryDiagMode prev_mode = memory_diagnostics_mode();
+            MemoryDiagConfig gcfg{};
+            gcfg.mode = MemoryDiagMode::GuardPage;
+            configure_memory_diagnostics(gcfg);
+            {
+                Arena gp_rt_arena(usize{128} * 1024u);
+                {
+                    ArenaTemp warm = gp_rt_arena.begin_temp();
+                    TEST_CHECK(warm.arena().alloc(512u, 16u) != nullptr);
+                }
+                cap.reset();
+                {
+                    NoAllocScope gp_rt_guard;
+                    ArenaTemp hot = gp_rt_arena.begin_temp();
+                    auto s = hot.arena().alloc_slice<u64>(16u);
+                    TEST_CHECK(s.size() == 16u);
+                    TEST_CHECK(gp_rt_guard.violations() == 0u && cap.count == 0u);
+                }
+            }
+            MemoryDiagConfig restore_cfg{};
+            restore_cfg.mode = prev_mode;
+            configure_memory_diagnostics(restore_cfg);
+        }
+
+        // 10. Real hardware `PAGE_NOACCESS` / `PROT_NONE` fault tests in isolated child processes (`GuardPage` mode):
+        //     (a) 1-byte silent READ overflow past heap allocation, and
+        //     (b) silent READ from a dangling `StringRef` after `ArenaTemp` (`get_scratch()`) scope exit!
+#if !defined(__EMSCRIPTEN__)
+        if (!self_exe.empty()) {
+            {
+                const StringRef child_argv[] = {self_exe, "--crash-test-guard-heap-read"};
+                auto res = process_run(ArrayRef<StringRef>(child_argv, 2u));
+                TEST_CHECK(res.is_ok());
+                if (res.is_ok()) {
+                    TEST_CHECK(!res.value().ok());
+                    const StringRef err = res.value().stderr_text.as_ref();
+                    TEST_CHECK(err.contains("KEEL MEMORY VIOLATION: GuardPageFault"));
+                    TEST_CHECK(err.contains("CrashTest/HeapReadGuard"));
+                    TEST_CHECK(err.contains("fault offset 29 B"));
+                    TEST_CHECK(err.contains("Detected at:"));
+                    TEST_CHECK(err.contains("Allocated at:"));
+                }
+            }
+            {
+                const StringRef child_argv[] = {self_exe, "--crash-test-guard-scratch-read"};
+                auto res = process_run(ArrayRef<StringRef>(child_argv, 2u));
+                TEST_CHECK(res.is_ok());
+                if (res.is_ok()) {
+                    TEST_CHECK(!res.value().ok());
+                    const StringRef err = res.value().stderr_text.as_ref();
+                    TEST_CHECK(err.contains("KEEL MEMORY VIOLATION: GuardPageFault"));
+                    TEST_CHECK(err.contains("CrashTest/ScratchDanglingRef"));
+                    TEST_CHECK(err.contains("fault offset 0 B"));
+                    TEST_CHECK(err.contains("Detected at:"));
+                    TEST_CHECK(err.contains("Allocated at:"));
+                    TEST_CHECK(err.contains("Previously freed at:"));
+                }
+            }
+        }
+#endif
 
         set_memory_violation_handler(nullptr, nullptr);
     }
