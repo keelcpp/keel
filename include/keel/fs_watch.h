@@ -5,6 +5,7 @@
 #include "keel/function_ref.h"
 #include "keel/memory.h"
 #include "keel/result.h"
+#include "keel/smart_ptr.h"
 #include "keel/string.h"
 
 namespace keel {
@@ -26,26 +27,13 @@ struct WatchEvent {
 class FileWatcher {
 public:
     FileWatcher() noexcept = default;
-    ~FileWatcher() noexcept { close(); }
+    ~FileWatcher() noexcept = default;
 
     FileWatcher(const FileWatcher&) = delete;
     FileWatcher& operator=(const FileWatcher&) = delete;
 
-    FileWatcher(FileWatcher&& other) noexcept : m_impl(other.m_impl), m_alloc(other.m_alloc) {
-        other.m_impl = nullptr;
-        other.m_alloc = nullptr;
-    }
-
-    FileWatcher& operator=(FileWatcher&& other) noexcept {
-        if (this != &other) {
-            close();
-            m_impl = other.m_impl;
-            m_alloc = other.m_alloc;
-            other.m_impl = nullptr;
-            other.m_alloc = nullptr;
-        }
-        return *this;
-    }
+    FileWatcher(FileWatcher&& other) noexcept = default;
+    FileWatcher& operator=(FileWatcher&& other) noexcept = default;
 
     [[nodiscard]] static Result<FileWatcher> create(Allocator* alloc = nullptr);
 
@@ -59,15 +47,14 @@ public:
     // Invokes `callback` for each observed event; return false from `callback` to stop early.
     [[nodiscard]] Error poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> callback);
 
-    [[nodiscard]] bool is_open() const noexcept { return m_impl != nullptr; }
-    [[nodiscard]] explicit operator bool() const noexcept { return m_impl != nullptr; }
+    [[nodiscard]] bool is_open() const noexcept { return static_cast<bool>(m_impl); }
+    [[nodiscard]] explicit operator bool() const noexcept { return static_cast<bool>(m_impl); }
 
-    void close() noexcept;
+    void close() noexcept { m_impl.reset(); }
 
 private:
     struct Impl;
-    Impl* m_impl = nullptr;
-    Allocator* m_alloc = nullptr;
+    SmallPtr<Impl, 80> m_impl;
 };
 
 } // namespace keel

@@ -274,8 +274,22 @@ public:
         return m_ptr;
     }
 
-    [[nodiscard]] friend bool operator==(const UniquePtr& a, const UniquePtr& b) noexcept { return a.m_ptr == b.m_ptr; }
-    [[nodiscard]] friend bool operator!=(const UniquePtr& a, const UniquePtr& b) noexcept { return a.m_ptr != b.m_ptr; }
+    template <typename U>
+        requires requires(const T* a, const U* b) {
+            { a == b } -> SameAs<bool>;
+        }
+    [[nodiscard]] bool operator==(const UniquePtr<U>& other) const noexcept {
+        return m_ptr == other.get();
+    }
+
+    template <typename U>
+        requires requires(const T* a, const U* b) {
+            { a != b } -> SameAs<bool>;
+        }
+    [[nodiscard]] bool operator!=(const UniquePtr<U>& other) const noexcept {
+        return m_ptr != other.get();
+    }
+
     [[nodiscard]] friend bool operator==(const UniquePtr& a, decltype(nullptr)) noexcept { return a.m_ptr == nullptr; }
     [[nodiscard]] friend bool operator!=(const UniquePtr& a, decltype(nullptr)) noexcept { return a.m_ptr != nullptr; }
     [[nodiscard]] friend bool operator==(decltype(nullptr), const UniquePtr& b) noexcept { return b.m_ptr == nullptr; }
@@ -515,8 +529,22 @@ public:
         return m_ptr;
     }
 
-    [[nodiscard]] friend bool operator==(const Arc& a, const Arc& b) noexcept { return a.m_ptr == b.m_ptr; }
-    [[nodiscard]] friend bool operator!=(const Arc& a, const Arc& b) noexcept { return a.m_ptr != b.m_ptr; }
+    template <typename U>
+        requires requires(const T* a, const U* b) {
+            { a == b } -> SameAs<bool>;
+        }
+    [[nodiscard]] bool operator==(const Arc<U>& other) const noexcept {
+        return m_ptr == other.get();
+    }
+
+    template <typename U>
+        requires requires(const T* a, const U* b) {
+            { a != b } -> SameAs<bool>;
+        }
+    [[nodiscard]] bool operator!=(const Arc<U>& other) const noexcept {
+        return m_ptr != other.get();
+    }
+
     [[nodiscard]] friend bool operator==(const Arc& a, decltype(nullptr)) noexcept { return a.m_ptr == nullptr; }
     [[nodiscard]] friend bool operator!=(const Arc& a, decltype(nullptr)) noexcept { return a.m_ptr != nullptr; }
     [[nodiscard]] friend bool operator==(decltype(nullptr), const Arc& b) noexcept { return b.m_ptr == nullptr; }

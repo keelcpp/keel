@@ -4798,6 +4798,26 @@ void test_fixed_and_small_ptr() {
         auto arc_poly = Arc<PolyBase>::make<PolyDerived>(333);
         TEST_CHECK(arc_poly && arc_poly->kind() == 333 && arc_poly.use_count() == 1);
 
+        // Cross-type UniquePtr<Derived> == UniquePtr<const Base> and Arc<Derived> == Arc<const Base>
+        UniquePtr<PolyDerived> uq_d = make_unique<PolyDerived>(123);
+        UniquePtr<const PolyBase> uq_b = make_unique<PolyDerived>(456);
+        TEST_CHECK(uq_d != uq_b);
+        Arc<PolyDerived> arc_d = make_arc<PolyDerived>(321);
+        Arc<const PolyBase> arc_b = arc_d;
+        TEST_CHECK(arc_d == arc_b);
+
+#if defined(_WIN32) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+        CountingAllocState fw_stats;
+        Allocator fw_alloc = fw_stats.make_allocator();
+        auto fw_zero = FileWatcher::create(&fw_alloc);
+        TEST_CHECK(fw_zero.is_ok() && fw_zero->is_open());
+        TEST_CHECK(fw_stats.alloc_calls == 0);
+        FileWatcher fw_moved = keel::move(*fw_zero);
+        TEST_CHECK(fw_moved.is_open() && fw_stats.alloc_calls == 0);
+        fw_moved.close();
+        TEST_CHECK(!fw_moved.is_open() && fw_stats.alloc_calls == 0);
+#endif
+
         auto fx_a = FixedPtr<PolyBase, 48>::make<PolyDerived>(11);
         auto fx_b = FixedPtr<PolyBase, 48>::make<PolyDerived>(22);
         keel::swap(fx_a, fx_b);

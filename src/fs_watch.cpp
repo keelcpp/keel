@@ -46,10 +46,6 @@ Result<FileWatcher> FileWatcher::create(Allocator*) { return Error{ErrorCode::No
 Error FileWatcher::watch_dir(StringRef, bool) { return Error{ErrorCode::NotSupported, 0}; }
 Error FileWatcher::unwatch_dir(StringRef) noexcept { return Error{ErrorCode::NotSupported, 0}; }
 Error FileWatcher::poll(u64, FunctionRef<bool(const WatchEvent&)>) { return Error{ErrorCode::NotSupported, 0}; }
-void FileWatcher::close() noexcept {
-    m_impl = nullptr;
-    m_alloc = nullptr;
-}
 
 #elif defined(KEEL_FSWATCH_BACKEND_INOTIFY)
 
@@ -68,7 +64,11 @@ struct FileWatcher::Impl {
     usize pending_off = 0;
     usize pending_len = 0;
 
-    explicit Impl(int inotify_fd, Allocator* a) : fd(inotify_fd), alloc(a), entries(a) {}
+    explicit Impl(int inotify_fd, Allocator* a) noexcept : fd(inotify_fd), alloc(a), entries(a) {}
+    Impl(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     ~Impl() noexcept {
         if (fd >= 0) {
@@ -175,8 +175,7 @@ Result<FileWatcher> FileWatcher::create(Allocator* alloc) {
         return Error{ErrorCode::OutOfRange, 0};
     }
     FileWatcher out;
-    out.m_impl = ::new (mem) Impl(fd, a);
-    out.m_alloc = a;
+    out.m_impl.reset(::new (mem) Impl(fd, a), a);
     return out;
 }
 
@@ -184,7 +183,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
     if (!m_impl) return Error{ErrorCode::InvalidArgument, 0};
     if (dir_path.empty() || !fs_is_dir(dir_path)) return Error{ErrorCode::NotFound, 0};
 
-    ArenaTemp scratch = get_scratch(m_alloc);
+    ArenaTemp scratch = get_scratch(m_impl->alloc);
     String norm = path_normalize(dir_path, scratch.allocator());
     const Error root_err = m_impl->add_single(norm.as_ref(), recursive);
     if (root_err.is_err()) return root_err;
@@ -209,7 +208,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
 
 Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
     if (!m_impl || dir_path.empty()) return Error{ErrorCode::InvalidArgument, 0};
-    ArenaTemp scratch = get_scratch(m_alloc);
+    ArenaTemp scratch = get_scratch(m_impl->alloc);
     const String norm = path_normalize(dir_path, scratch.allocator());
     bool found = false;
     usize i = 0;
@@ -268,15 +267,6 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
     return Error::ok();
 }
 
-void FileWatcher::close() noexcept {
-    if (m_impl && m_alloc) {
-        m_impl->~Impl();
-        m_alloc->free_bytes(m_impl, sizeof(Impl), alignof(Impl));
-    }
-    m_impl = nullptr;
-    m_alloc = nullptr;
-}
-
 #elif defined(KEEL_FSWATCH_BACKEND_WIN32)
 
 struct FileWatcher::Impl {
@@ -295,7 +285,11 @@ struct FileWatcher::Impl {
     Allocator* alloc = nullptr;
     Array<Entry*> entries;
 
-    explicit Impl(Allocator* a) : alloc(a), entries(a) {}
+    explicit Impl(Allocator* a) noexcept : alloc(a), entries(a) {}
+    Impl(Impl&& other) noexcept : alloc(other.alloc), entries(keel::move(other.entries)) {}
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     ~Impl() noexcept {
         for (usize i = 0; i < entries.size(); ++i) {
@@ -337,11 +331,8 @@ struct FileWatcher::Impl {
 
 Result<FileWatcher> FileWatcher::create(Allocator* alloc) {
     Allocator* a = alloc ? alloc : default_allocator();
-    void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
-    if (!mem) return Error{ErrorCode::OutOfRange, 0};
     FileWatcher out;
-    out.m_impl = ::new (mem) Impl(a);
-    out.m_alloc = a;
+    out.m_impl = SmallPtr<Impl, 80>::make_in<Impl>(a, a);
     return out;
 }
 
@@ -349,8 +340,9 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
     if (!m_impl) return Error{ErrorCode::InvalidArgument, 0};
     if (dir_path.empty() || !fs_is_dir(dir_path)) return Error{ErrorCode::NotFound, 0};
 
-    ArenaTemp scratch = get_scratch(m_alloc);
-    String norm = path_normalize(dir_path, m_alloc);
+    Allocator* a = m_impl->alloc;
+    ArenaTemp scratch = get_scratch(a);
+    String norm = path_normalize(dir_path, a);
     for (usize i = 0; i < m_impl->entries.size(); ++i) {
         if (m_impl->entries[i]->dir.as_ref() == norm.as_ref()) {
             return Error::ok();
@@ -378,7 +370,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
         return detail::win32_error_to_keel(err);
     }
 
-    void* emem = m_alloc->try_alloc_bytes(sizeof(Impl::Entry), alignof(Impl::Entry));
+    void* emem = a->try_alloc_bytes(sizeof(Impl::Entry), alignof(Impl::Entry));
     if (!emem) {
         CloseHandle(ev);
         CloseHandle(dh);
@@ -400,7 +392,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
 
 Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
     if (!m_impl || dir_path.empty()) return Error{ErrorCode::InvalidArgument, 0};
-    ArenaTemp scratch = get_scratch(m_alloc);
+    ArenaTemp scratch = get_scratch(m_impl->alloc);
     const String norm = path_normalize(dir_path, scratch.allocator());
     for (usize i = 0; i < m_impl->entries.size(); ++i) {
         if (m_impl->entries[i]->dir.as_ref() == norm.as_ref()) {
@@ -425,7 +417,7 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
                                        : (entry->unread_off + as<usize>(info->NextEntryOffset));
             entry->unread_off = next_off;
 
-            ArenaTemp scratch = get_scratch(m_alloc);
+            ArenaTemp scratch = get_scratch(m_impl->alloc);
             String rel(scratch.allocator());
             detail::win32_wide_to_utf8_path(info->FileName, as<usize>(info->FileNameLength) / sizeof(wchar_t), rel);
             const String full = path_join(entry->dir.as_ref(), rel.as_ref(), scratch.allocator());
@@ -511,15 +503,6 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
     return Error::ok();
 }
 
-void FileWatcher::close() noexcept {
-    if (m_impl && m_alloc) {
-        m_impl->~Impl();
-        m_alloc->free_bytes(m_impl, sizeof(Impl), alignof(Impl));
-    }
-    m_impl = nullptr;
-    m_alloc = nullptr;
-}
-
 #else // KEEL_FSWATCH_BACKEND_KQUEUE (macOS / BSD)
 
 struct FileWatcher::Impl {
@@ -549,7 +532,14 @@ struct FileWatcher::Impl {
     Array<DirEntryWatch> dirs;
     Array<FileVnodeWatch> files;
 
-    explicit Impl(int kq_fd, Allocator* a) : kq(kq_fd), alloc(a), dirs(a), files(a) {}
+    explicit Impl(int kq_fd, Allocator* a) noexcept : kq(kq_fd), alloc(a), dirs(a), files(a) {}
+    Impl(Impl&& other) noexcept
+        : kq(other.kq), alloc(other.alloc), dirs(keel::move(other.dirs)), files(keel::move(other.files)) {
+        other.kq = -1;
+    }
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl& operator=(Impl&&) = delete;
 
     ~Impl() noexcept {
         for (usize i = 0; i < files.size(); ++i) {
@@ -647,14 +637,8 @@ Result<FileWatcher> FileWatcher::create(Allocator* alloc) {
     const int kq = ::kqueue();
     if (kq < 0) return detail::errno_to_keel(errno);
     keel::discard(::fcntl(kq, F_SETFD, FD_CLOEXEC));
-    void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
-    if (!mem) {
-        keel::discard(::close(kq));
-        return Error{ErrorCode::OutOfRange, 0};
-    }
     FileWatcher out;
-    out.m_impl = ::new (mem) Impl(kq, a);
-    out.m_alloc = a;
+    out.m_impl = SmallPtr<Impl, 80>::make_in<Impl>(a, kq, a);
     return out;
 }
 
@@ -662,7 +646,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
     if (!m_impl) return Error{ErrorCode::InvalidArgument, 0};
     if (dir_path.empty() || !fs_is_dir(dir_path)) return Error{ErrorCode::NotFound, 0};
 
-    ArenaTemp scratch = get_scratch(m_alloc);
+    ArenaTemp scratch = get_scratch(m_impl->alloc);
     String norm = path_normalize(dir_path, scratch.allocator());
     const Error root_err = m_impl->add_single(norm.as_ref(), recursive);
     if (root_err.is_err()) return root_err;
@@ -687,7 +671,7 @@ Error FileWatcher::watch_dir(StringRef dir_path, bool recursive) {
 
 Error FileWatcher::unwatch_dir(StringRef dir_path) noexcept {
     if (!m_impl || dir_path.empty()) return Error{ErrorCode::InvalidArgument, 0};
-    ArenaTemp scratch = get_scratch(m_alloc);
+    ArenaTemp scratch = get_scratch(m_impl->alloc);
     const String norm = path_normalize(dir_path, scratch.allocator());
     auto matches_subtree = [&](StringRef cur) noexcept -> bool {
         if (cur == norm.as_ref()) return true;
@@ -746,7 +730,7 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
                 }
             }
             if (fidx == kInvalidIndex) continue;
-            ArenaTemp scratch = get_scratch(m_alloc);
+            ArenaTemp scratch = get_scratch(m_impl->alloc);
             const String fpath = String::from(m_impl->files[fidx].path.as_ref(), scratch.allocator());
             WatchEventKind kind = WatchEventKind::Modified;
             if ((events[k].fflags & NOTE_DELETE) != 0) {
@@ -774,7 +758,7 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
 
         Array<Impl::FileSnap> next = m_impl->snapshot_dir(m_impl->dirs[idx].dir.as_ref(), false);
         const Array<Impl::FileSnap>& prev = m_impl->dirs[idx].snaps;
-        ArenaTemp scratch = get_scratch(m_alloc);
+        ArenaTemp scratch = get_scratch(m_impl->alloc);
 
         // Added or Modified
         for (usize i = 0; i < next.size() && keep_going; ++i) {
@@ -821,15 +805,6 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
         m_impl->dirs[idx].snaps = keel::move(next);
     }
     return Error::ok();
-}
-
-void FileWatcher::close() noexcept {
-    if (m_impl && m_alloc) {
-        m_impl->~Impl();
-        m_alloc->free_bytes(m_impl, sizeof(Impl), alignof(Impl));
-    }
-    m_impl = nullptr;
-    m_alloc = nullptr;
 }
 
 #endif
