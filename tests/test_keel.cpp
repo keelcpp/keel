@@ -4722,7 +4722,7 @@ void test_fixed_and_small_ptr() {
         TEST_CHECK(!fx && s2 && s2.is_inline() && s2->kind() == 88); // NOLINT(bugprone-use-after-move)
         TEST_CHECK(inline_stats.alloc_calls == 0);
     }
-    TEST_CHECK(PolyBase::constructed == 4 && PolyBase::destroyed == 4);
+    TEST_CHECK(PolyBase::constructed == 5 && PolyBase::destroyed == 5);
 
     // 5. Immovable derived type (deleted move ctor) & over-aligned (alignas(64)) derived type
     PolyBase::destroyed = 0;
@@ -4776,37 +4776,269 @@ void test_fixed_and_small_ptr() {
         auto s_inline = SmallPtr<PolyBase, 48>::make<PolyDerived>(222);
         TEST_CHECK(s_inline.is_inline());
         TEST_CHECK(adopted != s_inline);
-        const u64 h_adopted = Hash<SmallPtr<PolyBase, 48>>{}(adopted);
-        TEST_CHECK(h_adopted == Hash<PolyBase*>{}(adopted.get()));
 
-        HashMap<SmallPtr<PolyBase, 48>, i32> ptr_map;
         keel::swap(adopted, s_inline);
         TEST_CHECK(adopted.is_inline() && adopted->kind() == 222);
         TEST_CHECK(!s_inline.is_inline() && s_inline->kind() == 555);
 
-        ptr_map.put(keel::move(adopted), 222);
-        TEST_CHECK(ptr_map.size() == 1);
-        ptr_map.clear();
+        // SmallPtr::reset(U* ptr, Allocator* alloc)
+        auto* raw_reset_obj = ::new (uq_alloc.alloc_bytes(sizeof(PolyDerived), alignof(PolyDerived))) PolyDerived(666);
+        adopted.reset(raw_reset_obj, &uq_alloc);
+        TEST_CHECK(!adopted.is_inline() && adopted->kind() == 666);
+        adopted.reset();
+        TEST_CHECK(adopted == nullptr && adopted.is_inline());
 
         TEST_CHECK(accept_small(keel::move(s_inline)) == 555);
-        TEST_CHECK(uq_stats.free_calls == 1 && uq_stats.bytes_live == 0);
+        TEST_CHECK(uq_stats.free_calls == 2 && uq_stats.bytes_live == 0);
         TEST_CHECK(accept_small(make_unique<PolyDerived>(777)) == 777);
         TEST_CHECK(accept_small(make_fixed<PolyDerived>(888)) == 888);
 
         auto fx_a = FixedPtr<PolyBase, 48>::make<PolyDerived>(11);
         auto fx_b = FixedPtr<PolyBase, 48>::make<PolyDerived>(22);
-        const u64 h_fx_a = Hash<FixedPtr<PolyBase, 48>>{}(fx_a);
-        TEST_CHECK(h_fx_a == Hash<PolyBase*>{}(fx_a.get()));
         keel::swap(fx_a, fx_b);
         TEST_CHECK(fx_a->kind() == 22 && fx_b->kind() == 11);
 
-        fx_a.emplace<PolyDerived>(33);
-        TEST_CHECK(fx_a->kind() == 33);
-        auto re_emplaced = SmallPtr<PolyBase, 48>::make<PolyDerived>(10);
-        re_emplaced.emplace<PolyDerived>(44);
-        TEST_CHECK(re_emplaced.is_inline() && re_emplaced->kind() == 44);
+        // Self-referencing emplace reading const-ref member of old object before old object is destroyed
+        struct RefReadDerived final : PolyBase {
+            i32 val = 0;
+            explicit RefReadDerived(const i32& v_ref) noexcept : val(v_ref + 100) {}
+            i32 kind() const noexcept override { return val; }
+        };
+        auto fx_self = FixedPtr<PolyBase, 48>::make<RefReadDerived>(5);
+        TEST_CHECK(fx_self->kind() == 105);
+        fx_self.emplace<RefReadDerived>(static_cast<RefReadDerived*>(fx_self.get())->val);
+        TEST_CHECK(fx_self->kind() == 205);
+
+        auto sm_self = SmallPtr<PolyBase, 48>::make<RefReadDerived>(9);
+        TEST_CHECK(sm_self->kind() == 109);
+        sm_self.emplace<RefReadDerived>(static_cast<RefReadDerived*>(sm_self.get())->val);
+        TEST_CHECK(sm_self.is_inline() && sm_self->kind() == 209);
     }
     TEST_CHECK(PolyBase::constructed > 0 && PolyBase::constructed == PolyBase::destroyed);
+
+    // 7. Nested / self-referential assignment (`head = keel::move(head->next)`) across SmallPtr, UniquePtr, Arc, FixedPtr
+    {
+        struct SmallListNode {
+            i32 id = 0;
+            SmallPtr<SmallListNode, 24> next;
+            SmallListNode(i32 v, SmallPtr<SmallListNode, 24> n) noexcept : id(v), next(keel::move(n)) {}
+        };
+        auto n3 = SmallPtr<SmallListNode, 24>::make<SmallListNode>(30, nullptr);
+        auto n2 = SmallPtr<SmallListNode, 24>::make<SmallListNode>(20, keel::move(n3));
+        auto head = SmallPtr<SmallListNode, 24>::make<SmallListNode>(10, keel::move(n2));
+        head = keel::move(head->next);
+        TEST_CHECK(head && head->id == 20 && head->next && head->next->id == 30);
+        head = keel::move(head->next);
+        TEST_CHECK(head && head->id == 30 && !head->next);
+
+        struct UqListNode {
+            i32 id = 0;
+            UniquePtr<UqListNode> next;
+            UqListNode(i32 v, UniquePtr<UqListNode> n) noexcept : id(v), next(keel::move(n)) {}
+        };
+        auto u2 = make_unique<UqListNode>(200, nullptr);
+        auto u_head = make_unique<UqListNode>(100, keel::move(u2));
+        u_head = keel::move(u_head->next);
+        TEST_CHECK(u_head && u_head->id == 200 && !u_head->next);
+
+        struct ArcListNode {
+            i32 id = 0;
+            Arc<ArcListNode> next;
+            ArcListNode(i32 v, Arc<ArcListNode> n) noexcept : id(v), next(keel::move(n)) {}
+        };
+        auto a3 = make_arc<ArcListNode>(3000, nullptr);
+        auto a2 = make_arc<ArcListNode>(2000, keel::move(a3));
+        auto a_head = make_arc<ArcListNode>(1000, keel::move(a2));
+        a_head = a_head->next; // copy-assign child while dropping last ref to parent
+        TEST_CHECK(a_head && a_head->id == 2000 && a_head->next && a_head->next->id == 3000);
+        a_head = keel::move(a_head->next); // move-assign child while dropping last ref to parent
+        TEST_CHECK(a_head && a_head->id == 3000 && !a_head->next);
+
+        struct FixedChildLeaf : PolyBase {
+            i32 v = 0;
+            explicit FixedChildLeaf(i32 x) noexcept : v(x) {}
+            i32 kind() const noexcept override { return v; }
+        };
+        struct FixedParentHolder : PolyBase {
+            FixedPtr<PolyBase, 24> child;
+            explicit FixedParentHolder(FixedPtr<PolyBase, 24> c) noexcept : child(keel::move(c)) {}
+            i32 kind() const noexcept override { return child ? child->kind() + 1000 : -1; }
+        };
+        auto fx_leaf = FixedPtr<PolyBase, 24>::make<FixedChildLeaf>(73);
+        auto fx_parent = FixedPtr<PolyBase, 64>::make<FixedParentHolder>(keel::move(fx_leaf));
+        TEST_CHECK(fx_parent->kind() == 1073);
+        fx_parent = keel::move(static_cast<FixedParentHolder*>(fx_parent.get())->child);
+        TEST_CHECK(fx_parent && fx_parent->kind() == 73);
+
+        struct SmallParentHolder : PolyBase {
+            SmallPtr<PolyBase, 24> child;
+            explicit SmallParentHolder(SmallPtr<PolyBase, 24> c) noexcept : child(keel::move(c)) {}
+            i32 kind() const noexcept override { return child ? child->kind() + 2000 : -1; }
+        };
+        auto sm_leaf = SmallPtr<PolyBase, 24>::make<FixedChildLeaf>(91);
+        TEST_CHECK(sm_leaf.is_inline());
+        auto sm_parent = SmallPtr<PolyBase, 96>::make<SmallParentHolder>(keel::move(sm_leaf));
+        TEST_CHECK(sm_parent.is_inline() && sm_parent->kind() == 2091);
+        sm_parent = keel::move(static_cast<SmallParentHolder*>(sm_parent.get())->child);
+        TEST_CHECK(sm_parent && sm_parent.is_inline() && sm_parent->kind() == 91);
+    }
+
+    // 8. Heterogeneous raw-pointer lookup (`const T*` & multiple-inheritance `Derived*`) on UniquePtr & Arc maps/sets
+    FinalMultiDerived::live_count = 0;
+    {
+        HashMap<UniquePtr<TopRightBase>, i32> uq_map;
+        UniquePtr<FinalMultiDerived> d1 = make_unique<FinalMultiDerived>(40, 2);
+        FinalMultiDerived* raw_derived = d1.get();
+        const TopRightBase* raw_base = d1.get();
+        TEST_CHECK(reinterpret_cast<const void*>(raw_derived) != reinterpret_cast<const void*>(raw_base));
+
+#if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
+        const usize std_h_uq = std::hash<UniquePtr<FinalMultiDerived>>{}(d1); // keel-lint: ignore
+        TEST_CHECK(std_h_uq == as<usize>(Hash<UniquePtr<FinalMultiDerived>>{}(d1)));
+#endif
+
+        uq_map.put(keel::move(d1), 9001);
+        TEST_CHECK(uq_map.contains(raw_base) && uq_map.contains(raw_derived));
+        const i32* found_v = uq_map.get(raw_derived);
+        TEST_CHECK(found_v != nullptr && *found_v == 9001);
+        TEST_CHECK(uq_map.remove(raw_derived) && uq_map.empty());
+
+        HashSet<Arc<TopRightBase>> arc_set;
+        Arc<FinalMultiDerived> ad = make_arc<FinalMultiDerived>(50, 5);
+#if !defined(_HAS_EXCEPTIONS) || _HAS_EXCEPTIONS != 0
+        const usize std_h_arc = std::hash<Arc<FinalMultiDerived>>{}(ad); // keel-lint: ignore
+        TEST_CHECK(std_h_arc == as<usize>(Hash<Arc<FinalMultiDerived>>{}(ad)));
+#endif
+        const FinalMultiDerived* raw_ad = ad.get();
+        arc_set.insert(ad);
+        ad.reset();
+        TEST_CHECK(arc_set.contains(raw_ad));
+        TEST_CHECK(arc_set.remove(raw_ad) && arc_set.empty());
+    }
+    TEST_CHECK(FinalMultiDerived::live_count == 0);
+
+    // 9. Diamond virtual inheritance (`VirtDiamond : VirtLeft, VirtRight`, both `: virtual VirtRoot`)
+    {
+        struct VirtRoot {
+            u64 root_cookie = 0xCAFEBABE12345678ULL;
+            virtual ~VirtRoot() noexcept = default;
+            virtual i32 eval_diamond() const noexcept = 0;
+        };
+        struct VirtLeft : virtual VirtRoot {
+            i32 left_v = 10;
+            explicit VirtLeft(i32 l) noexcept : left_v(l) {}
+        };
+        struct VirtRight : virtual VirtRoot {
+            i32 right_v = 20;
+            explicit VirtRight(i32 r) noexcept : right_v(r) {}
+        };
+        struct VirtDiamond final : VirtLeft, VirtRight {
+            i32 center_v = 0;
+            VirtDiamond(i32 l, i32 r, i32 c) noexcept : VirtLeft(l), VirtRight(r), center_v(c) {}
+            VirtDiamond(VirtDiamond&& o) noexcept
+                : VirtRoot(o), VirtLeft(o.left_v), VirtRight(o.right_v), center_v(o.center_v) {
+                o.center_v = -999;
+            }
+            VirtDiamond(const VirtDiamond&) = delete;
+            VirtDiamond& operator=(const VirtDiamond&) = delete;
+            VirtDiamond& operator=(VirtDiamond&&) = delete;
+
+            i32 eval_diamond() const noexcept override {
+                return (root_cookie == 0xCAFEBABE12345678ULL) ? (left_v + right_v + center_v) : -1;
+            }
+        };
+
+        auto p_right = FixedPtr<VirtRight, 96>::make<VirtDiamond>(100, 200, 34);
+        TEST_CHECK(p_right && p_right->eval_diamond() == 334);
+        FixedPtr<VirtRoot, 96> p_vroot = keel::move(p_right);
+        TEST_CHECK(!p_right && p_vroot && p_vroot->eval_diamond() == 334); // NOLINT(bugprone-use-after-move)
+        SmallPtr<const VirtRoot, 96> s_vinline = keel::move(p_vroot);
+        TEST_CHECK(!p_vroot && s_vinline && s_vinline.is_inline() && s_vinline->eval_diamond() == 334); // NOLINT(bugprone-use-after-move)
+        SmallPtr<const VirtRoot, 16> s_vheap = keel::move(s_vinline);
+        TEST_CHECK(!s_vinline && s_vheap && !s_vheap.is_inline() && s_vheap->eval_diamond() == 334); // NOLINT(bugprone-use-after-move)
+    }
+}
+
+// 10. Zero-heap Fast Pimpl on an incomplete forward-declared type (`= default` dtor/move instantiated BEFORE definition)
+struct IncompleteFastPimpl;
+
+struct FastPimplFixedWidget {
+    FixedPtr<IncompleteFastPimpl, 32> impl;
+
+    explicit FastPimplFixedWidget(i32 seed) noexcept;
+    ~FastPimplFixedWidget() noexcept = default;
+    FastPimplFixedWidget(FastPimplFixedWidget&&) noexcept = default;
+    FastPimplFixedWidget& operator=(FastPimplFixedWidget&&) noexcept = default;
+
+    [[nodiscard]] i32 eval(i32 x) const noexcept;
+};
+
+struct FastPimplSmallWidget {
+    SmallPtr<IncompleteFastPimpl, 32> impl;
+
+    explicit FastPimplSmallWidget(i32 seed);
+    ~FastPimplSmallWidget() noexcept = default;
+    FastPimplSmallWidget(FastPimplSmallWidget&&) noexcept = default;
+    FastPimplSmallWidget& operator=(FastPimplSmallWidget&&) noexcept = default;
+
+    [[nodiscard]] i32 eval(i32 x) const noexcept;
+};
+
+FastPimplFixedWidget bounce_incomplete_fixed_pimpl(FastPimplFixedWidget a, FastPimplFixedWidget& b) noexcept {
+    b = keel::move(a);
+    return keel::move(b);
+}
+
+FastPimplSmallWidget bounce_incomplete_small_pimpl(FastPimplSmallWidget a, FastPimplSmallWidget& b) noexcept {
+    b = keel::move(a);
+    return keel::move(b);
+}
+
+struct IncompleteFastPimpl {
+    inline static i32 live = 0;
+    i32 factor = 0;
+    i64 bias = 1000;
+
+    explicit IncompleteFastPimpl(i32 f) noexcept : factor(f) { ++live; }
+    IncompleteFastPimpl(IncompleteFastPimpl&& o) noexcept : factor(o.factor), bias(o.bias) {
+        o.factor = 0;
+        ++live;
+    }
+    IncompleteFastPimpl(const IncompleteFastPimpl&) = delete;
+    IncompleteFastPimpl& operator=(const IncompleteFastPimpl&) = delete;
+    IncompleteFastPimpl& operator=(IncompleteFastPimpl&&) = delete;
+    ~IncompleteFastPimpl() noexcept { --live; }
+};
+
+FastPimplFixedWidget::FastPimplFixedWidget(i32 seed) noexcept
+    : impl(FixedPtr<IncompleteFastPimpl, 32>::make<IncompleteFastPimpl>(seed)) {}
+
+i32 FastPimplFixedWidget::eval(i32 x) const noexcept {
+    return impl ? (impl->factor * x + as<i32>(impl->bias)) : -1;
+}
+
+FastPimplSmallWidget::FastPimplSmallWidget(i32 seed)
+    : impl(SmallPtr<IncompleteFastPimpl, 32>::make<IncompleteFastPimpl>(seed)) {}
+
+i32 FastPimplSmallWidget::eval(i32 x) const noexcept {
+    return impl ? (impl->factor * x + as<i32>(impl->bias)) : -1;
+}
+
+void test_fast_pimpl_incomplete() {
+    IncompleteFastPimpl::live = 0;
+    {
+        FastPimplFixedWidget w1(7);
+        FastPimplFixedWidget w2(3);
+        FastPimplFixedWidget w3 = bounce_incomplete_fixed_pimpl(keel::move(w1), w2);
+        TEST_CHECK(w3.eval(10) == 1070);
+
+        FastPimplSmallWidget s1(9);
+        FastPimplSmallWidget s2(4);
+        TEST_CHECK(s1.impl.is_inline());
+        FastPimplSmallWidget s3 = bounce_incomplete_small_pimpl(keel::move(s1), s2);
+        TEST_CHECK(s3.impl.is_inline() && s3.eval(10) == 1090);
+    }
+    TEST_CHECK(IncompleteFastPimpl::live == 0);
 }
 
 } // namespace
@@ -4847,6 +5079,7 @@ int main(int argc, char** argv) {
     test_four_tier_symmetry_and_purity();
     test_stage1_primitives();
     test_fixed_and_small_ptr();
+    test_fast_pimpl_incomplete();
     test_complex();
     test_math();
     test_step0_memory_and_arena_spillover();

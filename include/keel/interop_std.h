@@ -10,6 +10,7 @@
 #include "keel/memory.h"
 #include "keel/optional.h"
 #include "keel/ref.h"
+#include "keel/smart_ptr.h"
 #include "keel/string.h"
 
 #include <complex>
@@ -228,5 +229,17 @@ template <keel::usize N> struct std::hash<keel::SmallString<N>> {
 template <keel::usize N> struct std::hash<keel::FixedString<N>> {
     std::size_t operator()(const keel::FixedString<N>& s) const noexcept {
         return keel::as<std::size_t>(keel::Hash<keel::FixedString<N>>{}(s));
+    }
+};
+
+template <typename T> struct std::hash<keel::UniquePtr<T>> {
+    std::size_t operator()(const keel::UniquePtr<T>& p) const noexcept {
+        return keel::as<std::size_t>(keel::Hash<keel::UniquePtr<T>>{}(p));
+    }
+};
+
+template <typename T> struct std::hash<keel::Arc<T>> {
+    std::size_t operator()(const keel::Arc<T>& p) const noexcept {
+        return keel::as<std::size_t>(keel::Hash<keel::Arc<T>>{}(p));
     }
 };

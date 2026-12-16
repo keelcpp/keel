@@ -165,15 +165,19 @@ public:
 
     UniquePtr& operator=(UniquePtr&& other) noexcept {
         if (this != &other) {
-            reset();
-            m_ptr = other.m_ptr;
-            m_raw = other.m_raw;
-            m_alloc = other.m_alloc;
-            m_destroy = other.m_destroy;
+            T* next_ptr = other.m_ptr;
+            void* next_raw = other.m_raw;
+            Allocator* next_alloc = other.m_alloc;
+            auto next_destroy = other.m_destroy;
             other.m_ptr = nullptr;
             other.m_raw = nullptr;
             other.m_alloc = nullptr;
             other.m_destroy = nullptr;
+            reset();
+            m_ptr = next_ptr;
+            m_raw = next_raw;
+            m_alloc = next_alloc;
+            m_destroy = next_destroy;
         }
         return *this;
     }
@@ -181,15 +185,19 @@ public:
     template <typename U>
         requires(!IsSame<U, T>) && IsConvertible<U*, T*>
     UniquePtr& operator=(UniquePtr<U>&& other) noexcept {
-        reset();
-        m_ptr = other.m_ptr;
-        m_raw = other.m_raw;
-        m_alloc = other.m_alloc;
-        m_destroy = other.m_destroy;
+        T* next_ptr = other.m_ptr;
+        void* next_raw = other.m_raw;
+        Allocator* next_alloc = other.m_alloc;
+        auto next_destroy = other.m_destroy;
         other.m_ptr = nullptr;
         other.m_raw = nullptr;
         other.m_alloc = nullptr;
         other.m_destroy = nullptr;
+        reset();
+        m_ptr = next_ptr;
+        m_raw = next_raw;
+        m_alloc = next_alloc;
+        m_destroy = next_destroy;
         return *this;
     }
 
@@ -374,12 +382,14 @@ public:
 
     Arc& operator=(const Arc& other) noexcept {
         if (this != &other) {
-            if (other.m_cb) {
-                detail::arc_inc(other.m_cb->refs);
+            T* next_ptr = other.m_ptr;
+            detail::ArcControlBlock* next_cb = other.m_cb;
+            if (next_cb) {
+                detail::arc_inc(next_cb->refs);
             }
             reset();
-            m_ptr = other.m_ptr;
-            m_cb = other.m_cb;
+            m_ptr = next_ptr;
+            m_cb = next_cb;
         }
         return *this;
     }
@@ -387,22 +397,26 @@ public:
     template <typename U>
         requires(!IsSame<U, T>) && IsConvertible<U*, T*>
     Arc& operator=(const Arc<U>& other) noexcept {
-        if (other.m_cb) {
-            detail::arc_inc(other.m_cb->refs);
+        T* next_ptr = other.m_ptr;
+        detail::ArcControlBlock* next_cb = other.m_cb;
+        if (next_cb) {
+            detail::arc_inc(next_cb->refs);
         }
         reset();
-        m_ptr = other.m_ptr;
-        m_cb = other.m_cb;
+        m_ptr = next_ptr;
+        m_cb = next_cb;
         return *this;
     }
 
     Arc& operator=(Arc&& other) noexcept {
         if (this != &other) {
-            reset();
-            m_ptr = other.m_ptr;
-            m_cb = other.m_cb;
+            T* next_ptr = other.m_ptr;
+            detail::ArcControlBlock* next_cb = other.m_cb;
             other.m_ptr = nullptr;
             other.m_cb = nullptr;
+            reset();
+            m_ptr = next_ptr;
+            m_cb = next_cb;
         }
         return *this;
     }
@@ -410,11 +424,13 @@ public:
     template <typename U>
         requires(!IsSame<U, T>) && IsConvertible<U*, T*>
     Arc& operator=(Arc<U>&& other) noexcept {
-        reset();
-        m_ptr = other.m_ptr;
-        m_cb = other.m_cb;
+        T* next_ptr = other.m_ptr;
+        detail::ArcControlBlock* next_cb = other.m_cb;
         other.m_ptr = nullptr;
         other.m_cb = nullptr;
+        reset();
+        m_ptr = next_ptr;
+        m_cb = next_cb;
         return *this;
     }
 
@@ -544,8 +560,9 @@ public:
 
     FixedPtr& operator=(FixedPtr&& other) noexcept {
         if (this != &other) {
+            FixedPtr tmp(keel::move(other));
             reset();
-            move_from(other);
+            move_from(tmp);
         }
         return *this;
     }
@@ -553,8 +570,9 @@ public:
     template <typename U, usize M, usize A2>
         requires(!IsSame<FixedPtr<U, M, A2>, FixedPtr>) && IsConvertible<U*, T*> && (M <= N) && (A2 <= Align)
     FixedPtr& operator=(FixedPtr<U, M, A2>&& other) noexcept {
+        FixedPtr tmp(keel::move(other));
         reset();
-        move_from(other);
+        move_from(tmp);
         return *this;
     }
 
@@ -567,8 +585,12 @@ public:
         requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
                  IsConstructible<RemoveCv<U>, Args...>)
     U& emplace(Args&&... args) noexcept(__is_nothrow_constructible(RemoveCv<U>, Args...)) {
+        FixedPtr tmp;
+        U& tmp_u = tmp.init_emplace<U>(keel::forward<Args>(args)...);
+        const isize u_off = detail::subobject_byte_offset(keel::addressof(tmp_u), tmp.m_storage.inline_buf);
         reset();
-        return init_emplace<U>(keel::forward<Args>(args)...);
+        move_from(tmp);
+        return *detail::subobject_at_offset<U>(m_storage.inline_buf, u_off);
     }
 
     constexpr void reset() noexcept {
@@ -776,9 +798,10 @@ public:
 
     SmallPtr& operator=(SmallPtr&& other) noexcept {
         if (this != &other) {
+            SmallPtr tmp(keel::move(other));
             reset();
-            m_alloc = other.m_alloc;
-            move_from_small(other);
+            m_alloc = tmp.m_alloc;
+            move_from_small(tmp);
         }
         return *this;
     }
@@ -786,28 +809,32 @@ public:
     template <typename U, usize M, usize A2>
         requires(!IsSame<SmallPtr<U, M, A2>, SmallPtr>) && IsConvertible<U*, T*>
     SmallPtr& operator=(SmallPtr<U, M, A2>&& other) noexcept((M <= N) && (A2 <= Align)) {
+        SmallPtr tmp(keel::move(other));
         reset();
-        m_alloc = other.m_alloc;
-        move_from_small(other);
+        m_alloc = tmp.m_alloc;
+        move_from_small(tmp);
         return *this;
     }
 
     template <typename U, usize M, usize A2>
         requires IsConvertible<U*, T*>
     SmallPtr& operator=(FixedPtr<U, M, A2>&& fixed) noexcept((M <= N) && (A2 <= Align)) {
+        SmallPtr tmp(keel::move(fixed), m_alloc);
         reset();
-        move_from_fixed(fixed);
+        move_from_small(tmp);
         return *this;
     }
 
     template <typename U>
         requires IsConvertible<U*, T*>
     SmallPtr& operator=(UniquePtr<U>&& unique) noexcept {
+        Allocator* uq_alloc = unique.m_alloc;
+        SmallPtr tmp(keel::move(unique));
         reset();
-        if (unique.m_alloc) {
-            m_alloc = unique.m_alloc;
+        if (uq_alloc) {
+            m_alloc = uq_alloc;
         }
-        adopt_unique(unique);
+        move_from_small(tmp);
         return *this;
     }
 
@@ -820,8 +847,18 @@ public:
         requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
                  IsConstructible<RemoveCv<U>, Args...>)
     U& emplace(Args&&... args) {
+        SmallPtr tmp(m_alloc);
+        U& tmp_u = tmp.init_emplace<U>(keel::forward<Args>(args)...);
+        if (tmp.is_inline()) {
+            const isize u_off = detail::subobject_byte_offset(keel::addressof(tmp_u), tmp.m_storage.inline_buf);
+            reset();
+            move_from_small(tmp);
+            return *detail::subobject_at_offset<U>(m_storage.inline_buf, u_off);
+        }
+        U* heap_u = keel::addressof(tmp_u);
         reset();
-        return init_emplace<U>(keel::forward<Args>(args)...);
+        move_from_small(tmp);
+        return *heap_u;
     }
 
     void reset() noexcept {
@@ -844,6 +881,12 @@ public:
                 hp.heap_alloc->free_bytes(hp.raw, hp.spilled_ops->size, hp.spilled_ops->align);
             }
         }
+    }
+
+    template <typename U>
+        requires IsConvertible<U*, T*>
+    void reset(U* ptr, Allocator* alloc = nullptr) noexcept {
+        *this = SmallPtr(ptr, alloc ? alloc : m_alloc);
     }
 
     [[nodiscard]] T* get() const noexcept { return m_ptr; }
@@ -1046,11 +1089,27 @@ template <typename Base, typename Derived, usize N = 48, usize Align = kDefaultA
 }
 
 template <typename T> struct Hash<UniquePtr<T>> {
-    [[nodiscard]] u64 operator()(const UniquePtr<T>& p) const noexcept { return Hash<T*>{}(p.get()); }
+    [[nodiscard]] u64 operator()(const UniquePtr<T>& p) const noexcept { return Hash<const T*>{}(p.get()); }
+    [[nodiscard]] u64 operator()(const T* p) const noexcept { return Hash<const T*>{}(p); }
+};
+
+template <typename T> struct Equal<UniquePtr<T>> {
+    [[nodiscard]] bool operator()(const UniquePtr<T>& a, const UniquePtr<T>& b) const noexcept {
+        return a.get() == b.get();
+    }
+    [[nodiscard]] bool operator()(const UniquePtr<T>& a, const T* b) const noexcept { return a.get() == b; }
+    [[nodiscard]] bool operator()(const T* a, const UniquePtr<T>& b) const noexcept { return a == b.get(); }
 };
 
 template <typename T> struct Hash<Arc<T>> {
-    [[nodiscard]] u64 operator()(const Arc<T>& p) const noexcept { return Hash<T*>{}(p.get()); }
+    [[nodiscard]] u64 operator()(const Arc<T>& p) const noexcept { return Hash<const T*>{}(p.get()); }
+    [[nodiscard]] u64 operator()(const T* p) const noexcept { return Hash<const T*>{}(p); }
+};
+
+template <typename T> struct Equal<Arc<T>> {
+    [[nodiscard]] bool operator()(const Arc<T>& a, const Arc<T>& b) const noexcept { return a.get() == b.get(); }
+    [[nodiscard]] bool operator()(const Arc<T>& a, const T* b) const noexcept { return a.get() == b; }
+    [[nodiscard]] bool operator()(const T* a, const Arc<T>& b) const noexcept { return a == b.get(); }
 };
 
 template <typename H, typename T>
@@ -1063,22 +1122,9 @@ void keel_hash(H& h, const Arc<T>& p) noexcept {
     h.add(p.get());
 }
 
-template <typename T, usize N, usize Align> struct Hash<FixedPtr<T, N, Align>> {
-    [[nodiscard]] u64 operator()(const FixedPtr<T, N, Align>& p) const noexcept { return Hash<T*>{}(p.get()); }
-};
-
-template <typename T, usize N, usize Align> struct Hash<SmallPtr<T, N, Align>> {
-    [[nodiscard]] u64 operator()(const SmallPtr<T, N, Align>& p) const noexcept { return Hash<T*>{}(p.get()); }
-};
-
-template <typename H, typename T, usize N, usize Align>
-void keel_hash(H& h, const FixedPtr<T, N, Align>& p) noexcept {
-    h.add(p.get());
-}
-
-template <typename H, typename T, usize N, usize Align>
-void keel_hash(H& h, const SmallPtr<T, N, Align>& p) noexcept {
-    h.add(p.get());
-}
+// Note: `FixedPtr` and `SmallPtr` intentionally do NOT specialize `Hash` / `keel_hash`.
+// Unlike `UniquePtr` and `Arc`, moving an inline `FixedPtr` or inline `SmallPtr` relocates the
+// owned object to a new inline buffer address, changing `get()` and violating hash-table key
+// move-invariance. Use `UniquePtr<T>` or `Arc<T>` when pointer-identity hashing is needed.
 
 } // namespace keel
