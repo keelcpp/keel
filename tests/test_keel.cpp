@@ -2865,16 +2865,57 @@ void test_tier1_platform_primitives() {
         // Scope-exit auto-join in ~Thread()
     }
 
-    // SharedMutex & SharedLock: concurrent readers + exclusive writer exclusion
+    // SharedMutex, LockGuard, UniqueLock, & SharedLock: tags (kDeferLock, kTryToLock, kAdoptLock) + concurrency
     {
+#if defined(_WIN32)
+        static_assert(sizeof(Mutex) == sizeof(void*));
+        static_assert(sizeof(CondVar) == sizeof(void*));
+        static_assert(sizeof(SharedMutex) == sizeof(void*));
+#endif
+        Mutex tag_mu;
+        {
+            UniqueLock<Mutex> deferred(tag_mu, kDeferLock);
+            TEST_CHECK(!deferred.owns_lock() && deferred.mutex() == &tag_mu);
+            TEST_CHECK(deferred.try_lock() && deferred.owns_lock());
+
+            UniqueLock<Mutex> failed_try(tag_mu, kTryToLock);
+            TEST_CHECK(!failed_try.owns_lock());
+
+            Mutex* raw_mu = deferred.release();
+            TEST_CHECK(raw_mu == &tag_mu && !deferred.owns_lock() && deferred.mutex() == nullptr);
+            LockGuard<Mutex> adopted(*raw_mu, kAdoptLock);
+        }
+        {
+            UniqueLock<Mutex> ok_try(tag_mu, kTryToLock);
+            TEST_CHECK(ok_try.owns_lock());
+            Mutex* raw_mu = ok_try.release();
+            UniqueLock<Mutex> adopted_u(*raw_mu, kAdoptLock);
+            TEST_CHECK(adopted_u.owns_lock());
+        }
+
         SharedMutex rw;
         {
             SharedLock<SharedMutex> r1(rw);
-            SharedLock<SharedMutex> r2(rw);
+            SharedLock<SharedMutex> r2(rw, kTryToLock);
             TEST_CHECK(r1.owns_lock() && r2.owns_lock());
-            // Move transfer of SharedLock
+            // Move transfer + release/adopt of SharedLock
             SharedLock<SharedMutex> r3 = keel::move(r2);
             TEST_CHECK(!r2.owns_lock() && r3.owns_lock());
+            SharedMutex* raw_rw = r3.release();
+            TEST_CHECK(raw_rw == &rw && !r3.owns_lock());
+            SharedLock<SharedMutex> r4(*raw_rw, kAdoptLock);
+            TEST_CHECK(r4.owns_lock());
+
+            UniqueLock<SharedMutex> w_fail(rw, kTryToLock);
+            TEST_CHECK(!w_fail.owns_lock());
+        }
+        {
+            UniqueLock<SharedMutex> w_hold(rw, kDeferLock);
+            TEST_CHECK(!w_hold.owns_lock());
+            w_hold.lock();
+            TEST_CHECK(w_hold.owns_lock());
+            SharedLock<SharedMutex> r_fail(rw, kTryToLock);
+            TEST_CHECK(!r_fail.owns_lock());
         }
         u64 shared_val = 42;
         u64 reader_sum = 0;
@@ -3012,7 +3053,12 @@ void test_tier2_platform_primitives() {
         for (usize i = 0; i < threads.size(); ++i) threads[i].join();
         TEST_CHECK(mt_cnt.load() == 20000ULL);
 
-        // CountingSemaphore
+        // CountingSemaphore (including overflow saturation safety)
+        {
+            CountingSemaphore sat_sem(Limits<i64>::kMax - 1);
+            sat_sem.release(100);
+            TEST_CHECK(sat_sem.try_acquire());
+        }
         CountingSemaphore sem(0);
         TEST_CHECK(!sem.try_acquire());
         TEST_CHECK(!sem.try_acquire_for_ms(5));
@@ -3027,14 +3073,26 @@ void test_tier2_platform_primitives() {
         TEST_CHECK(releaser.is_ok());
         TEST_CHECK(sem.try_acquire_for_ms(2000));
 
-        // OnceFlag + call_once
+        // OnceFlag + call_once (4-byte constexpr, trivially destructible, noexcept propagation, contention & retry)
+        static_assert(sizeof(OnceFlag) == sizeof(u32) && alignof(OnceFlag) == alignof(u32));
+        static_assert(IsTriviallyDestructible<OnceFlag>);
+        constexpr OnceFlag kConstexprOnce;
+        keel::unused(kConstexprOnce);
+
+        OnceFlag uncontended_once;
+        static_assert(noexcept(call_once(uncontended_once, []() noexcept {})));
+        u32 fast_val = 0u;
+        call_once(uncontended_once, [&fast_val]() noexcept { fast_val += 7u; });
+        call_once(uncontended_once, [&fast_val]() noexcept { fast_val += 100u; });
+        TEST_CHECK(uncontended_once.is_done() && fast_val == 7u);
+
         OnceFlag once;
         Atomic<u32> init_calls{0u};
         Array<Thread> once_threads;
-        for (i32 t = 0; t < 4; ++t) {
+        for (i32 t = 0; t < 8; ++t) {
             auto th = Thread::spawn([&once, &init_calls]() {
                 call_once(once, [&init_calls]() {
-                    sleep_ms(5);
+                    sleep_ms(10);
                     keel::discard(init_calls.fetch_add(1u));
                 });
             });
@@ -3043,6 +3101,39 @@ void test_tier2_platform_primitives() {
         }
         for (usize i = 0; i < once_threads.size(); ++i) once_threads[i].join();
         TEST_CHECK(once.is_done() && init_calls.load() == 1u);
+
+#if KEEL_HAS_EXCEPTIONS
+        OnceFlag retry_once;
+        Atomic<u32> attempts{0u};
+        Atomic<u32> committed_val{0u};
+        Atomic<u32> caught_count{0u};
+        Array<Thread> retry_threads;
+        for (i32 t = 0; t < 6; ++t) {
+            auto th = Thread::spawn([&]() {
+                for (;;) {
+                    try {
+                        call_once(retry_once, [&]() {
+                            const u32 a = attempts.fetch_add(1u) + 1u;
+                            sleep_ms(5);
+                            if (a == 1u) {
+                                throw i32{42};
+                            }
+                            committed_val.store(99u);
+                        });
+                        break;
+                    } catch (i32) {
+                        keel::discard(caught_count.fetch_add(1u));
+                    }
+                }
+                TEST_CHECK(retry_once.is_done() && committed_val.load() == 99u);
+            });
+            TEST_CHECK(th.is_ok());
+            if (th.is_ok()) retry_threads.push_back(keel::move(*th));
+        }
+        for (usize i = 0; i < retry_threads.size(); ++i) retry_threads[i].join();
+        TEST_CHECK(retry_once.is_done() && attempts.load() == 2u && caught_count.load() == 1u &&
+                   committed_val.load() == 99u);
+#endif
 #endif
     }
 

@@ -1,5 +1,6 @@
 #include "keel/thread_pool.h"
 #include "keel/exception.h"
+#include "keel/sync.h"
 #include "keel/sysinfo.h"
 #include "keel/time.h"
 
@@ -30,58 +31,10 @@ struct InParallelGuard {
 #if !defined(KEEL_TP_BACKEND_NONE)
 
 #if defined(KEEL_TP_BACKEND_WIN32)
-
-struct Mutex {
-    SRWLOCK lock = SRWLOCK_INIT;
-    void acquire() noexcept { AcquireSRWLockExclusive(&lock); }
-    [[nodiscard]] bool try_acquire() noexcept { return TryAcquireSRWLockExclusive(&lock) != 0; }
-    void release() noexcept { ReleaseSRWLockExclusive(&lock); }
-};
-
-struct CondVar {
-    CONDITION_VARIABLE cv = CONDITION_VARIABLE_INIT;
-    void wait(Mutex& m) noexcept { SleepConditionVariableSRW(&cv, &m.lock, INFINITE, 0); }
-    void notify_one() noexcept { WakeConditionVariable(&cv); }
-    void notify_all() noexcept { WakeAllConditionVariable(&cv); }
-};
-
 using ThreadHandle = HANDLE;
-
-#else // KEEL_TP_BACKEND_POSIX
-
-struct Mutex {
-    pthread_mutex_t lock;
-    Mutex() noexcept { pthread_mutex_init(&lock, nullptr); }
-    ~Mutex() noexcept { pthread_mutex_destroy(&lock); }
-    Mutex(const Mutex&) = delete;
-    Mutex& operator=(const Mutex&) = delete;
-    void acquire() noexcept { pthread_mutex_lock(&lock); }
-    [[nodiscard]] bool try_acquire() noexcept { return pthread_mutex_trylock(&lock) == 0; }
-    void release() noexcept { pthread_mutex_unlock(&lock); }
-};
-
-struct CondVar {
-    pthread_cond_t cv;
-    CondVar() noexcept { pthread_cond_init(&cv, nullptr); }
-    ~CondVar() noexcept { pthread_cond_destroy(&cv); }
-    CondVar(const CondVar&) = delete;
-    CondVar& operator=(const CondVar&) = delete;
-    void wait(Mutex& m) noexcept { pthread_cond_wait(&cv, &m.lock); }
-    void notify_one() noexcept { pthread_cond_signal(&cv); }
-    void notify_all() noexcept { pthread_cond_broadcast(&cv); }
-};
-
+#else
 using ThreadHandle = pthread_t;
-
 #endif
-
-struct LockGuard {
-    Mutex& m;
-    explicit LockGuard(Mutex& mu) noexcept : m(mu) { m.acquire(); }
-    ~LockGuard() noexcept { m.release(); }
-    LockGuard(const LockGuard&) = delete;
-    LockGuard& operator=(const LockGuard&) = delete;
-};
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push)
@@ -95,13 +48,17 @@ public:
 
     struct alignas(kCacheLineSize) WorkerSlot {
         GlobalTeamPool* pool = nullptr;
-        u32 worker_id = 0u;
         u64 init_epoch = 0ULL;
         Atomic<u64> target_epoch{0ULL};
+        u32 worker_id = 0u;
         Atomic<u32> sleeping{0u};
         Mutex mu{};
         CondVar cv{};
     };
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__) || defined(_M_ARM64) || defined(__aarch64__))
+    static_assert(sizeof(WorkerSlot) == kCacheLineSize, "Win64 WorkerSlot must fit in a single cache line");
+#endif
 
     GlobalTeamPool() noexcept = default;
     ~GlobalTeamPool() noexcept = default;
@@ -120,18 +77,17 @@ public:
             }
         }
 #else
-        m_submit_mu.acquire();
+        LockGuard<Mutex> submit_guard(m_submit_mu);
         if (m_shutdown.exchange(1u, MemoryOrder::SeqCst) == 0u) {
             for (u32 i = 0u; i < m_spawned; ++i) {
                 WorkerSlot& slot = m_slots[i];
-                LockGuard lk(slot.mu);
+                LockGuard<Mutex> lk(slot.mu);
                 slot.cv.notify_one();
             }
             for (u32 i = 0u; i < m_spawned; ++i) {
                 pthread_join(m_handles[i], nullptr);
             }
         }
-        m_submit_mu.release();
 #endif
     }
 
@@ -144,14 +100,15 @@ public:
             fn(0u, 1u, single);
             return;
         }
-        if (!m_submit_mu.try_acquire()) {
+        UniqueLock<Mutex> submit_lock(m_submit_mu, kTryToLock);
+        if (!submit_lock) {
             InParallelGuard guard;
             TeamBarrier single(1u);
             fn(0u, 1u, single);
             return;
         }
         if (m_shutdown.load(MemoryOrder::Acquire) != 0u) {
-            m_submit_mu.release();
+            submit_lock.unlock();
             InParallelGuard guard;
             TeamBarrier single(1u);
             fn(0u, 1u, single);
@@ -185,7 +142,7 @@ public:
         const u32 actual_bg = (want_bg <= m_spawned) ? want_bg : m_spawned;
         const u32 actual_nt = actual_bg + 1u;
         if (actual_nt <= 1u) {
-            m_submit_mu.release();
+            submit_lock.unlock();
             InParallelGuard guard;
             TeamBarrier single(1u);
             fn(0u, 1u, single);
@@ -205,7 +162,7 @@ public:
             WorkerSlot& slot = m_slots[i];
             slot.target_epoch.store(next_ep, MemoryOrder::SeqCst);
             if (slot.sleeping.load(MemoryOrder::SeqCst) != 0u) {
-                LockGuard lk(slot.mu);
+                LockGuard<Mutex> lk(slot.mu);
                 slot.cv.notify_one();
             }
         }
@@ -234,7 +191,7 @@ public:
         if (m_remaining.load(MemoryOrder::Acquire) != 0u) {
             m_caller_sleeping.store(1u, MemoryOrder::SeqCst);
             if (m_remaining.load(MemoryOrder::SeqCst) != 0u) {
-                LockGuard lk(m_done_mu);
+                LockGuard<Mutex> lk(m_done_mu);
                 while (m_remaining.load(MemoryOrder::Acquire) != 0u) {
                     m_cv_done.wait(m_done_mu);
                 }
@@ -244,7 +201,6 @@ public:
 
         m_task_barrier = nullptr;
         m_task_fn = {};
-        m_submit_mu.release();
     }
 
 private:
@@ -313,7 +269,7 @@ private:
             if (!woke) {
                 slot->sleeping.store(1u, MemoryOrder::SeqCst);
                 {
-                    LockGuard lk(slot->mu);
+                    LockGuard<Mutex> lk(slot->mu);
                     while (m_shutdown.load(MemoryOrder::Acquire) == 0u) {
                         cur_ep = slot->target_epoch.load(MemoryOrder::SeqCst);
                         if (cur_ep != seen_epoch) break;
@@ -334,7 +290,7 @@ private:
             }
             if (m_remaining.fetch_sub(1u, MemoryOrder::SeqCst) == 1u) {
                 if (m_caller_sleeping.load(MemoryOrder::SeqCst) != 0u) {
-                    LockGuard lk(m_done_mu);
+                    LockGuard<Mutex> lk(m_done_mu);
                     m_cv_done.notify_one();
                 }
             }
@@ -422,10 +378,10 @@ struct ThreadPool::Impl {
     u32 spawned_threads = 0;
     u32 allocated_threads = 0;
 
-    detail::tp::Mutex submit_mu{};
-    detail::tp::Mutex mu{};
-    detail::tp::CondVar cv_start{};
-    detail::tp::CondVar cv_done{};
+    Mutex submit_mu{};
+    Mutex mu{};
+    CondVar cv_start{};
+    CondVar cv_done{};
 
     FunctionRef<void(usize, usize)> task_fn{};
     usize task_count = 0;
@@ -454,7 +410,7 @@ struct ThreadPool::Impl {
             }
 
             {
-                detail::tp::LockGuard lk(mu);
+                LockGuard<Mutex> lk(mu);
                 while (shutdown.load(MemoryOrder::Acquire) == 0u &&
                        epoch.load(MemoryOrder::Acquire) == seen_epoch) {
                     cv_start.wait(mu);
@@ -481,7 +437,7 @@ struct ThreadPool::Impl {
                 try {
                     fn(start, end);
                 } catch (...) {
-                    detail::tp::LockGuard lk(mu);
+                    LockGuard<Mutex> lk(mu);
                     if (!captured_ex) {
                         captured_ex = std::current_exception();
                     }
@@ -492,7 +448,7 @@ struct ThreadPool::Impl {
             }
 
             if (remaining.fetch_sub(1u, MemoryOrder::AcqRel) == 1u) {
-                detail::tp::LockGuard lk(mu);
+                LockGuard<Mutex> lk(mu);
                 cv_done.notify_one();
             }
         }
@@ -500,12 +456,14 @@ struct ThreadPool::Impl {
 
 #if defined(KEEL_TP_BACKEND_WIN32)
     static DWORD WINAPI thread_entry(LPVOID param) noexcept {
+        thread_set_name("keel-pool");
         auto* warg = static_cast<WorkerArg*>(param);
         warg->pool->worker_loop(warg->worker_id);
         return 0;
     }
 #else
     static void* thread_entry(void* param) noexcept {
+        thread_set_name("keel-pool");
         auto* warg = static_cast<WorkerArg*>(param);
         warg->pool->worker_loop(warg->worker_id);
         return nullptr;
@@ -534,10 +492,10 @@ void ThreadPool::shutdown_for_process_exit() noexcept {
         }
     }
 #else
-    m_impl->submit_mu.acquire();
+    LockGuard<Mutex> submit_guard(m_impl->submit_mu);
     if (m_impl->shutdown.exchange(1u, MemoryOrder::SeqCst) == 0u) {
         {
-            detail::tp::LockGuard lk(m_impl->mu);
+            LockGuard<Mutex> lk(m_impl->mu);
             m_impl->epoch.fetch_add(1ULL, MemoryOrder::Release);
         }
         m_impl->cv_start.notify_all();
@@ -545,7 +503,6 @@ void ThreadPool::shutdown_for_process_exit() noexcept {
             pthread_join(m_impl->threads[i], nullptr);
         }
     }
-    m_impl->submit_mu.release();
 #endif
 #endif
 }
@@ -637,7 +594,7 @@ ThreadPool::~ThreadPool() noexcept {
     if (!m_impl) return;
     if (m_impl->shutdown.exchange(1u, MemoryOrder::SeqCst) == 0u) {
         {
-            detail::tp::LockGuard lk(m_impl->mu);
+            LockGuard<Mutex> lk(m_impl->mu);
             m_impl->epoch.fetch_add(1ULL, MemoryOrder::Release);
         }
         m_impl->cv_start.notify_all();
@@ -691,16 +648,16 @@ void ThreadPool::run(usize count, FunctionRef<void(usize begin, usize end)> fn, 
         return;
     }
 
-    m_impl->submit_mu.acquire();
+    UniqueLock<Mutex> submit_lock(m_impl->submit_mu);
     if (m_impl->shutdown.load(MemoryOrder::Acquire) != 0u) {
-        m_impl->submit_mu.release();
+        submit_lock.unlock();
         detail::tp::InParallelGuard in_pool_guard;
         fn(0, count);
         return;
     }
 
     {
-        detail::tp::LockGuard lk(m_impl->mu);
+        LockGuard<Mutex> lk(m_impl->mu);
         m_impl->task_fn = fn;
         m_impl->task_count = count;
         m_impl->active = k;
@@ -717,7 +674,7 @@ void ThreadPool::run(usize count, FunctionRef<void(usize begin, usize end)> fn, 
         try {
             fn(0, end0);
         } catch (...) {
-            detail::tp::LockGuard lk(m_impl->mu);
+            LockGuard<Mutex> lk(m_impl->mu);
             if (!m_impl->captured_ex) {
                 m_impl->captured_ex = std::current_exception();
             }
@@ -736,7 +693,7 @@ void ThreadPool::run(usize count, FunctionRef<void(usize begin, usize end)> fn, 
     std::exception_ptr ex{};
 #endif
     {
-        detail::tp::LockGuard lk(m_impl->mu);
+        LockGuard<Mutex> lk(m_impl->mu);
         while (m_impl->remaining.load(MemoryOrder::Acquire) != 0u) {
             m_impl->cv_done.wait(m_impl->mu);
         }
@@ -749,7 +706,7 @@ void ThreadPool::run(usize count, FunctionRef<void(usize begin, usize end)> fn, 
 #endif
     }
 
-    m_impl->submit_mu.release();
+    submit_lock.unlock();
 
 #if KEEL_HAS_EXCEPTIONS
     if (ex) {

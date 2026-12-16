@@ -5,6 +5,7 @@
 #include "keel/fs.h"
 #include "keel/number.h"
 #include "keel/small_array.h"
+#include "keel/sync.h"
 #include "keel/thread_pool.h"
 
 #if defined(__EMSCRIPTEN__)
@@ -1024,21 +1025,9 @@ Optional<FixedString<32>> normalize_locale_bcp47(StringRef raw) noexcept {
 u32 sys_cpu_count() noexcept { return hardware_concurrency(); }
 
 const CpuTopology& sys_cpu_topology() noexcept {
-    static Atomic<u32> s_state{0u};
+    static OnceFlag s_once;
     static CpuTopology s_topo{};
-
-    if (s_state.load(MemoryOrder::Acquire) == 2u) {
-        return s_topo;
-    }
-    u32 expected = 0u;
-    if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
-        detail::sysinfo_impl::populate_cpu_topology_once(s_topo);
-        s_state.store(2u, MemoryOrder::Release);
-        return s_topo;
-    }
-    while (s_state.load(MemoryOrder::Acquire) != 2u) {
-        cpu_pause();
-    }
+    call_once(s_once, []() noexcept { detail::sysinfo_impl::populate_cpu_topology_once(s_topo); });
     return s_topo;
 }
 
@@ -1054,40 +1043,17 @@ u32 sys_available_cpu_count() noexcept {
 }
 
 const CpuFeatures& sys_cpu_features() noexcept {
-    static Atomic<u32> s_state{0u};
+    static OnceFlag s_once;
     static CpuFeatures s_feat{};
-
-    if (s_state.load(MemoryOrder::Acquire) == 2u) {
-        return s_feat;
-    }
-    u32 expected = 0u;
-    if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
-        detail::sysinfo_impl::populate_cpu_features_once(s_feat);
-        s_state.store(2u, MemoryOrder::Release);
-        return s_feat;
-    }
-    while (s_state.load(MemoryOrder::Acquire) != 2u) {
-        cpu_pause();
-    }
+    call_once(s_once, []() noexcept { detail::sysinfo_impl::populate_cpu_features_once(s_feat); });
     return s_feat;
 }
 
 String sys_cpu_brand(Allocator* alloc) {
-    static Atomic<u32> s_state{0u};
+    static OnceFlag s_once;
     static char s_brand[128]{};
     static usize s_len = 0u;
-
-    if (s_state.load(MemoryOrder::Acquire) != 2u) {
-        u32 expected = 0u;
-        if (s_state.compare_exchange_strong(expected, 1u, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
-            s_len = detail::sysinfo_impl::populate_cpu_brand_once(s_brand);
-            s_state.store(2u, MemoryOrder::Release);
-        } else {
-            while (s_state.load(MemoryOrder::Acquire) != 2u) {
-                cpu_pause();
-            }
-        }
-    }
+    call_once(s_once, []() noexcept { s_len = detail::sysinfo_impl::populate_cpu_brand_once(s_brand); });
     return String::from(StringRef(s_brand, s_len), alloc);
 }
 

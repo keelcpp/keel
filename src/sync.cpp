@@ -38,11 +38,19 @@ bool CondVar::wait_for_ms(Mutex&, u64) noexcept { return false; }
 void CondVar::notify_one() noexcept {}
 void CondVar::notify_all() noexcept {}
 
+namespace detail {
+void once_flag_wait(Atomic<u32>&) noexcept {}
+void once_flag_wake(Atomic<u32>&) noexcept {}
+} // namespace detail
+
 #elif defined(KEEL_SYNC_BACKEND_WIN32)
 
-static_assert(sizeof(SRWLOCK) <= 64 && alignof(SRWLOCK) <= 8, "Mutex storage too small for SRWLOCK");
-static_assert(sizeof(SRWLOCK) <= 256 && alignof(SRWLOCK) <= 8, "SharedMutex storage too small for SRWLOCK");
-static_assert(sizeof(CONDITION_VARIABLE) <= 64 && alignof(CONDITION_VARIABLE) <= 8,
+static_assert(sizeof(SRWLOCK) <= detail::kMutexStorageSize && alignof(SRWLOCK) <= detail::kSyncStorageAlign,
+              "Mutex storage too small for SRWLOCK");
+static_assert(sizeof(SRWLOCK) <= detail::kSharedMutexStorageSize && alignof(SRWLOCK) <= detail::kSyncStorageAlign,
+              "SharedMutex storage too small for SRWLOCK");
+static_assert(sizeof(CONDITION_VARIABLE) <= detail::kCondVarStorageSize &&
+                  alignof(CONDITION_VARIABLE) <= detail::kSyncStorageAlign,
               "CondVar storage too small for CONDITION_VARIABLE");
 
 namespace detail::sync_impl {
@@ -80,11 +88,14 @@ void CondVar::notify_all() noexcept { WakeAllConditionVariable(detail::sync_impl
 
 #else // KEEL_SYNC_BACKEND_POSIX
 
-static_assert(sizeof(pthread_mutex_t) <= 64 && alignof(pthread_mutex_t) <= 8,
+static_assert(sizeof(pthread_mutex_t) <= detail::kMutexStorageSize &&
+                  alignof(pthread_mutex_t) <= detail::kSyncStorageAlign,
               "Mutex storage too small for pthread_mutex_t");
-static_assert(sizeof(pthread_rwlock_t) <= 256 && alignof(pthread_rwlock_t) <= 8,
+static_assert(sizeof(pthread_rwlock_t) <= detail::kSharedMutexStorageSize &&
+                  alignof(pthread_rwlock_t) <= detail::kSyncStorageAlign,
               "SharedMutex storage too small for pthread_rwlock_t");
-static_assert(sizeof(pthread_cond_t) <= 64 && alignof(pthread_cond_t) <= 8,
+static_assert(sizeof(pthread_cond_t) <= detail::kCondVarStorageSize &&
+                  alignof(pthread_cond_t) <= detail::kSyncStorageAlign,
               "CondVar storage too small for pthread_cond_t");
 
 namespace detail::sync_impl {
@@ -163,4 +174,68 @@ void CondVar::notify_all() noexcept { pthread_cond_broadcast(detail::sync_impl::
 
 #endif
 
+#if !defined(KEEL_SYNC_BACKEND_NONE)
+
+namespace detail::sync_impl {
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
+struct alignas(kCacheLineSize) OnceParkingSlot {
+    Mutex mu{};
+    CondVar cv{};
+};
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#endif
+
+struct OnceParkingTable {
+    static constexpr usize kStripeCount = 16u;
+    OnceParkingSlot slots[kStripeCount]{};
+};
+
+[[nodiscard]] inline OnceParkingSlot& once_parking_slot(const void* addr) noexcept {
+    alignas(OnceParkingTable) static u8 s_storage[sizeof(OnceParkingTable)];
+    static OnceParkingTable* s_table = ::new (static_cast<void*>(s_storage)) OnceParkingTable();
+    usize h = reinterpret_cast<usize>(addr);
+    h ^= (h >> 4u);
+    h ^= (h >> 9u);
+    return s_table->slots[h & (OnceParkingTable::kStripeCount - 1u)];
+}
+
+} // namespace detail::sync_impl
+
+namespace detail {
+
+void once_flag_wait(Atomic<u32>& state) noexcept {
+    static constexpr u32 kRunning = 1u;
+    static constexpr u32 kWaiting = 2u;
+    sync_impl::OnceParkingSlot& slot = sync_impl::once_parking_slot(&state);
+    LockGuard<Mutex> lk(slot.mu);
+    u32 cur = state.load(MemoryOrder::Acquire);
+    if (cur == kRunning) {
+        if (state.compare_exchange_strong(cur, kWaiting, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
+            cur = kWaiting;
+        }
+    }
+    if (cur == kWaiting) {
+        slot.cv.wait(slot.mu);
+    }
+}
+
+void once_flag_wake(Atomic<u32>& state) noexcept {
+    sync_impl::OnceParkingSlot& slot = sync_impl::once_parking_slot(&state);
+    LockGuard<Mutex> lk(slot.mu);
+    slot.cv.notify_all();
+}
+
+} // namespace detail
+
+#endif // !KEEL_SYNC_BACKEND_NONE
+
 } // namespace keel
+
+#undef KEEL_SYNC_BACKEND_NONE
+#undef KEEL_SYNC_BACKEND_WIN32
+#undef KEEL_SYNC_BACKEND_POSIX

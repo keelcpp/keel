@@ -6,6 +6,53 @@
 
 namespace keel {
 
+namespace detail {
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+inline constexpr usize kMutexStorageSize = 1;
+inline constexpr usize kCondVarStorageSize = 1;
+inline constexpr usize kSharedMutexStorageSize = 1;
+inline constexpr usize kSyncStorageAlign = 1;
+#elif defined(_WIN32)
+inline constexpr usize kMutexStorageSize = sizeof(void*);
+inline constexpr usize kCondVarStorageSize = sizeof(void*);
+inline constexpr usize kSharedMutexStorageSize = sizeof(void*);
+inline constexpr usize kSyncStorageAlign = alignof(void*);
+#elif defined(__linux__)
+// Linux (glibc / musl / Bionic): pthread_mutex_t <= 48, pthread_cond_t == 48, pthread_rwlock_t <= 56.
+inline constexpr usize kMutexStorageSize = 48;
+inline constexpr usize kCondVarStorageSize = 48;
+inline constexpr usize kSharedMutexStorageSize = 64;
+inline constexpr usize kSyncStorageAlign = 8;
+#else
+// macOS / BSD / POSIX: macOS pthread_mutex_t == 64, pthread_cond_t == 48, pthread_rwlock_t == 200.
+inline constexpr usize kMutexStorageSize = 64;
+inline constexpr usize kCondVarStorageSize = 64;
+inline constexpr usize kSharedMutexStorageSize = 256;
+inline constexpr usize kSyncStorageAlign = 8;
+#endif
+
+void once_flag_wait(Atomic<u32>& state) noexcept;
+void once_flag_wake(Atomic<u32>& state) noexcept;
+
+} // namespace detail
+
+// Lock ownership tag types for LockGuard, UniqueLock, and SharedLock.
+struct DeferLockT {
+    explicit DeferLockT() = default;
+};
+inline constexpr DeferLockT kDeferLock{};
+
+struct TryToLockT {
+    explicit TryToLockT() = default;
+};
+inline constexpr TryToLockT kTryToLock{};
+
+struct AdoptLockT {
+    explicit AdoptLockT() = default;
+};
+inline constexpr AdoptLockT kAdoptLock{};
+
 // Zero-allocation cross-platform mutual exclusion lock (`SRWLOCK` on Win32, `pthread_mutex_t` on POSIX,
 // no-op on single-threaded WebAssembly).
 class Mutex {
@@ -24,8 +71,9 @@ public:
 
 private:
     friend class CondVar;
-    static constexpr usize kStorageSize = 64;
-    alignas(8) u8 m_storage[kStorageSize]{};
+    static constexpr usize kStorageSize = detail::kMutexStorageSize;
+    static constexpr usize kStorageAlign = detail::kSyncStorageAlign;
+    alignas(kStorageAlign) u8 m_storage[kStorageSize]{};
 };
 
 // Zero-allocation cross-platform reader-writer lock (`SRWLOCK` on Win32, `pthread_rwlock_t` on POSIX,
@@ -51,9 +99,9 @@ public:
     void unlock_shared() noexcept;
 
 private:
-    // macOS arm64/x86_64 `pthread_rwlock_t` is 200 bytes; 256 bytes comfortably fits all POSIX/Win32 targets.
-    static constexpr usize kStorageSize = 256;
-    alignas(8) u8 m_storage[kStorageSize]{};
+    static constexpr usize kStorageSize = detail::kSharedMutexStorageSize;
+    static constexpr usize kStorageAlign = detail::kSyncStorageAlign;
+    alignas(kStorageAlign) u8 m_storage[kStorageSize]{};
 };
 
 // Non-movable RAII scoped exclusive lock guard.
@@ -61,6 +109,7 @@ template <typename LockT = Mutex>
 class LockGuard {
 public:
     explicit LockGuard(LockT& lock) noexcept : m_lock(lock) { m_lock.lock(); }
+    LockGuard(LockT& lock, AdoptLockT) noexcept : m_lock(lock) {}
     ~LockGuard() noexcept { m_lock.unlock(); }
 
     LockGuard(const LockGuard&) = delete;
@@ -70,12 +119,15 @@ private:
     LockT& m_lock;
 };
 
-// Movable RAII exclusive lock supporting explicit unlock/relock and CondVar waits.
+// Movable RAII exclusive lock supporting deferred/try/adopted locking, explicit unlock/relock, and CondVar waits.
 template <typename LockT = Mutex>
 class UniqueLock {
 public:
     UniqueLock() noexcept = default;
     explicit UniqueLock(LockT& lock) noexcept : m_lock(&lock), m_owns(true) { m_lock->lock(); }
+    UniqueLock(LockT& lock, DeferLockT) noexcept : m_lock(&lock), m_owns(false) {}
+    UniqueLock(LockT& lock, TryToLockT) noexcept : m_lock(&lock), m_owns(lock.try_lock()) {}
+    UniqueLock(LockT& lock, AdoptLockT) noexcept : m_lock(&lock), m_owns(true) {}
     ~UniqueLock() noexcept {
         if (m_owns && m_lock) m_lock->unlock();
     }
@@ -121,6 +173,13 @@ public:
         }
     }
 
+    LockT* release() noexcept {
+        LockT* out = m_lock;
+        m_lock = nullptr;
+        m_owns = false;
+        return out;
+    }
+
     [[nodiscard]] bool owns_lock() const noexcept { return m_owns; }
     [[nodiscard]] explicit operator bool() const noexcept { return m_owns; }
     [[nodiscard]] LockT* mutex() const noexcept { return m_lock; }
@@ -136,6 +195,9 @@ class SharedLock {
 public:
     SharedLock() noexcept = default;
     explicit SharedLock(LockT& lock) noexcept : m_lock(&lock), m_owns(true) { m_lock->lock_shared(); }
+    SharedLock(LockT& lock, DeferLockT) noexcept : m_lock(&lock), m_owns(false) {}
+    SharedLock(LockT& lock, TryToLockT) noexcept : m_lock(&lock), m_owns(lock.try_lock_shared()) {}
+    SharedLock(LockT& lock, AdoptLockT) noexcept : m_lock(&lock), m_owns(true) {}
     ~SharedLock() noexcept {
         if (m_owns && m_lock) m_lock->unlock_shared();
     }
@@ -181,6 +243,13 @@ public:
         }
     }
 
+    LockT* release() noexcept {
+        LockT* out = m_lock;
+        m_lock = nullptr;
+        m_owns = false;
+        return out;
+    }
+
     [[nodiscard]] bool owns_lock() const noexcept { return m_owns; }
     [[nodiscard]] explicit operator bool() const noexcept { return m_owns; }
     [[nodiscard]] LockT* mutex() const noexcept { return m_lock; }
@@ -210,14 +279,14 @@ public:
     }
 
     template <typename Pred>
-    void wait(Mutex& m, Pred&& pred) {
+    void wait(Mutex& m, Pred&& pred) noexcept(noexcept(pred())) {
         while (!pred()) {
             wait(m);
         }
     }
 
     template <typename Pred>
-    void wait(UniqueLock<Mutex>& lock, Pred&& pred) {
+    void wait(UniqueLock<Mutex>& lock, Pred&& pred) noexcept(noexcept(pred())) {
         KEEL_ASSERT(lock.owns_lock() && lock.mutex() != nullptr);
         wait(*lock.mutex(), keel::forward<Pred>(pred));
     }
@@ -231,7 +300,7 @@ public:
     }
 
     template <typename Pred>
-    [[nodiscard]] bool wait_for_ms(Mutex& m, u64 timeout_ms, Pred&& pred) {
+    [[nodiscard]] bool wait_for_ms(Mutex& m, u64 timeout_ms, Pred&& pred) noexcept(noexcept(pred())) {
         if (pred()) return true;
         if (timeout_ms == 0) return false;
         const u64 start = monotonic_ns();
@@ -249,7 +318,7 @@ public:
     }
 
     template <typename Pred>
-    [[nodiscard]] bool wait_for_ms(UniqueLock<Mutex>& lock, u64 timeout_ms, Pred&& pred) {
+    [[nodiscard]] bool wait_for_ms(UniqueLock<Mutex>& lock, u64 timeout_ms, Pred&& pred) noexcept(noexcept(pred())) {
         KEEL_ASSERT(lock.owns_lock() && lock.mutex() != nullptr);
         return wait_for_ms(*lock.mutex(), timeout_ms, keel::forward<Pred>(pred));
     }
@@ -258,8 +327,9 @@ public:
     void notify_all() noexcept;
 
 private:
-    static constexpr usize kStorageSize = 64;
-    alignas(8) u8 m_storage[kStorageSize]{};
+    static constexpr usize kStorageSize = detail::kCondVarStorageSize;
+    static constexpr usize kStorageAlign = detail::kSyncStorageAlign;
+    alignas(kStorageAlign) u8 m_storage[kStorageSize]{};
 };
 
 // Cross-platform manual-reset or auto-reset signaling event.
@@ -327,7 +397,8 @@ public:
     void release(i64 update = 1) noexcept {
         if (update <= 0) return;
         LockGuard<Mutex> guard(m_mutex);
-        m_count += update;
+        const i64 room = Limits<i64>::kMax - m_count;
+        m_count = (update > room) ? Limits<i64>::kMax : (m_count + update);
         if (update == 1) {
             m_cv.notify_one();
         } else {
@@ -365,62 +436,71 @@ private:
     i64 m_count = 0;
 };
 
-// Thread-safe one-time initialization flag (lock-free fast path after completion).
+// Thread-safe 4-byte one-time initialization flag (`constexpr` constructible and trivially destructible,
+// safe for static/global storage without static initialization or destruction order hazards).
 class OnceFlag {
 public:
-    OnceFlag() noexcept = default;
+    constexpr OnceFlag() noexcept = default;
+    ~OnceFlag() noexcept = default;
 
     OnceFlag(const OnceFlag&) = delete;
     OnceFlag& operator=(const OnceFlag&) = delete;
+    OnceFlag(OnceFlag&&) = delete;
+    OnceFlag& operator=(OnceFlag&&) = delete;
 
     [[nodiscard]] bool is_done() const noexcept { return m_state.load(MemoryOrder::Acquire) == kDone; }
 
 private:
-    template <typename Fn> friend void call_once(OnceFlag& flag, Fn&& fn);
+    template <typename Fn> friend void call_once(OnceFlag& flag, Fn&& fn) noexcept(noexcept(fn()));
 
-    static constexpr u32 kUninit = 0;
-    static constexpr u32 kRunning = 1;
-    static constexpr u32 kDone = 2;
+    static constexpr u32 kUninit = 0u;
+    static constexpr u32 kRunning = 1u;
+    static constexpr u32 kWaiting = 2u;
+    static constexpr u32 kDone = 3u;
 
     Atomic<u32> m_state{kUninit};
-    Mutex m_mutex;
-    CondVar m_cv;
 };
 
 // Invokes `fn()` exactly once across all threads sharing `flag`.
-// If `fn()` throws an exception, another caller may retry initialization.
+// Uncontended initialization runs completely lock-free; contending callers park on an internal striped wait table.
+// If `fn()` throws an exception, waiting/subsequent callers safely retry initialization.
 template <typename Fn>
-void call_once(OnceFlag& flag, Fn&& fn) {
+void call_once(OnceFlag& flag, Fn&& fn) noexcept(noexcept(fn())) {
     if (flag.m_state.load(MemoryOrder::Acquire) == OnceFlag::kDone) {
         return;
     }
-    UniqueLock<Mutex> lock(flag.m_mutex);
     for (;;) {
-        const u32 st = flag.m_state.load(MemoryOrder::Acquire);
+        u32 st = flag.m_state.load(MemoryOrder::Acquire);
         if (st == OnceFlag::kDone) return;
         if (st == OnceFlag::kUninit) {
-            flag.m_state.store(OnceFlag::kRunning, MemoryOrder::Release);
-            lock.unlock();
+            if (flag.m_state.compare_exchange_strong(
+                    st, OnceFlag::kRunning, MemoryOrder::AcqRel, MemoryOrder::Acquire)) {
 #if defined(__cpp_exceptions)
-            try {
-                fn();
-            } catch (...) {
-                lock.lock();
-                flag.m_state.store(OnceFlag::kUninit, MemoryOrder::Release);
-                flag.m_cv.notify_all();
-                throw;
-            }
+                if constexpr (!noexcept(fn())) {
+                    try {
+                        fn();
+                    } catch (...) {
+                        const u32 prev = flag.m_state.exchange(OnceFlag::kUninit, MemoryOrder::AcqRel);
+                        if (prev == OnceFlag::kWaiting) {
+                            detail::once_flag_wake(flag.m_state);
+                        }
+                        throw;
+                    }
+                } else {
+                    fn();
+                }
 #else
-            fn();
+                fn();
 #endif
-            lock.lock();
-            flag.m_state.store(OnceFlag::kDone, MemoryOrder::Release);
-            flag.m_cv.notify_all();
-            return;
+                const u32 prev = flag.m_state.exchange(OnceFlag::kDone, MemoryOrder::AcqRel);
+                if (prev == OnceFlag::kWaiting) {
+                    detail::once_flag_wake(flag.m_state);
+                }
+                return;
+            }
+            if (st == OnceFlag::kDone) return;
         }
-        flag.m_cv.wait(lock, [&flag]() noexcept {
-            return flag.m_state.load(MemoryOrder::Acquire) != OnceFlag::kRunning;
-        });
+        detail::once_flag_wait(flag.m_state);
     }
 }
 
