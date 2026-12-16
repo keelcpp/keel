@@ -140,6 +140,27 @@ public:
         return out;
     }
 
+    template <typename U = T, typename... Args>
+        requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
+                 IsConstructible<RemoveCv<U>, Args...>)
+    [[nodiscard]] static UniquePtr make_in(Allocator* alloc, Args&&... args) {
+        using CleanU = RemoveCv<U>;
+        Allocator* a = alloc ? alloc : default_allocator();
+        void* mem = a->alloc_bytes(sizeof(CleanU), alignof(CleanU));
+        detail::RawSmartPtrGuard guard{a, mem, sizeof(CleanU), alignof(CleanU)};
+        CleanU* obj = ::new (mem) CleanU(keel::forward<Args>(args)...);
+        guard.disarm();
+        U* qualified = obj;
+        return UniquePtr(qualified, a);
+    }
+
+    template <typename U = T, typename... Args>
+        requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
+                 IsConstructible<RemoveCv<U>, Args...>)
+    [[nodiscard]] static UniquePtr make(Args&&... args) {
+        return make_in<U>(default_allocator(), keel::forward<Args>(args)...);
+    }
+
     ~UniquePtr() noexcept { reset(); }
 
     UniquePtr(const UniquePtr&) = delete;
@@ -272,17 +293,11 @@ private:
 };
 
 template <typename T, typename... Args> [[nodiscard]] UniquePtr<T> make_unique_in(Allocator* alloc, Args&&... args) {
-    using CleanT = RemoveCv<T>;
-    Allocator* a = alloc ? alloc : default_allocator();
-    void* mem = a->alloc_bytes(sizeof(CleanT), alignof(CleanT));
-    detail::RawSmartPtrGuard guard{a, mem, sizeof(CleanT), alignof(CleanT)};
-    CleanT* obj = ::new (mem) CleanT(keel::forward<Args>(args)...);
-    guard.disarm();
-    return UniquePtr<T>(obj, a);
+    return UniquePtr<T>::template make_in<T>(alloc, keel::forward<Args>(args)...);
 }
 
 template <typename T, typename... Args> [[nodiscard]] UniquePtr<T> make_unique(Args&&... args) {
-    return make_unique_in<T>(default_allocator(), keel::forward<Args>(args)...);
+    return UniquePtr<T>::template make<T>(keel::forward<Args>(args)...);
 }
 
 // Thread-safe atomic reference-counted smart pointer (single-allocation via make_arc<T>).
@@ -290,6 +305,38 @@ template <typename T> class KEEL_LIFETIME_OWNER Arc {
 public:
     constexpr Arc() noexcept = default;
     constexpr Arc(decltype(nullptr)) noexcept {}
+
+    template <typename U = T, typename... Args>
+        requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
+                 IsConstructible<RemoveCv<U>, Args...>)
+    [[nodiscard]] static Arc make_in(Allocator* alloc, Args&&... args) {
+        using CleanU = RemoveCv<U>;
+        using Node = detail::ArcInlineNode<CleanU>;
+        Allocator* a = alloc ? alloc : default_allocator();
+        void* mem = a->alloc_bytes(sizeof(Node), alignof(Node));
+        detail::RawSmartPtrGuard guard{a, mem, sizeof(Node), alignof(Node)};
+        auto* node = ::new (mem) Node{};
+        node->refs = 1;
+        node->alloc = a;
+        node->destroy_and_free = +[](detail::ArcControlBlock* base) noexcept {
+            auto* self = static_cast<Node*>(base);
+            self->ptr()->~CleanU();
+            Allocator* ca = self->alloc;
+            self->~Node();
+            ca->free_bytes(self, sizeof(Node), alignof(Node));
+        };
+        CleanU* obj = ::new (node->storage) CleanU(keel::forward<Args>(args)...);
+        guard.disarm();
+        U* qualified = obj;
+        return Arc(qualified, node);
+    }
+
+    template <typename U = T, typename... Args>
+        requires(!IsReference<U> && !IsArray<U> && IsConvertible<U*, T*> &&
+                 IsConstructible<RemoveCv<U>, Args...>)
+    [[nodiscard]] static Arc make(Args&&... args) {
+        return make_in<U>(default_allocator(), keel::forward<Args>(args)...);
+    }
 
     template <typename U>
         requires IsConvertible<U*, T*>
@@ -478,9 +525,6 @@ public:
 private:
     template <typename> friend class Arc;
 
-    template <typename U, typename... Args>
-    friend Arc<U> make_arc_in(Allocator* alloc, Args&&... args);
-
     constexpr Arc(T* ptr, detail::ArcControlBlock* cb) noexcept : m_ptr(ptr), m_cb(cb) {}
 
     T* m_ptr = nullptr;
@@ -488,28 +532,11 @@ private:
 };
 
 template <typename T, typename... Args> [[nodiscard]] Arc<T> make_arc_in(Allocator* alloc, Args&&... args) {
-    using CleanT = RemoveCv<T>;
-    using Node = detail::ArcInlineNode<CleanT>;
-    Allocator* a = alloc ? alloc : default_allocator();
-    void* mem = a->alloc_bytes(sizeof(Node), alignof(Node));
-    detail::RawSmartPtrGuard guard{a, mem, sizeof(Node), alignof(Node)};
-    auto* node = ::new (mem) Node{};
-    node->refs = 1;
-    node->alloc = a;
-    node->destroy_and_free = +[](detail::ArcControlBlock* base) noexcept {
-        auto* self = static_cast<Node*>(base);
-        self->ptr()->~CleanT();
-        Allocator* ca = self->alloc;
-        self->~Node();
-        ca->free_bytes(self, sizeof(Node), alignof(Node));
-    };
-    CleanT* obj = ::new (node->storage) CleanT(keel::forward<Args>(args)...);
-    guard.disarm();
-    return Arc<T>(obj, node);
+    return Arc<T>::template make_in<T>(alloc, keel::forward<Args>(args)...);
 }
 
 template <typename T, typename... Args> [[nodiscard]] Arc<T> make_arc(Args&&... args) {
-    return make_arc_in<T>(default_allocator(), keel::forward<Args>(args)...);
+    return Arc<T>::template make<T>(keel::forward<Args>(args)...);
 }
 
 #if defined(_MSC_VER)
@@ -606,7 +633,6 @@ public:
 
     [[nodiscard]] T* get() const noexcept { return m_ptr; }
     [[nodiscard]] explicit operator bool() const noexcept { return m_ptr != nullptr; }
-    [[nodiscard]] bool empty() const noexcept { return m_ptr == nullptr; }
     [[nodiscard]] static constexpr usize inline_capacity() noexcept { return N; }
     [[nodiscard]] static constexpr usize inline_alignment() noexcept { return Align; }
 
@@ -687,19 +713,11 @@ private:
 
 template <typename U, typename... Args>
     requires(!IsReference<U> && !IsArray<U> && !IsSame<RemoveCv<U>, void> && IsConstructible<RemoveCv<U>, Args...>)
-[[nodiscard]] auto make_fixed(Args&&... args) noexcept(__is_nothrow_constructible(RemoveCv<U>, Args...)) {
+[[nodiscard]] auto make_fixed_ptr(Args&&... args) noexcept(__is_nothrow_constructible(RemoveCv<U>, Args...)) {
     using CleanU = RemoveCv<U>;
     constexpr usize kCap = sizeof(CleanU) > 0 ? sizeof(CleanU) : 1;
     constexpr usize kAlign = alignof(CleanU) > kDefaultAlign ? alignof(CleanU) : kDefaultAlign;
     return FixedPtr<U, kCap, kAlign>(kInPlaceType<U>, keel::forward<Args>(args)...);
-}
-
-template <typename Base, typename Derived, usize N = 48, usize Align = kDefaultAlign, typename... Args>
-    requires(!IsReference<Derived> && !IsArray<Derived> && IsConvertible<Derived*, Base*> &&
-             IsConstructible<RemoveCv<Derived>, Args...>)
-[[nodiscard]] FixedPtr<Base, N, Align> make_fixed_as(Args&&... args) noexcept(
-    __is_nothrow_constructible(RemoveCv<Derived>, Args...)) {
-    return FixedPtr<Base, N, Align>(kInPlaceType<Derived>, keel::forward<Args>(args)...);
 }
 
 // Small-buffer optimized polymorphic exclusive smart pointer: stores concrete types <= N bytes
@@ -892,7 +910,6 @@ public:
     [[nodiscard]] T* get() const noexcept { return m_ptr; }
     [[nodiscard]] Allocator* allocator() const noexcept { return m_alloc; }
     [[nodiscard]] explicit operator bool() const noexcept { return m_ptr != nullptr; }
-    [[nodiscard]] bool empty() const noexcept { return m_ptr == nullptr; }
     [[nodiscard]] bool is_inline() const noexcept { return m_ptr == nullptr || m_inline_ops != nullptr; }
     [[nodiscard]] static constexpr usize inline_capacity() noexcept { return N; }
     [[nodiscard]] static constexpr usize inline_alignment() noexcept { return Align; }
@@ -1064,28 +1081,14 @@ private:
 
 template <typename U, usize N = 48, usize Align = kDefaultAlign, typename... Args>
     requires(!IsReference<U> && !IsArray<U> && !IsSame<RemoveCv<U>, void> && IsConstructible<RemoveCv<U>, Args...>)
-[[nodiscard]] SmallPtr<U, N, Align> make_small_in(Allocator* alloc, Args&&... args) {
+[[nodiscard]] SmallPtr<U, N, Align> make_small_ptr_in(Allocator* alloc, Args&&... args) {
     return SmallPtr<U, N, Align>(alloc, kInPlaceType<U>, keel::forward<Args>(args)...);
 }
 
 template <typename U, usize N = 48, usize Align = kDefaultAlign, typename... Args>
     requires(!IsReference<U> && !IsArray<U> && !IsSame<RemoveCv<U>, void> && IsConstructible<RemoveCv<U>, Args...>)
-[[nodiscard]] SmallPtr<U, N, Align> make_small(Args&&... args) {
+[[nodiscard]] SmallPtr<U, N, Align> make_small_ptr(Args&&... args) {
     return SmallPtr<U, N, Align>(kInPlaceType<U>, keel::forward<Args>(args)...);
-}
-
-template <typename Base, typename Derived, usize N = 48, usize Align = kDefaultAlign, typename... Args>
-    requires(!IsReference<Derived> && !IsArray<Derived> && IsConvertible<Derived*, Base*> &&
-             IsConstructible<RemoveCv<Derived>, Args...>)
-[[nodiscard]] SmallPtr<Base, N, Align> make_small_as_in(Allocator* alloc, Args&&... args) {
-    return SmallPtr<Base, N, Align>(alloc, kInPlaceType<Derived>, keel::forward<Args>(args)...);
-}
-
-template <typename Base, typename Derived, usize N = 48, usize Align = kDefaultAlign, typename... Args>
-    requires(!IsReference<Derived> && !IsArray<Derived> && IsConvertible<Derived*, Base*> &&
-             IsConstructible<RemoveCv<Derived>, Args...>)
-[[nodiscard]] SmallPtr<Base, N, Align> make_small_as(Args&&... args) {
-    return SmallPtr<Base, N, Align>(kInPlaceType<Derived>, keel::forward<Args>(args)...);
 }
 
 template <typename T> struct Hash<UniquePtr<T>> {

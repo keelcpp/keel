@@ -4634,7 +4634,7 @@ void test_fixed_and_small_ptr() {
     static_assert(FixedPtr<PolyBase, 48>::inline_capacity() == 48);
     static_assert(SmallPtr<PolyBase, 48>::inline_capacity() == 48);
     static_assert(sizeof(FixedPtr<PolyBase, 48, 16>) == 64);
-    TEST_CHECK(!kEmptyFixed && kEmptyFixed.empty() && kEmptyFixed == nullptr && nullptr == kNullFixed);
+    TEST_CHECK(!kEmptyFixed && kEmptyFixed == nullptr && nullptr == kNullFixed);
 
     // 2. Guaranteed in-place RVO (0 moves) + 2-step multiple-inheritance upcast + const upcast
     FinalMultiDerived::live_count = 0;
@@ -4689,7 +4689,7 @@ void test_fixed_and_small_ptr() {
     // 3. Non-virtual base destructor safety in FixedPtr and SmallPtr (inline & heap)
     NonVirtualDerived::dtor_calls = 0;
     {
-        auto fx = make_fixed_as<NonVirtualBase, NonVirtualDerived, 32>(19, 999);
+        auto fx = FixedPtr<NonVirtualBase, 32>::make<NonVirtualDerived>(19, 999);
         TEST_CHECK(fx && fx->base_tag == 19);
     }
     TEST_CHECK(NonVirtualDerived::dtor_calls == 1);
@@ -4717,7 +4717,7 @@ void test_fixed_and_small_ptr() {
         TEST_CHECK(!s1 && s2 && s2.is_inline() && s2->kind() == 77); // NOLINT(bugprone-use-after-move)
         TEST_CHECK(inline_stats.alloc_calls == 0);
 
-        auto fx = make_fixed<PolyDerived>(88);
+        auto fx = make_fixed_ptr<PolyDerived>(88);
         s2 = keel::move(fx);
         TEST_CHECK(!fx && s2 && s2.is_inline() && s2->kind() == 88); // NOLINT(bugprone-use-after-move)
         TEST_CHECK(inline_stats.alloc_calls == 0);
@@ -4744,7 +4744,7 @@ void test_fixed_and_small_ptr() {
         TEST_CHECK(sm_simd && !sm_simd.is_inline() && sm_simd->kind() == 120);
         TEST_CHECK(special_stats.last_align == 64);
 
-        auto sm_big = make_small_as_in<PolyBase, BigHeapDerived, 48>(&special_alloc, 100);
+        auto sm_big = SmallPtr<PolyBase, 48>::make_in<BigHeapDerived>(&special_alloc, 100);
         TEST_CHECK(sm_big && !sm_big.is_inline() && sm_big->kind() == 111);
 
         imm_moved.reset();
@@ -4790,8 +4790,13 @@ void test_fixed_and_small_ptr() {
 
         TEST_CHECK(accept_small(keel::move(s_inline)) == 555);
         TEST_CHECK(uq_stats.free_calls == 2 && uq_stats.bytes_live == 0);
-        TEST_CHECK(accept_small(make_unique<PolyDerived>(777)) == 777);
-        TEST_CHECK(accept_small(make_fixed<PolyDerived>(888)) == 888);
+        TEST_CHECK(accept_small(UniquePtr<PolyBase>::make<PolyDerived>(777)) == 777);
+        TEST_CHECK(accept_small(make_fixed_ptr<PolyDerived>(888)) == 888);
+        TEST_CHECK(accept_small(make_small_ptr<PolyDerived>(999)) == 999);
+        TEST_CHECK(accept_small(make_small_ptr_in<PolyDerived>(&uq_alloc, 444)) == 444);
+        TEST_CHECK(uq_stats.alloc_calls == 2 && uq_stats.bytes_live == 0);
+        auto arc_poly = Arc<PolyBase>::make<PolyDerived>(333);
+        TEST_CHECK(arc_poly && arc_poly->kind() == 333 && arc_poly.use_count() == 1);
 
         auto fx_a = FixedPtr<PolyBase, 48>::make<PolyDerived>(11);
         auto fx_b = FixedPtr<PolyBase, 48>::make<PolyDerived>(22);
