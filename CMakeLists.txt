@@ -8,6 +8,24 @@ option(KEEL_NO_EXCEPTIONS_RTTI "Compile keel without C++ exceptions and RTTI" OF
 option(KEEL_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_BUILD_TESTS "Build keel unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_BUILD_BENCHMARKS "Build keel benchmarks against std" ${PROJECT_IS_TOP_LEVEL})
+set(KEEL_MEM_DIAG_DEFAULT "OFF" CACHE STRING
+    "Default startup memory diagnostics mode (OFF, TELEMETRY, SAMPLED, FULL, GUARD)")
+set_property(CACHE KEEL_MEM_DIAG_DEFAULT PROPERTY STRINGS OFF TELEMETRY SAMPLED FULL GUARD)
+
+string(TOUPPER "${KEEL_MEM_DIAG_DEFAULT}" _KEEL_MEM_DIAG_UPPER)
+if(_KEEL_MEM_DIAG_UPPER STREQUAL "OFF" OR _KEEL_MEM_DIAG_UPPER STREQUAL "0")
+    set(_KEEL_MEM_DIAG_MODE_NUM 0)
+elseif(_KEEL_MEM_DIAG_UPPER STREQUAL "TELEMETRY" OR _KEEL_MEM_DIAG_UPPER STREQUAL "1")
+    set(_KEEL_MEM_DIAG_MODE_NUM 1)
+elseif(_KEEL_MEM_DIAG_UPPER STREQUAL "SAMPLED" OR _KEEL_MEM_DIAG_UPPER STREQUAL "GWP" OR _KEEL_MEM_DIAG_UPPER STREQUAL "2")
+    set(_KEEL_MEM_DIAG_MODE_NUM 2)
+elseif(_KEEL_MEM_DIAG_UPPER STREQUAL "FULL" OR _KEEL_MEM_DIAG_UPPER STREQUAL "FULLVERIFY" OR _KEEL_MEM_DIAG_UPPER STREQUAL "3")
+    set(_KEEL_MEM_DIAG_MODE_NUM 3)
+elseif(_KEEL_MEM_DIAG_UPPER STREQUAL "GUARD" OR _KEEL_MEM_DIAG_UPPER STREQUAL "GUARDPAGE" OR _KEEL_MEM_DIAG_UPPER STREQUAL "4")
+    set(_KEEL_MEM_DIAG_MODE_NUM 4)
+else()
+    message(FATAL_ERROR "Invalid KEEL_MEM_DIAG_DEFAULT='${KEEL_MEM_DIAG_DEFAULT}' (expected OFF, TELEMETRY, SAMPLED, FULL, or GUARD)")
+endif()
 
 if(KEEL_UNITY_BUILD)
     set(KEEL_SOURCES src/keel_unity.cpp)
@@ -19,6 +37,7 @@ else()
         src/math.cpp
         src/complex.cpp
         src/memory.cpp
+        src/memory_diag.cpp
         src/utf8.cpp
         src/number.cpp
         src/format.cpp
@@ -42,6 +61,31 @@ endif()
 
 add_library(keel STATIC ${KEEL_SOURCES})
 add_library(keel::keel ALIAS keel)
+target_compile_definitions(keel PRIVATE KEEL_MEM_DIAG_DEFAULT_MODE=${_KEEL_MEM_DIAG_MODE_NUM})
+
+# Opt-in global `::operator new` / `::operator delete` interception target for standalone executables & tests.
+# Linked as direct object files so C++ linkers deterministically override weak CRT operators without archive stripping.
+add_library(keel_global_new_obj OBJECT src/global_new_override.cpp)
+target_link_libraries(keel_global_new_obj PRIVATE keel::keel)
+target_compile_features(keel_global_new_obj PUBLIC cxx_std_20)
+set_target_properties(keel_global_new_obj PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+)
+if(KEEL_WARNINGS_AS_ERRORS)
+    if(MSVC)
+        target_compile_options(keel_global_new_obj PRIVATE /W4 /WX /utf-8)
+    else()
+        target_compile_options(keel_global_new_obj PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+endif()
+
+add_library(keel_global_new_override INTERFACE)
+add_library(keel::global_new_override ALIAS keel_global_new_override)
+target_sources(keel_global_new_override INTERFACE $<TARGET_OBJECTS:keel_global_new_obj>)
+target_link_libraries(keel_global_new_override INTERFACE keel::keel)
 
 if(NOT WIN32 AND NOT EMSCRIPTEN)
     set(THREADS_PREFER_PTHREAD_FLAG ON)
@@ -88,7 +132,7 @@ keel_enforce_guidelines(keel
     EXCLUDE_FILES
         "/include/keel/core\\.h$"
         "/include/keel/interop_std\\.h$"
-        "/src/(atomic|core|dynlib|env|fs|fs_watch|io|math|memory|mmap|os_random|os_signal|process|sync|sysinfo|thread|thread_pool|time)\\.cpp$"
+        "/src/(atomic|core|dynlib|env|fs|fs_watch|global_new_override|io|math|memory|memory_diag|mmap|os_random|os_signal|process|sync|sysinfo|thread|thread_pool|time)\\.cpp$"
     STANDALONE_HEADERS OFF
     WARNINGS ON
     WARNINGS_AS_ERRORS ${KEEL_WARNINGS_AS_ERRORS}
@@ -103,6 +147,7 @@ keel_enforce_guidelines(keel_os_stl_guard
     BAN_RAW_FLOATS OFF
     BAN_ARITHMETIC_STATIC_CAST OFF
     BAN_VOID_CAST OFF
+    BAN_RAW_NEW_DELETE OFF
     SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
     FORBID_HEADERS
         algorithm any array atomic barrier bit bitset charconv chrono compare complex concepts
@@ -119,10 +164,11 @@ add_dependencies(keel keel_os_stl_guard_keel_guidelines)
 
 # Install & package support (`find_package(keel)`)
 include(CMakePackageConfigHelpers)
-install(TARGETS keel EXPORT keelTargets
+install(TARGETS keel keel_global_new_obj keel_global_new_override EXPORT keelTargets
     ARCHIVE DESTINATION lib
     LIBRARY DESTINATION lib
     RUNTIME DESTINATION bin
+    OBJECTS DESTINATION lib/keel_objects
 )
 install(DIRECTORY include/keel DESTINATION include)
 install(EXPORT keelTargets
@@ -166,6 +212,23 @@ if(KEEL_BUILD_TESTS)
     )
 
     add_test(NAME test_keel COMMAND test_keel)
+
+    add_executable(test_global_new_override tests/test_global_new_override.cpp)
+    target_link_libraries(test_global_new_override PRIVATE keel::global_new_override)
+    keel_enforce_guidelines(test_global_new_override
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST OFF
+        BAN_VOID_CAST ALL
+        BAN_RAW_NEW_DELETE OFF
+        ALLOW_STDEXCEPT OFF
+        ALLOW_HEADERS new
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_WARNINGS_AS_ERRORS}
+    )
+    add_test(NAME test_global_new_override COMMAND test_global_new_override)
 
     string(REPLACE ";" "|" KEEL_STD_INC_JOINED "${CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES}")
     add_test(

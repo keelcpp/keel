@@ -124,6 +124,9 @@ struct Allocator {
     }
 };
 
+// Raw unintercepted OS heap allocator (`_aligned_malloc` on Win32, `malloc`/`posix_memalign` on POSIX).
+[[nodiscard]] Allocator* system_allocator() noexcept;
+
 [[nodiscard]] Allocator* default_allocator() noexcept;
 void set_default_allocator(Allocator* alloc) noexcept;
 

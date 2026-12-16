@@ -2,6 +2,7 @@
 #include "keel/error.h"
 #include "keel/hash.h"
 #include "keel/io.h"
+#include "keel/memory_diag.h"
 #include "keel/number.h"
 
 #include <cstdlib>
@@ -20,6 +21,11 @@ namespace detail {
     const usize n = format_i64(line, line_buf, sizeof(line_buf));
     stderr_write(StringRef(line_buf, n));
     stderr_write("\n");
+    const StackTrace st = capture_stack_trace(1u);
+    if (!st.empty()) {
+        stderr_write("  Callstack:\n");
+        format_stack_trace(st.as_ref(), [](StringRef chunk) noexcept { stderr_write(chunk); });
+    }
     stderr_flush();
 #if defined(_WIN32) && defined(_MSC_VER)
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);

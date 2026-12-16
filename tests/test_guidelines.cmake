@@ -789,4 +789,94 @@ if(NOT RES_VO EQUAL 0)
     message(FATAL_ERROR "Case 13d (BAN_VOID_CAST OFF) unexpectedly failed:\n${OUT_VO}\n${ERR_VO}")
 endif()
 
+# ---------------------------------------------------------------------------
+# Case 14: BAN_RAW_NEW_DELETE allows placement new & `= delete;`, rejects raw new/delete & platform allocs
+# ---------------------------------------------------------------------------
+file(WRITE "${WORK_DIR}/include/myproj/new_clean.hpp"
+"#pragma once
+#include <new>
+#include <keel/core.h>
+
+struct PlacementOk {
+    PlacementOk() = default;
+    PlacementOk(const PlacementOk&) = delete;
+    PlacementOk& operator=(const PlacementOk&) =
+        delete;
+    static void* operator new(keel::usize) = delete;
+    static void* operator new[](keel::usize) noexcept = delete;
+    static void operator delete(void*) noexcept = delete;
+    static void operator delete[](void*) =
+        delete;
+
+    static PlacementOk* construct_at(void* mem) noexcept {
+        keel::usize new_cap = 1;
+        bool is_deleted = false;
+        keel::unused(new_cap, is_deleted);
+        return ::new (mem) PlacementOk();
+    }
+};
+")
+
+file(WRITE "${WORK_DIR}/src/new_bad.cpp"
+"#include <myproj/new_clean.hpp>
+
+void bad_allocs() {
+    auto* p = new keel::i32(1);
+    auto* arr = new keel::i32[8];
+    delete p;
+    delete[] arr;
+    void* raw = _aligned_malloc(64, 64);
+    _aligned_free(raw);
+}
+struct BadCustomNew {
+    static void* operator new(keel::usize sz) { return nullptr; }
+};
+")
+
+file(WRITE "${WORK_DIR}/cfg_new_clean.cmake"
+"set(KG_TARGET \"test_new_clean\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_BAN_RAW_NEW_DELETE \"ALL\")
+set(KG_ALLOW_HEADERS \"new\")
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES \"${WORK_DIR}/include/myproj/new_clean.hpp\")
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_new_clean.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_NC ERROR_VARIABLE ERR_NC RESULT_VARIABLE RES_NC
+)
+if(NOT RES_NC EQUAL 0)
+    message(FATAL_ERROR "Case 14a (placement new + = delete clean) failed:\n${OUT_NC}\n${ERR_NC}")
+endif()
+
+file(WRITE "${WORK_DIR}/cfg_new_bad.cmake"
+"set(KG_TARGET \"test_new_bad\")
+set(KG_SCOPE \"ALL\")
+set(KG_BAN_STL ON)
+set(KG_BAN_RAW_INTS \"ALL\")
+set(KG_ALLOW_HEADERS \"new\")
+set(KG_SOURCE_ROOT \"${WORK_DIR}\")
+set(KG_BINARY_DIR \"${WORK_DIR}/bin\")
+set(KG_ALLOWED_ANGLE_PREFIXES \"keel/;myproj/\")
+set(KG_FILES \"${WORK_DIR}/src/new_bad.cpp\")
+")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DCONFIG_FILE=${WORK_DIR}/cfg_new_bad.cmake" "-DRUN_STANDALONE_HEADERS=OFF" -P "${CHECK_SCRIPT}"
+    OUTPUT_VARIABLE OUT_NB ERROR_VARIABLE ERR_NB RESULT_VARIABLE RES_NB
+)
+set(COMBINED_NB "${OUT_NB}\n${ERR_NB}")
+if(RES_NB EQUAL 0)
+    message(FATAL_ERROR "Case 14b (BAN_RAW_NEW_DELETE) unexpectedly passed!")
+endif()
+foreach(NEED IN ITEMS "src/new_bad.cpp:4:" "src/new_bad.cpp:5:" "src/new_bad.cpp:6:" "src/new_bad.cpp:7:" "src/new_bad.cpp:8:" "src/new_bad.cpp:9:" "src/new_bad.cpp:12:")
+    string(FIND "${COMBINED_NB}" "${NEED}" NPOS)
+    if(NPOS EQUAL -1)
+        message(FATAL_ERROR "Case 14b missing expected diagnostic '${NEED}':\n${COMBINED_NB}")
+    endif()
+endforeach()
+
 message(STATUS "All KeelGuidelines self-tests passed.")

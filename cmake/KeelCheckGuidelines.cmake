@@ -73,6 +73,20 @@ else()
     endif()
 endif()
 
+# Normalize KG_BAN_RAW_NEW_DELETE to ALL / HEADERS_ONLY / OFF
+if(NOT DEFINED KG_BAN_RAW_NEW_DELETE)
+    set(_BAN_RAW_NEW_MODE "ALL")
+else()
+    string(TOUPPER "${KG_BAN_RAW_NEW_DELETE}" _BRN_UPPER)
+    if(_BRN_UPPER STREQUAL "ON" OR _BRN_UPPER STREQUAL "TRUE" OR _BRN_UPPER STREQUAL "1" OR _BRN_UPPER STREQUAL "ALL")
+        set(_BAN_RAW_NEW_MODE "ALL")
+    elseif(_BRN_UPPER STREQUAL "HEADERS_ONLY")
+        set(_BAN_RAW_NEW_MODE "HEADERS_ONLY")
+    else()
+        set(_BAN_RAW_NEW_MODE "OFF")
+    endif()
+endif()
+
 # Normalize KG_BAN_PLATFORM_MACROS to ALL / HEADERS_ONLY / OFF (defaults to OFF for OS-abstraction layers)
 if(NOT DEFINED KG_BAN_PLATFORM_MACROS)
     set(_BAN_PLAT_MACROS_MODE "OFF")
@@ -469,7 +483,10 @@ set(FORBIDDEN_USING_NS_STD_REGEX
     "(^|[^A-Za-z0-9_])using[ \t]+namespace[ \t]+(::[ \t]*)?std([^A-Za-z0-9_]|$)"
 )
 set(FORBIDDEN_C_STDLIB_CALL_REGEX
-    "(^|[^A-Za-z0-9_.:>])(::[ \t]*)?(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
+    "(^|[^A-Za-z0-9_.:>])(::[ \t]*)?(malloc|calloc|realloc|free|_aligned_malloc|_aligned_realloc|_aligned_free|aligned_alloc|posix_memalign|memalign|valloc|pvalloc|strdup|_strdup|strndup|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
+)
+set(FORBIDDEN_RAW_NEW_DELETE_REGEX
+    "(^|[^A-Za-z0-9_])(new|delete)([^A-Za-z0-9_]|$)"
 )
 set(FORBIDDEN_ARITH_STATIC_CAST_REGEX
     "(^|[^A-Za-z0-9_])static_cast[ \t]*<[ \t]*(const[ \t]+)?(keel::)?(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize|f32|f64)[ \t]*>"
@@ -518,8 +535,35 @@ function(keel_strip_c_void_param_lists INPUT_TEXT OUT_VAR)
     set(${OUT_VAR} "${_STRIPPED}" PARENT_SCOPE)
 endfunction()
 
+# Strip `#include <new>`, deleted function/operator specifiers `= delete;`, and true placement `new (ptr) T`
+# while preserving raw allocating `new`, `new[]`, `new (std::nothrow)`, `operator new`, `delete`, and `delete[]`.
+function(keel_strip_allowed_new_delete INPUT_TEXT OUT_VAR)
+    set(_S "${INPUT_TEXT}")
+    string(REGEX REPLACE "(^|\n)[ \t]*#[ \t]*include[ \t]*<[^>]*>" "\\1 " _S "${_S}")
+    string(REGEX REPLACE
+        "operator[ \t]+(new|delete)([ \t]*\\[[ \t]*\\])?[ \t]*\\([^;\n{}]*\\)[ \t]*(noexcept([ \t]*\\([^)]*\\))?[ \t]*)?=[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;"
+        "keel_deleted_alloc_op();"
+        _S
+        "${_S}"
+    )
+    string(REGEX REPLACE
+        "operator[ \t]+(new|delete)([ \t]*\\[[ \t]*\\])?[ \t]*\\([^;\n{}]*\\)[ \t]*(noexcept([ \t]*\\([^)]*\\))?[ \t]*)?=[ \t]*(\r?\n)[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;"
+        "keel_deleted_alloc_op() = 0;\\6;"
+        _S
+        "${_S}"
+    )
+    string(REGEX REPLACE "=[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;" "= 0;" _S "${_S}")
+    string(REGEX REPLACE "=[ \t]*(\r?\n)[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;" "= 0;\\1;" _S "${_S}")
+    string(REGEX REPLACE "(^|[^A-Za-z0-9_])(::[ \t]*)?new[ \t]*\\([ \t]*(::[ \t]*)?(std[ \t]*::[ \t]*)?(nothrow|align_val_t)" "\\1raw_new_alloc(" _S "${_S}")
+    string(REGEX REPLACE "operator[ \t]+new([ \t]*\\[[ \t]*\\])?[ \t]*\\(" "raw_operator_new(" _S "${_S}")
+    string(REGEX REPLACE "(^|[^A-Za-z0-9_])(::[ \t]*)?new[ \t]*\\(" "\\1keel_placement_new(" _S "${_S}")
+    string(REGEX REPLACE "raw_new_alloc\\(" "new (" _S "${_S}")
+    string(REGEX REPLACE "raw_operator_new\\(" "operator new(" _S "${_S}")
+    set(${OUT_VAR} "${_S}" PARENT_SCOPE)
+endfunction()
+
 # Collect all violations inside a single file with exact 1-based line numbers
-function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST CHECK_VOID_CAST CHECK_PLAT_MACROS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
+function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RAW_FLOATS CHECK_ARITH_CAST CHECK_VOID_CAST CHECK_RAW_NEW CHECK_PLAT_MACROS NO_RAW_CONTENT PRE_CLEAN OUT_VIOLATIONS)
     set(_FILE_VIOLS "")
 
     # Preserve exact line numbers even if multiline /* ... */ comments exist
@@ -590,6 +634,16 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
         set(_ACTIVE_STD_RX "${FORBIDDEN_STD_REGEX_CPP}")
     endif()
 
+    if(CHECK_RAW_NEW)
+        string(REGEX REPLACE
+            "operator[ \t]+(new|delete)([ \t]*\\[[ \t]*\\])?[ \t]*\\([^;\n{}]*\\)[ \t]*(noexcept([ \t]*\\([^)]*\\))?[ \t]*)?=[ \t]*(\r?\n)[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;"
+            "keel_deleted_alloc_op() = 0;\\6;"
+            LINE_CLEAN
+            "${LINE_CLEAN}"
+        )
+        string(REGEX REPLACE "=[ \t]*(\r?\n)[ \t]*delete([ \t]*\\([^)]*\\))?[ \t]*;" "= 0;\\1;" LINE_CLEAN "${LINE_CLEAN}")
+    endif()
+
     # Split LINE_CLEAN into exact 1-based lines without collapsing empty lines, semicolons, or `\`-continuations
     string(REPLACE "\\" "__KEEL_BS__" _SAFE_CLEAN "${LINE_CLEAN}")
     string(REPLACE ";" "__KEEL_SEMI__" _SAFE_CLEAN "${_SAFE_CLEAN}")
@@ -655,10 +709,10 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
                 # Allow C++ declarations/definitions whose name matches a C stdlib symbol
                 # (e.g. `Value strcmp(...)`, `inline Value strncmp(...)`, `void fprintf(...)`),
                 # while still rejecting control-flow keyword invocations (`return strcmp(...)`).
-                if(NOT _CCALL_LINE MATCHES "(^|[ \t;])(return|else|co_return|co_yield|throw|delete)[ \t]+(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\(")
+                if(NOT _CCALL_LINE MATCHES "(^|[ \t;])(return|else|co_return|co_yield|throw|delete)[ \t]+(malloc|calloc|realloc|free|_aligned_malloc|_aligned_realloc|_aligned_free|aligned_alloc|posix_memalign|memalign|valloc|pvalloc|strdup|_strdup|strndup|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\(")
                     string(REGEX REPLACE "\\[\\[[^]]*\\]\\]" " " _CCALL_LINE "${_CCALL_LINE}")
                     string(REGEX REPLACE
-                        "(^|[ \t;])([A-Za-z_][A-Za-z0-9_:<>]*[ \t*&]+)+(malloc|calloc|realloc|free|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
+                        "(^|[ \t;])([A-Za-z_][A-Za-z0-9_:<>]*[ \t*&]+)+(malloc|calloc|realloc|free|_aligned_malloc|_aligned_realloc|_aligned_free|aligned_alloc|posix_memalign|memalign|valloc|pvalloc|strdup|_strdup|strndup|printf|fprintf|sprintf|snprintf|vsnprintf|memcpy|memmove|memset|memcmp|strlen|strcmp|strncmp|strcpy|strncpy|assert|qsort|bsearch)[ \t]*\\("
                         "\\1decl_\\3("
                         _CCALL_LINE
                         "${_CCALL_LINE}"
@@ -741,6 +795,17 @@ function(keel_collect_file_violations REL_FILE IS_HEADER CHECK_RAW_INTS CHECK_RA
             endif()
         endif()
 
+        if(CHECK_RAW_NEW)
+            keel_strip_allowed_new_delete("${_LINE}" _NEW_LINE)
+            if(_NEW_LINE MATCHES "${FORBIDDEN_RAW_NEW_DELETE_REGEX}")
+                string(REGEX MATCH "${FORBIDDEN_RAW_NEW_DELETE_REGEX}" _MNEW "${_NEW_LINE}")
+                string(STRIP "${_MNEW}" _MNEW)
+                list(APPEND _FILE_VIOLS
+                    "${REL_FILE}:${_LNO}: forbidden raw '${_MNEW}' expression. Route all heap allocations through keel (make_unique, make_small_ptr, make_fixed_ptr, make_arc, Allocator::create/destroy, or Arena; placement 'new (ptr) T' is allowed)."
+                )
+            endif()
+        endif()
+
         if(CHECK_PLAT_MACROS)
             if(_LINE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
                 string(REGEX MATCH "(_WIN32|_WIN64|WIN32|__WINDOWS__|_MSC_VER|__APPLE__|__MACH__|__linux__|__gnu_linux__|__unix__|__unix|__FreeBSD__|__OpenBSD__|__NetBSD__|__ANDROID__|__EMSCRIPTEN__)" _MPLAT "${_LINE}")
@@ -788,6 +853,11 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     set(CHECK_VOID_CAST FALSE)
     if(_BAN_VOID_CAST_MODE STREQUAL "ALL" OR (_BAN_VOID_CAST_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
         set(CHECK_VOID_CAST TRUE)
+    endif()
+
+    set(CHECK_RAW_NEW FALSE)
+    if(_BAN_RAW_NEW_MODE STREQUAL "ALL" OR (_BAN_RAW_NEW_MODE STREQUAL "HEADERS_ONLY" AND IS_HEADER))
+        set(CHECK_RAW_NEW TRUE)
     endif()
 
     set(CHECK_PLAT_MACROS FALSE)
@@ -877,7 +947,7 @@ foreach(FILE_PATH IN LISTS KG_FILES)
             OR CLEAN_CODE MATCHES "${FORBIDDEN_USING_NS_STD_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
         elseif(CLEAN_CODE MATCHES "${FORBIDDEN_C_STDLIB_CALL_REGEX}")
-            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+            keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_RAW_NEW} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
             if(FILE_VIOLS)
                 list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
                 continue()
@@ -922,6 +992,13 @@ foreach(FILE_PATH IN LISTS KG_FILES)
         endif()
     endif()
 
+    if(NOT FILE_HAS_VIOLATION AND CHECK_RAW_NEW)
+        keel_strip_allowed_new_delete("${CLEAN_CODE}" NEW_CHECK_CODE)
+        if(NEW_CHECK_CODE MATCHES "${FORBIDDEN_RAW_NEW_DELETE_REGEX}")
+            set(FILE_HAS_VIOLATION TRUE)
+        endif()
+    endif()
+
     if(NOT FILE_HAS_VIOLATION AND CHECK_PLAT_MACROS)
         if(CLEAN_CODE MATCHES "${FORBIDDEN_PLATFORM_MACRO_REGEX}")
             set(FILE_HAS_VIOLATION TRUE)
@@ -929,7 +1006,7 @@ foreach(FILE_PATH IN LISTS KG_FILES)
     endif()
 
     if(FILE_HAS_VIOLATION)
-        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
+        keel_collect_file_violations("${REL_FILE}" ${IS_HEADER} ${CHECK_RAW_INTS} ${CHECK_RAW_FLOATS} ${CHECK_ARITH_CAST} ${CHECK_VOID_CAST} ${CHECK_RAW_NEW} ${CHECK_PLAT_MACROS} "${NO_RAW_CONTENT}" "${PRE_CLEAN}" FILE_VIOLS)
         if(FILE_VIOLS)
             list(APPEND ALL_VIOLATIONS ${FILE_VIOLS})
         else()

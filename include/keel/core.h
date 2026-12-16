@@ -65,6 +65,32 @@ static_assert(sizeof(usize) == sizeof(void*), "usize must match pointer size");
 inline constexpr usize kInvalidIndex = static_cast<usize>(0xFFFFFFFFFFFFFFFFULL);
 inline constexpr usize npos = kInvalidIndex;
 
+// Zero-STL compile-time call-site location (`SourceLoc::current()` captures caller file, function, and line).
+struct SourceLoc {
+    const char* m_file = "";
+    const char* m_function = "";
+    u32 m_line = 0;
+
+    constexpr SourceLoc() noexcept = default;
+    constexpr SourceLoc(const char* file_name, const char* func_name, u32 line_num) noexcept
+        : m_file(file_name ? file_name : ""),
+          m_function(func_name ? func_name : ""),
+          m_line(line_num) {}
+
+    [[nodiscard]] static consteval SourceLoc current(
+        const char* file_name = __builtin_FILE(),
+        const char* func_name = __builtin_FUNCTION(),
+        u32 line_num = static_cast<u32>(__builtin_LINE())
+    ) noexcept {
+        return SourceLoc(file_name, func_name, line_num);
+    }
+
+    [[nodiscard]] constexpr const char* file_cstr() const noexcept { return m_file ? m_file : ""; }
+    [[nodiscard]] constexpr const char* function_cstr() const noexcept { return m_function ? m_function : ""; }
+    [[nodiscard]] constexpr u32 line() const noexcept { return m_line; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return m_line == 0u; }
+};
+
 namespace detail {
 [[noreturn]] void assert_fail(const char* expr, const char* file, i32 line) noexcept;
 [[nodiscard]] constexpr bool eval_assert_cond(bool cond) noexcept { return cond; }

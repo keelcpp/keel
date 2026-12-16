@@ -3,6 +3,7 @@
 #include "keel/arena.h"
 #include "keel/bits.h"
 #include "keel/io.h"
+#include "keel/memory_diag.h"
 #include "keel/sysinfo.h"
 
 #include <cstdlib>
@@ -75,6 +76,19 @@ i32 rt_char_cmp(const char* a, const char* b, usize n) noexcept {
 } // namespace detail
 #endif
 
+namespace detail {
+[[nodiscard]] bool should_trap_no_alloc() noexcept;
+void on_no_alloc_violation(usize size, usize align) noexcept;
+[[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
+void on_raw_tagged_alloc(void* ptr, usize size) noexcept;
+[[nodiscard]] bool has_raw_tagged_blocks() noexcept;
+void on_raw_tagged_free(void* ptr) noexcept;
+void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
+void on_arena_commit(usize delta_bytes) noexcept;
+void on_arena_decommit(usize released_bytes) noexcept;
+[[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
+} // namespace detail
+
 namespace {
 
 template <typename T> struct AtomicSlot {
@@ -110,24 +124,32 @@ constinit AtomicSlot<void*> g_oom_user_data{nullptr};
 
 void* sys_alloc(void*, usize size, usize align) noexcept {
     if (size == 0) return nullptr;
+    if (detail::should_trap_no_alloc()) [[unlikely]] {
+        detail::on_no_alloc_violation(size, align);
+    }
     const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
+    void* out_ptr = nullptr;
 #if defined(_WIN32)
-    return _aligned_malloc(size, u_align);
+    out_ptr = _aligned_malloc(size, u_align);
 #else
     if (u_align <= alignof(std::max_align_t)) {
-        return std::malloc(size);
+        out_ptr = std::malloc(size);
+    } else if (posix_memalign(&out_ptr, u_align, size) != 0) {
+        out_ptr = nullptr;
     }
-    void* ptr = nullptr;
-    if (posix_memalign(&ptr, u_align, size) != 0) {
-        return nullptr;
-    }
-    return ptr;
 #endif
+    if (out_ptr && detail::should_track_raw_tag_alloc()) [[unlikely]] {
+        detail::on_raw_tagged_alloc(out_ptr, size);
+    }
+    return out_ptr;
 }
 
 void* sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept {
     if (!ptr) return sys_alloc(ctx, new_size, align);
     if (new_size == 0) {
+        if (detail::has_raw_tagged_blocks()) [[unlikely]] {
+            detail::on_raw_tagged_free(ptr);
+        }
 #if defined(_WIN32)
         _aligned_free(ptr);
 #else
@@ -135,28 +157,45 @@ void* sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize al
 #endif
         return nullptr;
     }
+    if (detail::should_trap_no_alloc()) [[unlikely]] {
+        detail::on_no_alloc_violation(new_size, align);
+    }
+    const bool check_tag = detail::has_raw_tagged_blocks() || detail::should_track_raw_tag_alloc();
     const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
+    void* new_ptr = nullptr;
 #if defined(_WIN32)
     keel::unused(old_size);
-    return _aligned_realloc(ptr, new_size, u_align);
+    new_ptr = _aligned_realloc(ptr, new_size, u_align);
 #else
     if (u_align <= alignof(std::max_align_t)) {
-        return std::realloc(ptr, new_size);
-    }
-    void* new_ptr = sys_alloc(ctx, new_size, align);
-    if (new_ptr) {
-        if (old_size > 0) {
-            const usize copy_bytes = min(old_size, new_size);
-            mem_copy(new_ptr, ptr, copy_bytes);
+        new_ptr = std::realloc(ptr, new_size);
+    } else {
+        const bool prev_tag_check = check_tag;
+        keel::unused(prev_tag_check);
+        const usize sys_u_align = u_align;
+        if (posix_memalign(&new_ptr, sys_u_align, new_size) != 0) {
+            new_ptr = nullptr;
         }
-        std::free(ptr);
+        if (new_ptr) {
+            if (old_size > 0) {
+                const usize copy_bytes = min(old_size, new_size);
+                mem_copy(new_ptr, ptr, copy_bytes);
+            }
+            std::free(ptr);
+        }
+    }
+#endif
+    if (new_ptr && check_tag) [[unlikely]] {
+        detail::on_raw_tagged_realloc(ptr, new_ptr, new_size);
     }
     return new_ptr;
-#endif
 }
 
 void sys_free(void*, void* ptr, usize, usize) noexcept {
     if (!ptr) return;
+    if (detail::has_raw_tagged_blocks()) [[unlikely]] {
+        detail::on_raw_tagged_free(ptr);
+    }
 #if defined(_WIN32)
     _aligned_free(ptr);
 #else
@@ -171,7 +210,7 @@ constinit Allocator g_system_allocator{
     .ctx = nullptr,
 };
 
-constinit AtomicSlot<Allocator*> g_default_allocator{&g_system_allocator};
+constinit AtomicSlot<Allocator*> g_default_allocator{nullptr};
 
 constexpr usize kCommitGranularity = 64 * 1024; // Commit in 64 KB chunks
 
@@ -201,15 +240,33 @@ void set_oom_handler(OomHandler handler, void* user_data) noexcept {
     std::abort();
 }
 
-Allocator* default_allocator() noexcept { return g_default_allocator.load_acquire(); }
+Allocator* system_allocator() noexcept { return &g_system_allocator; }
+
+Allocator* default_allocator() noexcept {
+    Allocator* p = g_default_allocator.load_acquire();
+    if (!p) [[unlikely]] {
+        Allocator* boot = detail::bootstrap_default_allocator();
+        Allocator* cur = g_default_allocator.load_acquire();
+        if (!cur) {
+            g_default_allocator.store_release(boot);
+            return boot;
+        }
+        return cur;
+    }
+    return p;
+}
 
 void set_default_allocator(Allocator* alloc) noexcept {
     g_default_allocator.store_release(alloc ? alloc : &g_system_allocator);
 }
 
 Allocator* default_caching_allocator() noexcept {
-    static CachingAllocator s_instance(default_allocator());
-    return s_instance.allocator();
+    static CachingAllocator* s_instance = []() noexcept -> CachingAllocator* {
+        IgnoreLeaksScope ignore;
+        alignas(CachingAllocator) static u8 s_storage[sizeof(CachingAllocator)];
+        return ::new (static_cast<void*>(s_storage)) CachingAllocator(system_allocator());
+    }();
+    return s_instance->allocator();
 }
 
 QuotaAllocator* QuotaAllocator::create(Allocator* upstream) {
@@ -247,6 +304,7 @@ Arena::Arena(usize reserve_size, Allocator* upstream) noexcept : m_upstream(upst
     void* aligned_ptr = nullptr;
     if (posix_memalign(&aligned_ptr, 4096, m_committed) == 0) {
         m_base = static_cast<u8*>(aligned_ptr);
+        detail::on_arena_commit(m_committed);
     } else {
         m_base = nullptr;
         m_committed = 0;
@@ -399,19 +457,19 @@ void* Arena::try_alloc(usize size, usize align) noexcept {
                             aligned_commit = m_reserved;
                         }
                         const usize target_commit = min(aligned_commit, m_reserved);
-#if defined(_WIN32)
                         const usize commit_bytes = target_commit - m_committed;
+#if defined(_WIN32)
                         // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
                         if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, //-V773
                                           PAGE_READWRITE)) [[unlikely]] {
                             return nullptr;
                         }
 #elif !defined(__EMSCRIPTEN__)
-                        const usize commit_bytes = target_commit - m_committed;
                         if (mprotect(m_base + m_committed, commit_bytes, PROT_READ | PROT_WRITE) != 0) [[unlikely]] {
                             return nullptr;
                         }
 #endif
+                        detail::on_arena_commit(commit_bytes);
                         m_committed = target_commit;
                     }
                     m_offset = new_offset;
@@ -480,18 +538,18 @@ bool Arena::try_extend(void* ptr, usize old_size, usize new_size) noexcept {
                 aligned_commit = m_reserved;
             }
             const usize target_commit = min(aligned_commit, m_reserved);
-#if defined(_WIN32)
             const usize commit_bytes = target_commit - m_committed;
+#if defined(_WIN32)
             // Commits pages inside the already-MEM_RESERVE'd region `m_base` (released as a whole in ~Arena).
             if (!VirtualAlloc(m_base + m_committed, static_cast<SIZE_T>(commit_bytes), MEM_COMMIT, PAGE_READWRITE)) { //-V773
                 return false;
             }
 #elif !defined(__EMSCRIPTEN__)
-            const usize commit_bytes = target_commit - m_committed;
             if (mprotect(m_base + m_committed, commit_bytes, PROT_READ | PROT_WRITE) != 0) {
                 return false;
             }
 #endif
+            detail::on_arena_commit(commit_bytes);
             m_committed = target_commit;
         }
         m_offset = new_offset;
@@ -603,6 +661,9 @@ void Arena::rewind_to(usize offset) noexcept {
 void Arena::release_memory() noexcept {
     rewind_to(0);
     if (m_base) {
+        if (m_committed > 0) {
+            detail::on_arena_decommit(m_committed);
+        }
 #if defined(_WIN32)
         VirtualFree(m_base, 0, MEM_RELEASE);
 #elif defined(__EMSCRIPTEN__)
@@ -619,6 +680,19 @@ void Arena::release_memory() noexcept {
     m_overflow_used = 0;
     m_has_bump_chunk = false;
 }
+
+namespace detail {
+[[nodiscard]] bool should_trap_no_alloc() noexcept;
+void on_no_alloc_violation(usize size, usize align) noexcept;
+[[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
+void on_raw_tagged_alloc(void* ptr, usize size) noexcept;
+[[nodiscard]] bool has_raw_tagged_blocks() noexcept;
+void on_raw_tagged_free(void* ptr) noexcept;
+void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
+void on_arena_commit(usize delta_bytes) noexcept;
+void on_arena_decommit(usize released_bytes) noexcept;
+[[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
+} // namespace detail
 
 namespace {
 struct ScratchPool {
@@ -663,6 +737,19 @@ ArenaTemp get_scratch(const Allocator* conflict_alloc) noexcept {
 // ============================================================================
 // SIMD/SWAR + Crochemore–Perrin Two-Way O(N + M) Search Engine
 // ============================================================================
+
+namespace detail {
+[[nodiscard]] bool should_trap_no_alloc() noexcept;
+void on_no_alloc_violation(usize size, usize align) noexcept;
+[[nodiscard]] bool should_track_raw_tag_alloc() noexcept;
+void on_raw_tagged_alloc(void* ptr, usize size) noexcept;
+[[nodiscard]] bool has_raw_tagged_blocks() noexcept;
+void on_raw_tagged_free(void* ptr) noexcept;
+void on_raw_tagged_realloc(void* old_ptr, void* new_ptr, usize new_size) noexcept;
+void on_arena_commit(usize delta_bytes) noexcept;
+void on_arena_decommit(usize released_bytes) noexcept;
+[[nodiscard]] Allocator* bootstrap_default_allocator() noexcept;
+} // namespace detail
 
 namespace {
 

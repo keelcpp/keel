@@ -1,5 +1,6 @@
 #include "keel/thread_pool.h"
 #include "keel/exception.h"
+#include "keel/memory_diag.h"
 #include "keel/sync.h"
 #include "keel/sysinfo.h"
 #include "keel/time.h"
@@ -509,7 +510,10 @@ void ThreadPool::shutdown_for_process_exit() noexcept {
 
 ThreadPool& ThreadPool::global() {
     alignas(ThreadPool) static u8 s_storage[sizeof(ThreadPool)];
-    static ThreadPool* s_pool = ::new (static_cast<void*>(s_storage)) ThreadPool(0, default_allocator());
+    static ThreadPool* s_pool = []() -> ThreadPool* {
+        IgnoreLeaksScope ignore;
+        return ::new (static_cast<void*>(s_storage)) ThreadPool(0, default_allocator());
+    }();
     static ExitHook s_exit_hook(s_pool);
     keel::unused(s_exit_hook);
     return *s_pool;

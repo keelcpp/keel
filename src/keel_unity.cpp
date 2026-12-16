@@ -5,6 +5,7 @@
 #include "math.cpp"
 #include "complex.cpp"
 #include "memory.cpp"
+#include "memory_diag.cpp"
 #include "utf8.cpp"
 #include "number.cpp"
 #include "format.cpp"

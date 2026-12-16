@@ -6370,6 +6370,440 @@ int main(int argc, char** argv) {
         TEST_CHECK(true);
     }
 
+    // Production Memory Diagnostics Suite: StackTrace, Telemetry, NoAllocScope, DebugAllocator,
+    // LeakCheckScope, GuardPageAllocator, and Sampled GWP-ASan
+    {
+        struct CapturedViolations {
+            u32 count = 0;
+            MemoryViolation last{};
+            MemoryViolationKind kinds[16]{};
+
+            void reset() noexcept {
+                count = 0;
+                last = MemoryViolation{};
+            }
+        };
+
+        CapturedViolations cap{};
+        const auto handler = +[](const MemoryViolation& v, void* ud) noexcept -> bool {
+            auto* c = static_cast<CapturedViolations*>(ud);
+            if (c->count < 16u) {
+                c->kinds[c->count] = v.kind;
+            }
+            ++c->count;
+            c->last = v;
+            return true; // handled in test without aborting
+        };
+        set_memory_violation_handler(handler, &cap);
+
+        // 1. Callstack capture & lazy symbolication
+        {
+            const StackTrace st = capture_stack_trace(0u);
+#if !defined(__EMSCRIPTEN__)
+            TEST_CHECK(!st.empty() && st.count >= 1u);
+            String formatted(system_allocator());
+            format_stack_trace(formatted, st.as_ref());
+            TEST_CHECK(!formatted.empty() && formatted.as_ref().contains("#0 "));
+#endif
+        }
+
+        // 2. Arena virtual memory commit/decommit telemetry
+        {
+            const u64 base_arena = memory_stats().arena_committed_bytes;
+            {
+                Arena tracked_arena(usize{256} * 1024u, system_allocator());
+                void* ablk = tracked_arena.alloc(4096u, 16u);
+                TEST_CHECK(ablk != nullptr);
+                const MemoryStats mid = memory_stats();
+                TEST_CHECK(mid.arena_committed_bytes > base_arena);
+                TEST_CHECK(mid.arena_peak_committed_bytes >= mid.arena_committed_bytes);
+            }
+            TEST_CHECK(memory_stats().arena_committed_bytes == base_arena);
+        }
+
+        // 3. NoAllocScope catches heap allocations even in default Off mode
+        {
+            cap.reset();
+            TEST_CHECK(!NoAllocScope::is_active());
+            {
+                NoAllocScope rt_guard;
+                TEST_CHECK(NoAllocScope::is_active());
+                Array<u64> sneaky;
+                sneaky.reserve(8u);
+                TEST_CHECK(rt_guard.violations() == 1u);
+                TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::NoAllocViolation);
+            }
+            TEST_CHECK(!NoAllocScope::is_active());
+        }
+
+        // 4. DebugAllocator: SIMD alignment, 0xCD/0xDD poison, Underflow, Overflow, Size/Align mismatch,
+        //    DoubleFree (in-quarantine & post-eviction), InvalidFree, WriteAfterFree, Leaks & IgnoreLeaksScope
+        {
+            DebugAllocator dbg(system_allocator(), 64u * 1024u, true);
+            Allocator* da = dbg.allocator();
+
+            // 4a. Arbitrary SIMD alignment (64 B & 256 B) + 0xCD uninitialized poison
+            auto* simd64 = static_cast<u8*>(da->try_alloc_bytes(128u, 64u));
+            auto* simd256 = static_cast<u8*>(da->try_alloc_bytes(80u, 256u));
+            TEST_CHECK(simd64 != nullptr && (reinterpret_cast<usize>(simd64) & 63u) == 0u);
+            TEST_CHECK(simd256 != nullptr && (reinterpret_cast<usize>(simd256) & 255u) == 0u);
+            TEST_CHECK(simd64[0] == 0xCDu && simd64[127] == 0xCDu);
+            TEST_CHECK(dbg.live_blocks() == 2ULL && dbg.live_bytes() == 208ULL);
+            TEST_CHECK(dbg.validate());
+            da->free_bytes(simd64, 128u, 64u);
+            da->free_bytes(simd256, 80u, 256u);
+            TEST_CHECK(dbg.live_blocks() == 0ULL && dbg.live_bytes() == 0ULL);
+
+            // 4b. InvalidFree on stack pointer (must NEVER segfault)
+            cap.reset();
+            u64 stack_var = 123ULL;
+            da->free_bytes(&stack_var, sizeof(stack_var), alignof(u64));
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::InvalidFree &&
+                       cap.last.address == &stack_var);
+
+            // 4c. SizeMismatch & AlignMismatch
+            cap.reset();
+            void* mm_blk = da->try_alloc_bytes(48u, 32u);
+            TEST_CHECK(mm_blk != nullptr);
+            da->free_bytes(mm_blk, 64u, 16u);
+            TEST_CHECK(cap.count == 2u &&
+                       cap.kinds[0] == MemoryViolationKind::SizeMismatch &&
+                       cap.kinds[1] == MemoryViolationKind::AlignMismatch &&
+                       cap.last.expected_size == 48u && cap.last.expected_align == 32u);
+
+            // 4d. DoubleFree while quarantined AND after quarantine eviction
+            cap.reset();
+            void* df_blk = da->try_alloc_bytes(32u, 16u);
+            da->free_bytes(df_blk, 32u, 16u);
+            TEST_CHECK(cap.count == 0u);
+            da->free_bytes(df_blk, 32u, 16u);
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::DoubleFree);
+
+            dbg.purge_quarantine();
+            cap.reset();
+            da->free_bytes(df_blk, 32u, 16u);
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::DoubleFree);
+
+        const auto opaque_byte_at = [](void* base_ptr, isize byte_off) noexcept -> u8* {
+            volatile usize raw_addr = reinterpret_cast<usize>(base_ptr);
+            const usize addr = as<usize>(as<isize>(raw_addr) + byte_off);
+            return reinterpret_cast<u8*>(addr);
+        };
+
+            // 4e. BufferOverflow (1-byte past end) + formatted violation output
+            cap.reset();
+            auto* ovf = static_cast<u8*>(da->try_alloc_bytes(25u, 16u));
+            u8* ovf_tail = opaque_byte_at(ovf, 25);
+            const u8 saved_tail = *ovf_tail;
+            *ovf_tail = as<u8>(saved_tail ^ 0xFFu);
+            TEST_CHECK(!dbg.validate());
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferOverflow &&
+                       cap.last.fault_offset == 25);
+            String v_text(system_allocator());
+            format_memory_violation(v_text, cap.last);
+            TEST_CHECK(v_text.as_ref().contains("BufferOverflow") && v_text.as_ref().contains("25 B"));
+            *ovf_tail = saved_tail;
+            TEST_CHECK(dbg.validate());
+            da->free_bytes(ovf, 25u, 16u);
+
+            // 4f. BufferUnderflow (1-byte before start)
+            cap.reset();
+            auto* udf = static_cast<u8*>(da->try_alloc_bytes(24u, 16u));
+            u8* udf_head = opaque_byte_at(udf, -1);
+            const u8 saved_head = *udf_head;
+            *udf_head = as<u8>(saved_head ^ 0xFFu);
+            TEST_CHECK(!dbg.validate());
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferUnderflow);
+            *udf_head = saved_head;
+            da->free_bytes(udf, 24u, 16u);
+
+            // 4g. WriteAfterFree detected in quarantine
+            cap.reset();
+            auto* waf = static_cast<u8*>(da->try_alloc_bytes(40u, 16u));
+            u8* waf_slot = opaque_byte_at(waf, 7);
+            da->free_bytes(waf, 40u, 16u);
+            TEST_CHECK(*waf_slot == 0xDDu);
+            *waf_slot = 0x99u;
+            TEST_CHECK(!dbg.validate());
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::WriteAfterFree &&
+                       cap.last.fault_offset == 7);
+            *waf_slot = 0xDDu;
+            dbg.purge_quarantine();
+
+            // 4h. Leak detection & IgnoreLeaksScope
+            const u64 mark_id = dbg.current_alloc_id();
+            void* ignored_blk = nullptr;
+            {
+                IgnoreLeaksScope ign;
+                ignored_blk = da->try_alloc_bytes(64u, 16u);
+            }
+            void* leaked_blk = da->try_alloc_bytes(96u, 16u);
+            String leak_str(system_allocator());
+            TEST_CHECK(dbg.report_leaks(leak_str, mark_id) == 1u);
+            TEST_CHECK(leak_str.as_ref().contains("96 B") && leak_str.as_ref().contains("[LEAK]"));
+            da->free_bytes(leaked_blk, 96u, 16u);
+            da->free_bytes(ignored_blk, 64u, 16u);
+            TEST_CHECK(dbg.report_leaks({}, mark_id) == 0u);
+        }
+
+        // 5. LeakCheckScope & cross-allocator container lifetime safety
+        {
+            cap.reset();
+            Array<i32> pre_existing(system_allocator());
+            pre_existing.push_back(10);
+            String escaping;
+            {
+                LeakCheckScope scope;
+                pre_existing.reserve(64u); // reallocates via its original system_allocator()
+                {
+                    Array<u64> clean_local;
+                    clean_local.resize(32u, 7ULL);
+                }
+                {
+                    IgnoreLeaksScope allow_escape;
+                    escaping = String::from("survives LeakCheckScope safely");
+                }
+                TEST_CHECK(scope.check() == 0u);
+
+                // Inner scope detecting an unfreed allocation
+                {
+                    LeakCheckScope inner(false);
+                    void* tmp_leak = default_allocator()->try_alloc_bytes(72u, 16u);
+                    String inner_rep(system_allocator());
+                    TEST_CHECK(inner.check(inner_rep) == 1u && inner_rep.as_ref().contains("72 B"));
+                    default_allocator()->free_bytes(tmp_leak, 72u, 16u);
+                    TEST_CHECK(inner.check() == 0u);
+                }
+            }
+            TEST_CHECK(cap.count == 0u);
+            TEST_CHECK(escaping.as_ref() == "survives LeakCheckScope safely");
+        }
+
+        // 6. GuardPageAllocator: alignment, slack-canary overflow, double-free, and fault address diagnosis
+        {
+            GuardPageAllocator gpa(8u, true);
+            Allocator* ga = gpa.allocator();
+
+            auto* gp_buf = static_cast<u8*>(ga->try_alloc_bytes(50u, 64u));
+            TEST_CHECK(gp_buf != nullptr && (reinterpret_cast<usize>(gp_buf) & 63u) == 0u);
+            TEST_CHECK(gp_buf[0] == 0xCDu && gp_buf[49] == 0xCDu);
+
+            // Slack gap between byte 50 and 64-byte page boundary has 14 canary bytes
+            cap.reset();
+            const u8 saved_slack = gp_buf[50];
+            gp_buf[50] = as<u8>(saved_slack ^ 0xFFu);
+
+            // Diagnose simulated trailing guard-page fault address (`gp_buf + 64`)
+            MemoryViolation diag_v{};
+            TEST_CHECK(gpa.diagnose_fault(gp_buf + 64u, diag_v) &&
+                       diag_v.kind == MemoryViolationKind::GuardPageFault &&
+                       diag_v.fault_offset == 64);
+
+            ga->free_bytes(gp_buf, 50u, 64u);
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::BufferOverflow &&
+                       cap.last.fault_offset == 50);
+
+            // After free, `gp_buf` is decommitted/PROT_NONE in quarantine; diagnose_fault identifies UAF with free_trace
+            MemoryViolation uaf_v{};
+            TEST_CHECK(gpa.diagnose_fault(gp_buf + 4u, uaf_v) &&
+                       uaf_v.kind == MemoryViolationKind::GuardPageFault &&
+                       uaf_v.fault_offset == 4);
+
+            cap.reset();
+            ga->free_bytes(gp_buf, 50u, 64u);
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::DoubleFree);
+
+            // O(1) slot free-list + hash index scaling across table growth, quarantine eviction,
+            // post-eviction DoubleFree detection, and lock-safe diagnose_fault
+            GuardPageAllocator scale_gpa(4u, false);
+            Allocator* sga = scale_gpa.allocator();
+            void* first_evicted = sga->try_alloc_bytes(32u, 16u);
+            TEST_CHECK(first_evicted != nullptr);
+            sga->free_bytes(first_evicted, 32u, 16u);
+
+            void* batch[160]{};
+            for (usize i = 0u; i < 160u; ++i) {
+                batch[i] = sga->try_alloc_bytes(24u + (i & 15u), 16u);
+                TEST_CHECK(batch[i] != nullptr);
+            }
+            MemoryViolation scale_v{};
+            TEST_CHECK(scale_gpa.diagnose_fault(static_cast<u8*>(batch[145]) + 64u, scale_v) &&
+                       scale_v.kind == MemoryViolationKind::GuardPageFault);
+            for (usize i = 0u; i < 160u; ++i) {
+                sga->free_bytes(batch[i], 24u + (i & 15u), 16u);
+            }
+            TEST_CHECK(scale_gpa.live_blocks() == 0ULL && scale_gpa.live_bytes() == 0ULL);
+
+            // `first_evicted` was evicted out of the 4-slot quarantine long ago, yet history ring catches DoubleFree
+            cap.reset();
+            sga->free_bytes(first_evicted, 32u, 16u);
+            TEST_CHECK(cap.count == 1u && cap.last.kind == MemoryViolationKind::DoubleFree);
+        }
+
+        // 7. Production Sampled (GWP-ASan) & Telemetry modes via configure_memory_diagnostics
+        {
+            const MemoryDiagMode prev_mode = memory_diagnostics_mode();
+            cap.reset();
+            MemoryDiagConfig sampled_cfg{};
+            sampled_cfg.mode = MemoryDiagMode::Sampled;
+            sampled_cfg.sample_rate = 4u;
+            sampled_cfg.sampled_max_slots = 16u;
+            configure_memory_diagnostics(sampled_cfg);
+            TEST_CHECK(memory_diagnostics_mode() == MemoryDiagMode::Sampled);
+
+            const u64 start_allocs = memory_stats().heap_total_allocs;
+            {
+                Array<String> items;
+                items.reserve(24u);
+                for (u32 i = 0u; i < 24u; ++i) {
+                    items.push_back(String::from("sampled_gwp_asan_payload_item"));
+                }
+                TEST_CHECK(memory_stats().heap_live_bytes > 0ULL);
+            }
+            TEST_CHECK(memory_stats().heap_total_allocs > start_allocs);
+            TEST_CHECK(cap.count == 0u);
+
+            MemoryDiagConfig restore_cfg{};
+            restore_cfg.mode = prev_mode;
+            configure_memory_diagnostics(restore_cfg);
+            TEST_CHECK(memory_diagnostics_mode() == prev_mode);
+        }
+
+        // 8. SourceLoc + MemoryTagScope: subsystem memory budgets, nested scopes, cross-scope/cross-thread frees,
+        //    budget exceedance notifications, formatted budget table, and Tag+SourceLoc in leak reports
+        {
+            constexpr SourceLoc kCompileLoc = SourceLoc::current();
+            static_assert(!kCompileLoc.empty() && kCompileLoc.line() > 0u);
+            TEST_CHECK(StringRef(kCompileLoc.file_cstr()).contains("test_keel.cpp"));
+
+            cap.reset();
+            const MemoryTagId dsp_id = register_memory_tag("TestDiag/DSP_FFT");
+            const MemoryTagId hdf_id = register_memory_tag("TestDiag/HDF5_Cache");
+            TEST_CHECK(dsp_id != kUntaggedMemoryTag && hdf_id != kUntaggedMemoryTag && dsp_id != hdf_id);
+            TEST_CHECK(register_memory_tag("TestDiag/DSP_FFT") == dsp_id);
+            TEST_CHECK(memory_tag_name(dsp_id) == "TestDiag/DSP_FFT");
+
+            set_memory_tag_budget(dsp_id, 1024ULL);
+
+            Array<u8> cross_scope_buf;
+            Array<u8> cross_thread_buf;
+            {
+                MemoryTagScope outer_tag(dsp_id);
+                TEST_CHECK(MemoryTagScope::active_tag_id() == dsp_id);
+                TEST_CHECK(!MemoryTagScope::active_location().empty());
+
+                cross_scope_buf.resize(512u, 1u);
+                const MemoryTagStats s1 = memory_tag_stats(dsp_id);
+                TEST_CHECK(s1.live_bytes >= 512ULL && !s1.over_budget() && cap.count == 0u);
+
+                // Nested inner tag attributes solely to inner subsystem and restores outer tag on exit
+                {
+                    MemoryTagScope inner_tag("TestDiag/HDF5_Cache");
+                    TEST_CHECK(MemoryTagScope::active_tag_id() == hdf_id);
+                    cross_thread_buf.resize(2048u, 2u);
+                    TEST_CHECK(memory_tag_stats(hdf_id).live_bytes >= 2048ULL);
+                }
+                TEST_CHECK(MemoryTagScope::active_tag_id() == dsp_id);
+
+                // Push DSP_FFT past its 1024 B budget -> triggers non-fatal TagBudgetExceeded
+                Array<u8> over_buf;
+                over_buf.resize(1024u, 3u);
+                const MemoryTagStats s_over = memory_tag_stats(dsp_id);
+                TEST_CHECK(s_over.over_budget() && s_over.budget_exceeded_count >= 1ULL);
+                TEST_CHECK(cap.count >= 1u && cap.last.kind == MemoryViolationKind::TagBudgetExceeded &&
+                           cap.last.tag_id == dsp_id && !cap.last.tag_loc.empty());
+
+                String budget_table(system_allocator());
+                format_memory_tag_report(budget_table);
+                TEST_CHECK(budget_table.as_ref().contains("TestDiag/DSP_FFT") &&
+                           budget_table.as_ref().contains("TestDiag/HDF5_Cache") &&
+                           budget_table.as_ref().contains("[OVER BUDGET!]"));
+            }
+            TEST_CHECK(MemoryTagScope::active_tag_id() == kUntaggedMemoryTag);
+
+            // Freeing `cross_scope_buf` outside MemoryTagScope and `cross_thread_buf` on another worker thread
+            // must accurately return both tags' `live_bytes` back to 0 while preserving `peak_bytes`!
+            cross_scope_buf = Array<u8>{};
+            auto freer = Thread::spawn([buf = keel::move(cross_thread_buf)]() mutable {
+                buf = Array<u8>{};
+            });
+            TEST_CHECK(freer.is_ok());
+            if (freer.is_ok()) freer->join();
+
+            const MemoryTagStats dsp_after = memory_tag_stats(dsp_id);
+            const MemoryTagStats hdf_after = memory_tag_stats(hdf_id);
+            TEST_CHECK(dsp_after.live_bytes == 0ULL && dsp_after.live_blocks == 0ULL && dsp_after.peak_bytes >= 1536ULL);
+            TEST_CHECK(hdf_after.live_bytes == 0ULL && hdf_after.live_blocks == 0ULL && hdf_after.peak_bytes >= 2048ULL);
+            set_memory_tag_budget(dsp_id, 0ULL);
+
+            // Verify LeakCheckScope / leak report prints `Tag : ... (test_keel.cpp:LINE ...)`
+            {
+                LeakCheckScope tagged_leak_scope(false);
+                void* blk = nullptr;
+                {
+                    MemoryTagScope leak_tag("TestDiag/TaggedLeakSource");
+                    blk = default_allocator()->try_alloc_bytes(88u, 16u);
+                }
+                String rep(system_allocator());
+                TEST_CHECK(tagged_leak_scope.check(rep) == 1u);
+                TEST_CHECK(rep.as_ref().contains("TestDiag/TaggedLeakSource") &&
+                           rep.as_ref().contains("test_keel.cpp:"));
+                default_allocator()->free_bytes(blk, 88u, 16u);
+                TEST_CHECK(tagged_leak_scope.check() == 0u);
+            }
+
+            // Verify tag inheritance & spike-free budget accounting on `realloc` outside `MemoryTagScope`,
+            // plus `memory_stats()` consistency in `Off` mode across `Off`, `Sampled`, `FullVerify`, and `GuardPage`
+            {
+                const MemoryDiagMode saved_mode = memory_diagnostics_mode();
+                const MemoryTagId inh_id = register_memory_tag("TestDiag/ReallocInherit");
+                set_memory_tag_budget(inh_id, 1024ULL);
+
+                const MemoryDiagMode modes_to_check[4]{
+                    MemoryDiagMode::Off,
+                    MemoryDiagMode::Sampled,
+                    MemoryDiagMode::FullVerify,
+                    MemoryDiagMode::GuardPage,
+                };
+                for (usize mi = 0u; mi < 4u; ++mi) {
+                    cap.reset();
+                    MemoryDiagConfig mcfg{};
+                    mcfg.mode = modes_to_check[mi];
+                    mcfg.sample_rate = 1u;
+                    mcfg.sampled_max_slots = 16u;
+                    configure_memory_diagnostics(mcfg);
+
+                    void* rptr = nullptr;
+                    {
+                        MemoryTagScope tag_scope(inh_id);
+                        rptr = default_allocator()->try_alloc_bytes(512u, 16u);
+                    }
+                    TEST_CHECK(rptr != nullptr);
+                    TEST_CHECK(memory_tag_stats(inh_id).live_bytes == 512ULL);
+                    // Even in `Off` mode, global `memory_stats().heap_live_bytes` must be >= tagged live bytes
+                    TEST_CHECK(memory_stats().heap_live_bytes >= 512ULL);
+
+                    // Reallocate 512 -> 768 B OUTSIDE `MemoryTagScope`:
+                    // must inherit `inh_id` AND must NOT falsely spike to 512 + 768 = 1280 > 1024 budget!
+                    rptr = default_allocator()->try_realloc_bytes(rptr, 512u, 768u, 16u);
+                    TEST_CHECK(rptr != nullptr);
+                    TEST_CHECK(memory_tag_stats(inh_id).live_bytes == 768ULL);
+                    TEST_CHECK(cap.count == 0u);
+
+                    default_allocator()->free_bytes(rptr, 768u, 16u);
+                    TEST_CHECK(memory_tag_stats(inh_id).live_bytes == 0ULL);
+                }
+
+                set_memory_tag_budget(inh_id, 0ULL);
+                MemoryDiagConfig restore_cfg{};
+                restore_cfg.mode = saved_mode;
+                configure_memory_diagnostics(restore_cfg);
+            }
+        }
+
+        set_memory_violation_handler(nullptr, nullptr);
+    }
+
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
 }

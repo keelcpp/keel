@@ -27,6 +27,7 @@
 #include "keel/math.h"
 #include "keel/md_ref.h"
 #include "keel/memory.h"
+#include "keel/memory_diag.h"
 #include "keel/mmap.h"
 #include "keel/number.h"
 #include "keel/optional.h"
