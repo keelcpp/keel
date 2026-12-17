@@ -444,7 +444,7 @@ void flip_bytes_bno(
                 }
             },
             kLayoutMaxWorkers);
-    } else if (total_bytes >= kLayoutParallelBytes && N >= 2u) {
+    } else if (total_bytes >= kLayoutParallelBytes) {
         keel::parallel_for(N, 1u,
             [=](usize i0, usize i1) noexcept {
                 for (usize o = 0u; o < O; ++o) {
@@ -504,7 +504,7 @@ void concat_bytes_bno(
     const usize dst_off_bytes = dst_offset * B * elem_size;
     const usize total_bytes = O * block_bytes;
 
-    if (total_bytes >= kLayoutParallelBytes && O >= 2u) {
+    if (total_bytes >= kLayoutParallelBytes) {
         keel::parallel_for(O, 1u,
             [=](usize o0, usize o1) noexcept {
                 for (usize o = o0; o < o1; ++o) {
