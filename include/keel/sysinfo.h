@@ -25,40 +25,113 @@ struct CpuTopology {
     usize l3_bytes = 0;
 };
 
-// Runtime-detected CPU SIMD / instruction-set extension flags (including OS XSAVE/YMM/ZMM validation).
-struct CpuFeatures {
-    // x86 / x86_64
+struct X86CpuFeatures {
+    // SIMD & matrix extensions
     bool sse2 = false;
     bool sse3 = false;
     bool ssse3 = false;
     bool sse4_1 = false;
     bool sse4_2 = false;
-    bool popcnt = false;
-    bool bmi1 = false;
-    bool bmi2 = false;
-    bool lzcnt = false;
     bool avx = false;
-    bool avx2 = false;
-    bool fma = false;
     bool f16c = false;
+    bool fma = false;
+    bool avx2 = false;
+    bool avx_vnni = false;
     bool avx512f = false;
+    bool avx512cd = false;
     bool avx512bw = false;
     bool avx512dq = false;
     bool avx512vl = false;
+    bool avx512ifma = false;
+    bool avx512vbmi = false;
+    bool avx512vbmi2 = false;
     bool avx512vnni = false;
+    bool avx512bitalg = false;
+    bool avx512vpopcntdq = false;
+    bool avx512bf16 = false;
+    bool avx512fp16 = false;
+    bool amx_tile = false;
+    bool amx_int8 = false;
+    bool amx_bf16 = false;
+    bool amx_fp16 = false;
+    u8 avx10_version = 0; // 0 = unsupported, 1 = AVX10.1, 2 = AVX10.2, ...
+    bool avx10_512 = false; // 512-bit vector width supported under Intel AVX10 (CPUID.0x24.0:EBX[18])
 
-    // ARM / AArch64
+    // Scalar bit manipulation, atomics & endianness
+    bool popcnt = false;
+    bool lzcnt = false;
+    bool bmi1 = false;
+    bool bmi2 = false;
+    bool adx = false;
+    bool movbe = false;
+    bool cx16 = false;
+
+    // Crypto, Galois Field & hardware RNG
+    bool pclmulqdq = false;
+    bool aes = false;
+    bool vaes = false;
+    bool vpclmulqdq = false;
+    bool gfni = false;
+    bool sha = false;
+    bool sha512 = false;
+    bool rdrand = false;
+    bool rdseed = false;
+};
+
+struct ArmCpuFeatures {
+    // SIMD & matrix extensions
     bool neon = false;
     bool fp16 = false;
+    bool fhm = false;
+    bool bf16 = false;
     bool dotprod = false;
+    bool i8mm = false;
+    bool fcma = false;
+    bool jscvt = false;
     bool sve = false;
     bool sve2 = false;
+    bool sme = false;
+    bool sme2 = false;
 
-    // RISC-V / WebAssembly
-    bool rvv = false;
-    bool wasm_simd128 = false;
+    // Scalar CRC, atomics & release-consistency loads
+    bool crc32 = false;
+    bool lse = false;
+    bool rcpc = false;
 
-    // Effective widest SIMD vector register width in bytes (16, 32, 64, or runtime SVE/RVV byte length).
+    // Crypto, SHA-3 bitwise (eor3/rax1/xar/bcax) & hardware RNG
+    bool aes = false;
+    bool pmull = false;
+    bool sha1 = false;
+    bool sha2 = false;
+    bool sha512 = false;
+    bool sha3 = false;
+    bool rndr = false;
+};
+
+struct RiscvCpuFeatures {
+    bool v = false;    // Ratified RVV 1.0 (VLEN >= 128, tail/mask agnostic)
+    bool zba = false;  // Address-generation shift-add
+    bool zbb = false;  // Basic bit manipulation (clz/ctz/cpop/rol/ror/rev8/min/max)
+    bool zbc = false;  // Carry-less multiplication (clmul)
+    bool zbs = false;  // Single-bit operations
+    bool zfh = false;  // Half-precision floating-point (FP16)
+    bool zvbb = false; // Vector basic bit manipulation
+};
+
+struct WasmCpuFeatures {
+    bool simd128 = false;
+    bool relaxed_simd = false;
+};
+
+// Runtime-detected CPU SIMD and ISA extension flags (including OS XSAVE/YMM/ZMM/AMX validation).
+struct CpuFeatures {
+    X86CpuFeatures x86{};
+    ArmCpuFeatures arm{};
+    RiscvCpuFeatures riscv{};
+    WasmCpuFeatures wasm{};
+
+    // Effective widest general-purpose SIMD vector register width in bytes
+    // (16, 32, 64 on x86/NEON/WASM, or runtime SVE/RVV vector byte length).
     usize max_simd_bytes = 16;
 };
 

@@ -4013,14 +4013,42 @@ void test_v1_1_guikit_improvements() {
         TEST_CHECK(topo.cache_line_bytes >= 16 && topo.cache_line_bytes <= 256);
         TEST_CHECK(topo.l1d_bytes >= 4096 && topo.l2_bytes >= topo.l1d_bytes);
 
+        static_assert(IsTriviallyCopyable<CpuFeatures>);
+        static_assert(sizeof(CpuFeatures) <= 96);
         const CpuFeatures& feat = sys_cpu_features();
         TEST_CHECK(feat.max_simd_bytes >= 16);
 #if defined(__x86_64__) || defined(_M_X64)
-        TEST_CHECK(feat.sse2);
-        if (feat.avx2) TEST_CHECK(feat.avx && feat.max_simd_bytes >= 32);
-        if (feat.avx512f) TEST_CHECK(feat.avx && feat.max_simd_bytes >= 64);
+        TEST_CHECK(feat.x86.sse2);
+        TEST_CHECK(!feat.arm.neon && !feat.riscv.v && !feat.wasm.simd128);
+        if (feat.x86.sse4_2) TEST_CHECK(feat.x86.sse4_1);
+        if (feat.x86.sse4_1) TEST_CHECK(feat.x86.ssse3);
+        if (feat.x86.ssse3) TEST_CHECK(feat.x86.sse3);
+        if (feat.x86.sse3) TEST_CHECK(feat.x86.sse2);
+        if (feat.x86.avx) TEST_CHECK(feat.x86.sse4_1 && feat.x86.sse4_2 && feat.max_simd_bytes >= 32);
+        if (feat.x86.avx2) TEST_CHECK(feat.x86.avx && feat.max_simd_bytes >= 32);
+        if (feat.x86.avx10_version >= 1u) TEST_CHECK(feat.x86.avx2);
+        if (feat.x86.avx10_512) TEST_CHECK(feat.x86.avx10_version >= 1u && feat.max_simd_bytes >= 64);
+        if (feat.x86.fma || feat.x86.f16c || feat.x86.avx_vnni || feat.x86.sha512) TEST_CHECK(feat.x86.avx);
+        if (feat.x86.vaes) TEST_CHECK(feat.x86.avx && feat.x86.aes);
+        if (feat.x86.vpclmulqdq) TEST_CHECK(feat.x86.avx && feat.x86.pclmulqdq);
+        if (feat.x86.avx512f) TEST_CHECK(feat.x86.avx2 && feat.max_simd_bytes >= 64);
+        if (feat.x86.avx512cd || feat.x86.avx512bw || feat.x86.avx512dq || feat.x86.avx512vl ||
+            feat.x86.avx512ifma || feat.x86.avx512vbmi || feat.x86.avx512vbmi2 || feat.x86.avx512vnni ||
+            feat.x86.avx512bitalg || feat.x86.avx512vpopcntdq || feat.x86.avx512bf16 || feat.x86.avx512fp16) {
+            TEST_CHECK(feat.x86.avx512f);
+        }
+        if (feat.x86.amx_int8 || feat.x86.amx_bf16 || feat.x86.amx_fp16) TEST_CHECK(feat.x86.amx_tile);
 #elif defined(__aarch64__) || defined(_M_ARM64)
-        TEST_CHECK(feat.neon);
+        TEST_CHECK(feat.arm.neon);
+        TEST_CHECK(!feat.x86.sse2 && !feat.riscv.v && !feat.wasm.simd128);
+        if (feat.arm.sve2) TEST_CHECK(feat.arm.sve);
+        if (feat.arm.sme2) TEST_CHECK(feat.arm.sme);
+#elif defined(__riscv)
+        TEST_CHECK(!feat.x86.sse2 && !feat.arm.neon && !feat.wasm.simd128);
+        if (feat.riscv.zvbb) TEST_CHECK(feat.riscv.v);
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__)
+        TEST_CHECK(!feat.x86.sse2 && !feat.arm.neon && !feat.riscv.v);
+        if (feat.wasm.relaxed_simd) TEST_CHECK(feat.wasm.simd128);
 #endif
 
         CountingUpstream brand_stats{};

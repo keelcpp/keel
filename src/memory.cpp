@@ -2381,7 +2381,7 @@ const void* mem_rchr(const void* hay, u8 byte, usize bytes) noexcept {
     if (bytes == 0 || !hay) return nullptr;
     const u8* base = static_cast<const u8*>(hay);
 #if defined(__x86_64__) || defined(_M_X64)
-    if (bytes >= 32 && sys_cpu_features().avx2) [[likely]] {
+    if (bytes >= 32 && sys_cpu_features().x86.avx2) [[likely]] {
         return mem_rchr_avx2(base, byte, bytes);
     }
     return mem_rchr_sse2(base, byte, bytes);
@@ -2412,7 +2412,7 @@ usize mem_find(const void* hay, usize hay_len, const void* needle, usize needle_
     pick_rare_pair(n, needle_len, off1, off2);
 
 #if defined(__x86_64__) || defined(_M_X64)
-    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().avx2) [[likely]] {
+    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().x86.avx2) [[likely]] {
         return mem_find_avx2(h, hay_len, n, needle_len, off1, off2);
     }
     return mem_find_sse2(h, hay_len, n, needle_len, off1, off2);
@@ -2443,7 +2443,7 @@ usize mem_rfind(const void* hay, usize hay_len, const void* needle, usize needle
     pick_rare_pair(n, needle_len, off1, off2);
 
 #if defined(__x86_64__) || defined(_M_X64)
-    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().avx2) [[likely]] {
+    if ((hay_len - needle_len + 1) >= 32 && sys_cpu_features().x86.avx2) [[likely]] {
         return mem_rfind_avx2(h, hay_len, n, needle_len, off1, off2);
     }
     return mem_rfind_sse2(h, hay_len, n, needle_len, off1, off2);

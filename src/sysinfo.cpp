@@ -26,6 +26,7 @@
 #include <sched.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #elif defined(__APPLE__)
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -34,6 +35,7 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #if defined(__FreeBSD__)
+#include <sys/auxv.h>
 #include <sys/param.h>
 #include <sys/cpuset.h>
 #endif
@@ -57,6 +59,24 @@ namespace detail::sysinfo_impl {
     }
     return s.substr(b, e - b);
 }
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
+
+[[nodiscard]] inline u64 bsd_sysctl_u64(const char* name) noexcept {
+    u64 v64 = 0;
+    usize sz64 = sizeof(v64);
+    if (::sysctlbyname(name, &v64, &sz64, nullptr, 0) == 0 && sz64 == sizeof(v64) && v64 > 0) {
+        return v64;
+    }
+    u32 v32 = 0;
+    usize sz32 = sizeof(v32);
+    if (::sysctlbyname(name, &v32, &sz32, nullptr, 0) == 0 && sz32 == sizeof(v32) && v32 > 0) {
+        return static_cast<u64>(v32);
+    }
+    return 0ULL;
+}
+
+#endif
 
 #if defined(KEEL_SYSINFO_X86)
 
@@ -142,6 +162,40 @@ inline void x86_fill_caches_fallback(CpuTopology& topo, bool has_l1, bool has_l2
     }
 }
 
+#if defined(__APPLE__)
+[[nodiscard]] inline bool apple_has_os_avx512() noexcept {
+    if (bsd_sysctl_u64("hw.optional.avx512f") == 0ULL) return false;
+    // macOS 12.1 and earlier (Darwin < 21.3.0) had a kernel context-switch bug on k0-k7 / ZMM16-31,
+    // and macOS lazily leaves XCR0[7:5] == 0 until the first AVX-512 instruction on a thread.
+    struct utsname un{};
+    if (::uname(&un) != 0) return false;
+    const StringRef rel(un.release);
+    const usize d1 = rel.find('.');
+    if (d1 == kInvalidIndex) return false;
+    auto maj = parse_u64(rel.substr(0, d1));
+    if (!maj.is_ok()) return false;
+    if (*maj > 21ULL) return true;
+    if (*maj < 21ULL) return false;
+    const StringRef rest = rel.substr(d1 + 1u);
+    const usize d2 = rest.find('.');
+    auto min_v = parse_u64((d2 == kInvalidIndex) ? rest : rest.substr(0, d2));
+    return min_v.is_ok() && (*min_v >= 3ULL);
+}
+#endif
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
+[[nodiscard]] inline bool linux_has_amx_perm() noexcept {
+#if defined(SYS_arch_prctl)
+    unsigned long bitmask = 0UL;
+    // ARCH_GET_XCOMP_PERM (0x1022): bit 18 (XFEATURE_XTILEDATA) must be granted or AMX instructions raise SIGILL.
+    if (::syscall(SYS_arch_prctl, 0x1022, &bitmask) == 0) {
+        return ((bitmask >> 18) & 1UL) != 0UL;
+    }
+#endif
+    return false;
+}
+#endif
+
 inline void x86_detect_features(CpuFeatures& f) noexcept {
     u32 r0[4]{};
     x86_cpuid(0u, 0u, r0);
@@ -152,41 +206,110 @@ inline void x86_detect_features(CpuFeatures& f) noexcept {
         const u32 ecx = r1[2];
         const u32 edx = r1[3];
 
-        f.sse2 = ((edx >> 26) & 1u) != 0u;
-        f.sse3 = (ecx & 1u) != 0u;
-        f.ssse3 = ((ecx >> 9) & 1u) != 0u;
-        f.sse4_1 = ((ecx >> 19) & 1u) != 0u;
-        f.sse4_2 = ((ecx >> 20) & 1u) != 0u;
-        f.popcnt = ((ecx >> 23) & 1u) != 0u;
+        f.x86.sse2 = ((edx >> 26) & 1u) != 0u;
+        f.x86.sse3 = f.x86.sse2 && ((ecx & 1u) != 0u);
+        f.x86.pclmulqdq = f.x86.sse2 && (((ecx >> 1) & 1u) != 0u);
+        f.x86.ssse3 = f.x86.sse3 && (((ecx >> 9) & 1u) != 0u);
+        f.x86.cx16 = ((ecx >> 13) & 1u) != 0u;
+        f.x86.sse4_1 = f.x86.ssse3 && (((ecx >> 19) & 1u) != 0u);
+        f.x86.sse4_2 = f.x86.sse4_1 && (((ecx >> 20) & 1u) != 0u);
+        f.x86.movbe = ((ecx >> 22) & 1u) != 0u;
+        f.x86.popcnt = ((ecx >> 23) & 1u) != 0u;
+        f.x86.aes = f.x86.sse2 && (((ecx >> 25) & 1u) != 0u);
+        f.x86.rdrand = ((ecx >> 30) & 1u) != 0u;
 
+        const bool xsave = ((ecx >> 26) & 1u) != 0u;
         const bool osxsave = ((ecx >> 27) & 1u) != 0u;
-        const u64 xcr0 = osxsave ? x86_xgetbv0() : 0ULL;
+        const u64 xcr0 = (xsave && osxsave) ? x86_xgetbv0() : 0ULL;
         const bool os_avx = (xcr0 & 0x6ULL) == 0x6ULL;
+#if defined(__APPLE__)
+        const bool os_avx512 = os_avx && apple_has_os_avx512();
+#else
         const bool os_avx512 = os_avx && ((xcr0 & 0xE0ULL) == 0xE0ULL);
+#endif
+        bool os_amx = (xcr0 & 0x60000ULL) == 0x60000ULL;
+#if defined(__linux__) && (defined(__x86_64__) || defined(_M_X64))
+        if (os_amx && !linux_has_amx_perm()) os_amx = false;
+#elif defined(__linux__)
+        os_amx = false;
+#endif
 
-        if (os_avx) {
-            f.avx = ((ecx >> 28) & 1u) != 0u;
-            f.fma = ((ecx >> 12) & 1u) != 0u;
-            f.f16c = ((ecx >> 29) & 1u) != 0u;
+        if (os_avx && f.x86.sse4_2) {
+            f.x86.avx = ((ecx >> 28) & 1u) != 0u;
+            if (f.x86.avx) {
+                f.x86.fma = ((ecx >> 12) & 1u) != 0u;
+                f.x86.f16c = ((ecx >> 29) & 1u) != 0u;
+            }
         }
 
         if (max_basic >= 7u) {
             u32 r7[4]{};
             x86_cpuid(7u, 0u, r7);
+            const u32 max_sub7 = r7[0];
             const u32 ebx7 = r7[1];
             const u32 ecx7 = r7[2];
-            f.bmi1 = ((ebx7 >> 3) & 1u) != 0u;
-            f.bmi2 = ((ebx7 >> 8) & 1u) != 0u;
-            if (os_avx && f.avx) {
-                f.avx2 = ((ebx7 >> 5) & 1u) != 0u;
+            const u32 edx7 = r7[3];
+
+            f.x86.bmi1 = ((ebx7 >> 3) & 1u) != 0u;
+            f.x86.bmi2 = ((ebx7 >> 8) & 1u) != 0u;
+            f.x86.rdseed = ((ebx7 >> 18) & 1u) != 0u;
+            f.x86.adx = ((ebx7 >> 19) & 1u) != 0u;
+            f.x86.sha = f.x86.sse2 && (((ebx7 >> 29) & 1u) != 0u);
+            f.x86.gfni = f.x86.sse2 && (((ecx7 >> 8) & 1u) != 0u);
+
+            if (f.x86.avx) {
+                f.x86.avx2 = ((ebx7 >> 5) & 1u) != 0u;
+                f.x86.vaes = f.x86.aes && (((ecx7 >> 9) & 1u) != 0u);
+                f.x86.vpclmulqdq = f.x86.pclmulqdq && (((ecx7 >> 10) & 1u) != 0u);
             }
-            if (os_avx512) {
-                f.avx512f = ((ebx7 >> 16) & 1u) != 0u;
-                if (f.avx512f) {
-                    f.avx512dq = ((ebx7 >> 17) & 1u) != 0u;
-                    f.avx512bw = ((ebx7 >> 30) & 1u) != 0u;
-                    f.avx512vl = ((ebx7 >> 31) & 1u) != 0u;
-                    f.avx512vnni = ((ecx7 >> 11) & 1u) != 0u;
+
+            if (os_avx512 && f.x86.avx2) {
+                f.x86.avx512f = ((ebx7 >> 16) & 1u) != 0u;
+                if (f.x86.avx512f) {
+                    f.x86.avx512dq = ((ebx7 >> 17) & 1u) != 0u;
+                    f.x86.avx512ifma = ((ebx7 >> 21) & 1u) != 0u;
+                    f.x86.avx512cd = ((ebx7 >> 28) & 1u) != 0u;
+                    f.x86.avx512bw = ((ebx7 >> 30) & 1u) != 0u;
+                    f.x86.avx512vl = ((ebx7 >> 31) & 1u) != 0u;
+                    f.x86.avx512vbmi = ((ecx7 >> 1) & 1u) != 0u;
+                    f.x86.avx512vbmi2 = ((ecx7 >> 6) & 1u) != 0u;
+                    f.x86.avx512vnni = ((ecx7 >> 11) & 1u) != 0u;
+                    f.x86.avx512bitalg = ((ecx7 >> 12) & 1u) != 0u;
+                    f.x86.avx512vpopcntdq = ((ecx7 >> 14) & 1u) != 0u;
+                    f.x86.avx512fp16 = ((edx7 >> 23) & 1u) != 0u;
+                }
+            }
+
+            if (os_amx) {
+                f.x86.amx_tile = ((edx7 >> 24) & 1u) != 0u;
+                if (f.x86.amx_tile) {
+                    f.x86.amx_bf16 = ((edx7 >> 22) & 1u) != 0u;
+                    f.x86.amx_int8 = ((edx7 >> 25) & 1u) != 0u;
+                }
+            }
+
+            if (max_sub7 >= 1u) {
+                u32 r7_1[4]{};
+                x86_cpuid(7u, 1u, r7_1);
+                const u32 eax7_1 = r7_1[0];
+                const u32 edx7_1 = r7_1[3];
+
+                if (f.x86.avx) {
+                    f.x86.sha512 = (eax7_1 & 1u) != 0u;
+                    f.x86.avx_vnni = ((eax7_1 >> 4) & 1u) != 0u;
+                }
+                if (f.x86.avx512f) {
+                    f.x86.avx512bf16 = ((eax7_1 >> 5) & 1u) != 0u;
+                }
+                if (f.x86.amx_tile) {
+                    f.x86.amx_fp16 = ((eax7_1 >> 21) & 1u) != 0u;
+                }
+                if (os_avx512 && f.x86.avx2 && (((edx7_1 >> 19) & 1u) != 0u) && max_basic >= 0x24u) {
+                    u32 r24[4]{};
+                    x86_cpuid(0x24u, 0u, r24);
+                    const u8 ver = static_cast<u8>(r24[1] & 0xFFu);
+                    f.x86.avx10_version = (ver > 0u) ? ver : 1u;
+                    f.x86.avx10_512 = ((r24[1] >> 18) & 1u) != 0u;
                 }
             }
         }
@@ -197,16 +320,10 @@ inline void x86_detect_features(CpuFeatures& f) noexcept {
     if (ext0[0] >= 0x80000001u) {
         u32 ext1[4]{};
         x86_cpuid(0x80000001u, 0u, ext1);
-        f.lzcnt = ((ext1[2] >> 5) & 1u) != 0u;
+        f.x86.lzcnt = ((ext1[2] >> 5) & 1u) != 0u;
     }
 
-    if (f.avx512f) {
-        f.max_simd_bytes = 64u;
-    } else if (f.avx) {
-        f.max_simd_bytes = 32u;
-    } else {
-        f.max_simd_bytes = 16u;
-    }
+    f.max_simd_bytes = (f.x86.avx512f || f.x86.avx10_512) ? 64u : (f.x86.avx ? 32u : 16u);
 }
 
 [[nodiscard]] inline usize x86_read_brand(char out[64]) noexcept {
@@ -550,24 +667,6 @@ inline void linux_populate_topology(CpuTopology& topo) noexcept {
 
 #endif // __linux__
 
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__)
-
-[[nodiscard]] inline u64 bsd_sysctl_u64(const char* name) noexcept {
-    u64 v64 = 0;
-    usize sz64 = sizeof(v64);
-    if (::sysctlbyname(name, &v64, &sz64, nullptr, 0) == 0 && sz64 == sizeof(v64) && v64 > 0) {
-        return v64;
-    }
-    u32 v32 = 0;
-    usize sz32 = sizeof(v32);
-    if (::sysctlbyname(name, &v32, &sz32, nullptr, 0) == 0 && sz32 == sizeof(v32) && v32 > 0) {
-        return static_cast<u64>(v32);
-    }
-    return 0ULL;
-}
-
-#endif
-
 inline void populate_cpu_topology_once(CpuTopology& topo) noexcept {
     u32 logical = hardware_concurrency();
     if (logical == 0u) logical = 1u;
@@ -751,16 +850,45 @@ inline void populate_cpu_features_once(CpuFeatures& f) noexcept {
 #if defined(KEEL_SYSINFO_X86)
     x86_detect_features(f);
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    f.neon = true;
+    f.arm.neon = true;
     f.max_simd_bytes = 16u;
+#if defined(__linux__) || defined(__FreeBSD__)
+    u64 hwcap = 0ULL;
+    u64 hwcap2 = 0ULL;
 #if defined(__linux__)
-    const unsigned long hwcap = ::getauxval(AT_HWCAP);
-    const unsigned long hwcap2 = ::getauxval(AT_HWCAP2);
-    f.fp16 = (hwcap & (1UL << 10)) != 0UL;    // HWCAP_FPHP
-    f.dotprod = (hwcap & (1UL << 20)) != 0UL; // HWCAP_ASIMDDP
-    f.sve = (hwcap & (1UL << 22)) != 0UL;     // HWCAP_SVE
-    f.sve2 = (hwcap2 & (1UL << 1)) != 0UL;    // HWCAP2_SVE2
-    if (f.sve) {
+    hwcap = static_cast<u64>(::getauxval(AT_HWCAP));
+    hwcap2 = static_cast<u64>(::getauxval(AT_HWCAP2));
+#else
+    unsigned long h1 = 0UL;
+    unsigned long h2 = 0UL;
+    keel::discard(::elf_aux_info(AT_HWCAP, &h1, sizeof(h1)));
+    keel::discard(::elf_aux_info(AT_HWCAP2, &h2, sizeof(h2)));
+    hwcap = static_cast<u64>(h1);
+    hwcap2 = static_cast<u64>(h2);
+#endif
+    f.arm.aes = ((hwcap >> 3) & 1ULL) != 0ULL;      // HWCAP_AES
+    f.arm.pmull = ((hwcap >> 4) & 1ULL) != 0ULL;    // HWCAP_PMULL
+    f.arm.sha1 = ((hwcap >> 5) & 1ULL) != 0ULL;     // HWCAP_SHA1
+    f.arm.sha2 = ((hwcap >> 6) & 1ULL) != 0ULL;     // HWCAP_SHA2
+    f.arm.crc32 = ((hwcap >> 7) & 1ULL) != 0ULL;    // HWCAP_CRC32
+    f.arm.lse = ((hwcap >> 8) & 1ULL) != 0ULL;      // HWCAP_ATOMICS
+    f.arm.fp16 = ((hwcap >> 10) & 1ULL) != 0ULL;    // HWCAP_ASIMDHP
+    f.arm.jscvt = ((hwcap >> 13) & 1ULL) != 0ULL;   // HWCAP_JSCVT
+    f.arm.fcma = ((hwcap >> 14) & 1ULL) != 0ULL;    // HWCAP_FCMA
+    f.arm.rcpc = ((hwcap >> 15) & 1ULL) != 0ULL;    // HWCAP_LRCPC
+    f.arm.sha3 = ((hwcap >> 17) & 1ULL) != 0ULL;    // HWCAP_SHA3
+    f.arm.dotprod = ((hwcap >> 20) & 1ULL) != 0ULL; // HWCAP_ASIMDDP
+    f.arm.sha512 = ((hwcap >> 21) & 1ULL) != 0ULL;  // HWCAP_SHA512
+    f.arm.sve = ((hwcap >> 22) & 1ULL) != 0ULL;     // HWCAP_SVE
+    f.arm.fhm = ((hwcap >> 23) & 1ULL) != 0ULL;     // HWCAP_ASIMDFHM
+    f.arm.sve2 = f.arm.sve && (((hwcap2 >> 1) & 1ULL) != 0ULL);   // HWCAP2_SVE2
+    f.arm.i8mm = ((hwcap2 >> 13) & 1ULL) != 0ULL;                 // HWCAP2_I8MM
+    f.arm.bf16 = ((hwcap2 >> 14) & 1ULL) != 0ULL;                 // HWCAP2_BF16
+    f.arm.rndr = ((hwcap2 >> 16) & 1ULL) != 0ULL;                 // HWCAP2_RNG
+    f.arm.sme = ((hwcap2 >> 23) & 1ULL) != 0ULL;                  // HWCAP2_SME
+    f.arm.sme2 = f.arm.sme && (((hwcap2 >> 37) & 1ULL) != 0ULL);  // HWCAP2_SME2
+#if defined(__linux__)
+    if (f.arm.sve) {
         const int vl = ::prctl(51 /* PR_SVE_GET_VL */, 0, 0, 0, 0);
         if (vl > 0) {
             const usize sve_bytes = static_cast<usize>(vl & 0xFFFF);
@@ -769,27 +897,206 @@ inline void populate_cpu_features_once(CpuFeatures& f) noexcept {
             }
         }
     }
-#elif defined(__APPLE__)
-    f.fp16 = (bsd_sysctl_u64("hw.optional.arm.FEAT_FP16") != 0ULL) ||
-             (bsd_sysctl_u64("hw.optional.neon_fp16") != 0ULL);
-    f.dotprod = (bsd_sysctl_u64("hw.optional.arm.FEAT_DotProd") != 0ULL);
-    f.sve = (bsd_sysctl_u64("hw.optional.arm.FEAT_SVE") != 0ULL);
-#elif defined(_WIN32)
-#if defined(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE)
-    f.dotprod = IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0;
 #endif
+#elif defined(__APPLE__)
+    auto has_key = [](const char* a, const char* b = nullptr) noexcept -> bool {
+        return (bsd_sysctl_u64(a) != 0ULL) || (b != nullptr && bsd_sysctl_u64(b) != 0ULL);
+    };
+    f.arm.fp16 = has_key("hw.optional.arm.FEAT_FP16", "hw.optional.neon_fp16") ||
+                 has_key("hw.optional.AdvSIMD_HPFPCvt");
+    f.arm.fhm = has_key("hw.optional.arm.FEAT_FHM", "hw.optional.armv8_2_fhm");
+    f.arm.bf16 = has_key("hw.optional.arm.FEAT_BF16");
+    f.arm.dotprod = has_key("hw.optional.arm.FEAT_DotProd");
+    f.arm.i8mm = has_key("hw.optional.arm.FEAT_I8MM");
+    f.arm.fcma = has_key("hw.optional.arm.FEAT_FCMA", "hw.optional.armv8_3_compnum");
+    f.arm.jscvt = has_key("hw.optional.arm.FEAT_JSCVT");
+    f.arm.sve = has_key("hw.optional.arm.FEAT_SVE");
+    f.arm.sve2 = f.arm.sve && has_key("hw.optional.arm.FEAT_SVE2");
+    f.arm.sme = has_key("hw.optional.arm.FEAT_SME");
+    f.arm.sme2 = f.arm.sme && has_key("hw.optional.arm.FEAT_SME2");
+    f.arm.crc32 = has_key("hw.optional.arm.FEAT_CRC32", "hw.optional.armv8_crc32");
+    f.arm.lse = has_key("hw.optional.arm.FEAT_LSE", "hw.optional.armv8_1_atomics");
+    f.arm.rcpc = has_key("hw.optional.arm.FEAT_LRCPC");
+    f.arm.aes = has_key("hw.optional.arm.FEAT_AES");
+    f.arm.pmull = has_key("hw.optional.arm.FEAT_PMULL");
+    f.arm.sha1 = has_key("hw.optional.arm.FEAT_SHA1");
+    f.arm.sha2 = has_key("hw.optional.arm.FEAT_SHA256", "hw.optional.armv8_2_sha256");
+    f.arm.sha512 = has_key("hw.optional.arm.FEAT_SHA512", "hw.optional.armv8_2_sha512");
+    f.arm.sha3 = has_key("hw.optional.arm.FEAT_SHA3", "hw.optional.armv8_2_sha3");
+    f.arm.rndr = has_key("hw.optional.arm.FEAT_RNG");
+#elif defined(_WIN32)
+    const bool crypto = IsProcessorFeaturePresent(30u /* PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.aes = crypto;
+    f.arm.pmull = crypto;
+    f.arm.sha1 = crypto;
+    f.arm.sha2 = crypto;
+    f.arm.crc32 = IsProcessorFeaturePresent(31u /* PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.lse = IsProcessorFeaturePresent(34u /* PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.dotprod = IsProcessorFeaturePresent(43u /* PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.jscvt = IsProcessorFeaturePresent(44u /* PF_ARM_V83_JSCVT_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.rcpc = IsProcessorFeaturePresent(45u /* PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.sve = IsProcessorFeaturePresent(46u /* PF_ARM_SVE_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.sve2 = f.arm.sve && (IsProcessorFeaturePresent(47u /* PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE */) != 0);
+    f.arm.sha3 = IsProcessorFeaturePresent(64u /* PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.sha512 = IsProcessorFeaturePresent(65u /* PF_ARM_SHA512_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.i8mm = IsProcessorFeaturePresent(66u /* PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.fp16 = IsProcessorFeaturePresent(67u /* PF_ARM_V82_FP16_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.bf16 = IsProcessorFeaturePresent(68u /* PF_ARM_V86_BF16_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.sme = IsProcessorFeaturePresent(70u /* PF_ARM_SME_INSTRUCTIONS_AVAILABLE */) != 0;
+    f.arm.sme2 = f.arm.sme && (IsProcessorFeaturePresent(71u /* PF_ARM_SME2_INSTRUCTIONS_AVAILABLE */) != 0);
+
+    // Supplement stateless EL0 NEON/scalar flags from cached ID_AA64ISAR*_EL1 registry values
+    // (zero extra .lib linkage; `IsProcessorFeaturePresent` remains authoritative for OS-context SVE/SME).
+    using PfnRegGetValueW = LONG(WINAPI*)(void*, const wchar_t*, const wchar_t*, DWORD, DWORD*, void*, DWORD*);
+    HMODULE reg_mod = GetModuleHandleW(L"kernelbase.dll");
+    bool loaded_advapi = false;
+    PfnRegGetValueW pfn_reg_get = reg_mod
+        ? reinterpret_cast<PfnRegGetValueW>(reinterpret_cast<void*>(GetProcAddress(reg_mod, "RegGetValueW")))
+        : nullptr;
+    if (!pfn_reg_get) {
+        reg_mod = LoadLibraryW(L"advapi32.dll");
+        if (reg_mod) {
+            loaded_advapi = true;
+            pfn_reg_get = reinterpret_cast<PfnRegGetValueW>(
+                reinterpret_cast<void*>(GetProcAddress(reg_mod, "RegGetValueW")));
+        }
+    }
+    auto read_cp_reg = [&](const wchar_t* value_name, u64& out_val) noexcept -> bool {
+        if (!pfn_reg_get) return false;
+        u64 val = 0ULL;
+        DWORD cb = sizeof(val);
+        void* const hklm = reinterpret_cast<void*>(static_cast<usize>(0x80000002ULL)); // HKEY_LOCAL_MACHINE
+        constexpr DWORD kRrfRtRegQword = 0x00000040u;
+        if (pfn_reg_get(hklm, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", value_name,
+                        kRrfRtRegQword, nullptr, &val, &cb) == 0 &&
+            cb == sizeof(val)) {
+            out_val = val;
+            return true;
+        }
+        return false;
+    };
+    u64 isar0 = 0ULL;
+    if (read_cp_reg(L"CP 4030", isar0)) { // ID_AA64ISAR0_EL1
+        const u64 aes_f = (isar0 >> 4) & 0xFULL;
+        const u64 sha2_f = (isar0 >> 12) & 0xFULL;
+        f.arm.aes = aes_f >= 1ULL;
+        f.arm.pmull = aes_f >= 2ULL;
+        f.arm.sha1 = f.arm.sha1 || (((isar0 >> 8) & 0xFULL) >= 1ULL);
+        f.arm.sha2 = f.arm.sha2 || (sha2_f >= 1ULL);
+        f.arm.sha512 = f.arm.sha512 || (sha2_f >= 2ULL);
+        f.arm.crc32 = f.arm.crc32 || (((isar0 >> 16) & 0xFULL) >= 1ULL);
+        f.arm.lse = f.arm.lse || (((isar0 >> 20) & 0xFULL) >= 2ULL);
+        f.arm.sha3 = f.arm.sha3 || (((isar0 >> 32) & 0xFULL) >= 1ULL);
+        f.arm.dotprod = f.arm.dotprod || (((isar0 >> 44) & 0xFULL) >= 1ULL);
+        f.arm.fhm = ((isar0 >> 48) & 0xFULL) >= 1ULL;
+        f.arm.rndr = ((isar0 >> 60) & 0xFULL) >= 1ULL;
+    }
+    u64 isar1 = 0ULL;
+    if (read_cp_reg(L"CP 4031", isar1)) { // ID_AA64ISAR1_EL1
+        f.arm.jscvt = f.arm.jscvt || (((isar1 >> 12) & 0xFULL) >= 1ULL);
+        f.arm.fcma = ((isar1 >> 16) & 0xFULL) >= 1ULL;
+        f.arm.rcpc = f.arm.rcpc || (((isar1 >> 20) & 0xFULL) >= 1ULL);
+        f.arm.bf16 = f.arm.bf16 || (((isar1 >> 44) & 0xFULL) >= 1ULL);
+        f.arm.i8mm = f.arm.i8mm || (((isar1 >> 52) & 0xFULL) >= 1ULL);
+    }
+    if (loaded_advapi && reg_mod) {
+        FreeLibrary(reg_mod);
+    }
+#endif
+#elif defined(__arm__) || defined(_M_ARM)
+#if defined(_WIN32)
+    f.arm.neon = IsProcessorFeaturePresent(19u /* PF_ARM_NEON_INSTRUCTIONS_AVAILABLE */) != 0;
+#elif defined(__linux__)
+    f.arm.neon = (::getauxval(AT_HWCAP) & (1UL << 12)) != 0UL; // HWCAP_NEON
+#elif defined(__FreeBSD__)
+    unsigned long h1 = 0UL;
+    keel::discard(::elf_aux_info(AT_HWCAP, &h1, sizeof(h1)));
+    f.arm.neon = (h1 & (1UL << 12)) != 0UL; // HWCAP_NEON
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    f.arm.neon = true;
 #endif
 #elif defined(__riscv)
 #if defined(__linux__)
-    const unsigned long hwcap = ::getauxval(AT_HWCAP);
-    // COMPAT_HWCAP_ISA_V ('v' - 'a' = 21)
-    if ((hwcap & (1UL << 21)) != 0UL) {
-        f.rvv = true;
+    struct KeelRiscvHwprobe {
+        i64 key;
+        u64 value;
+    };
+    KeelRiscvHwprobe pair{4 /* RISCV_HWPROBE_KEY_IMA_EXT_0 */, 0ULL};
+#if defined(__NR_riscv_hwprobe)
+    constexpr long kHwprobeSyscall = __NR_riscv_hwprobe;
+#else
+    constexpr long kHwprobeSyscall = 258L;
+#endif
+    const bool hwprobe_ok = (::syscall(kHwprobeSyscall, &pair, usize{1}, usize{0}, nullptr, 0u) == 0);
+    if (hwprobe_ok) {
+        const u64 ext = pair.value;
+        f.riscv.v = ((ext >> 2) & 1ULL) != 0ULL;     // RISCV_HWPROBE_IMA_V (RVV 1.0)
+        f.riscv.zba = ((ext >> 3) & 1ULL) != 0ULL;   // RISCV_HWPROBE_EXT_ZBA
+        f.riscv.zbb = ((ext >> 4) & 1ULL) != 0ULL;   // RISCV_HWPROBE_EXT_ZBB
+        f.riscv.zbs = ((ext >> 5) & 1ULL) != 0ULL;   // RISCV_HWPROBE_EXT_ZBS
+        f.riscv.zbc = ((ext >> 7) & 1ULL) != 0ULL;   // RISCV_HWPROBE_EXT_ZBC
+        f.riscv.zvbb = ((ext >> 17) & 1ULL) != 0ULL; // RISCV_HWPROBE_EXT_ZVBB
+        f.riscv.zfh = ((ext >> 27) & 1ULL) != 0ULL;  // RISCV_HWPROBE_EXT_ZFH
     }
+    const unsigned long hwcap = ::getauxval(AT_HWCAP);
+    const bool kernel_v_enabled = ((hwcap >> 21) & 1UL) != 0UL; // COMPAT_HWCAP_ISA_V
+    if (!kernel_v_enabled) {
+        f.riscv.v = false;
+    } else if (!hwprobe_ok || f.riscv.v) {
+#if defined(__GNUC__) || defined(__clang__)
+        usize vec_bytes = 0u;
+#if __riscv_xlen == 64
+        i64 vtype_val = -1;
+#else
+        i32 vtype_val = -1;
+#endif
+        __asm__ __volatile__(
+            ".option push\n\t"
+            ".option arch, +v\n\t"
+            "vsetvli %0, zero, e8, m1, ta, ma\n\t"
+            "csrr %1, vtype\n\t"
+            ".option pop"
+            : "=r"(vec_bytes), "=r"(vtype_val));
+        if (vtype_val >= 0 && vec_bytes >= 16u && vec_bytes <= 4096u) {
+            f.riscv.v = true;
+            f.max_simd_bytes = vec_bytes;
+        } else {
+            f.riscv.v = false;
+        }
+#endif
+    }
+    f.riscv.zvbb = f.riscv.zvbb && f.riscv.v;
+#else
+#if defined(__riscv_v) && (__riscv_v >= 1000000)
+    f.riscv.v = true;
+#endif
+#if defined(__riscv_zba)
+    f.riscv.zba = true;
+#endif
+#if defined(__riscv_zbb)
+    f.riscv.zbb = true;
+#endif
+#if defined(__riscv_zbc)
+    f.riscv.zbc = true;
+#endif
+#if defined(__riscv_zbs)
+    f.riscv.zbs = true;
+#endif
+#if defined(__riscv_zfh)
+    f.riscv.zfh = true;
+#endif
+#if defined(__riscv_zvbb)
+    f.riscv.zvbb = true;
+#endif
+    f.riscv.zvbb = f.riscv.zvbb && f.riscv.v;
 #endif
 #elif defined(__wasm__) || defined(__EMSCRIPTEN__)
 #if defined(__wasm_simd128__)
-    f.wasm_simd128 = true;
+    f.wasm.simd128 = true;
+#endif
+#if defined(__wasm_relaxed_simd__)
+    f.wasm.simd128 = true;
+    f.wasm.relaxed_simd = true;
 #endif
     f.max_simd_bytes = 16u;
 #endif
