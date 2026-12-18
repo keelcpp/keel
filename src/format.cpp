@@ -110,6 +110,133 @@ void append_padded_num(
     }
 }
 
+struct CustomMeasureState {
+    usize limit = Limits<usize>::kMax;
+    usize total_len = 0;
+    u8 last_bytes[4]{};
+    usize ring_count = 0;
+    u8 overflow_byte = 0;
+    bool overflowed = false;
+
+    void push_byte(u8 b) noexcept {
+        if (total_len < limit) {
+            last_bytes[total_len & 3u] = b;
+            ++total_len;
+            if (ring_count < 4u) ++ring_count;
+        } else if (!overflowed) {
+            overflowed = true;
+            overflow_byte = b;
+        }
+    }
+
+    void append_bytes(const char* data, usize n) noexcept {
+        for (usize i = 0; i < n; ++i) {
+            push_byte(as<u8>(data[i]));
+        }
+    }
+
+    [[nodiscard]] usize clamped_len() const noexcept {
+        if (!overflowed || total_len == 0u || (overflow_byte & 0xC0u) != 0x80u) {
+            return total_len;
+        }
+        for (usize back = 1u; back <= 3u && back <= ring_count; ++back) {
+            const u8 c = last_bytes[(total_len - back) & 3u];
+            if ((c & 0xC0u) == 0x80u) {
+                continue;
+            }
+            if (c >= 0xC2u && c <= 0xF4u) {
+                const usize seq_len = (c < 0xE0u) ? 2u : ((c < 0xF0u) ? 3u : 4u);
+                if (back < seq_len) {
+                    return total_len - back;
+                }
+            }
+            break;
+        }
+        return total_len;
+    }
+};
+
+void format_custom_arg_into(
+    const FormatWriter& out,
+    i32 width,
+    i32 precision,
+    char align,
+    char fill,
+    void (*fn)(const FormatWriter&, const void*),
+    const void* obj
+) {
+    if (!fn || !obj) return;
+    if (width <= 0 && precision < 0) {
+        fn(out, obj);
+        return;
+    }
+
+    CustomMeasureState measure{};
+    measure.limit = (precision >= 0) ? as<usize>(precision) : Limits<usize>::kMax;
+    const FormatWriter measure_writer{
+        .ctx = &measure,
+        .append_fn = [](void* ctx, const char* data, usize len) {
+            static_cast<CustomMeasureState*>(ctx)->append_bytes(data, len);
+        },
+        .push_char_fn = [](void* ctx, char c) {
+            static_cast<CustomMeasureState*>(ctx)->push_byte(as<u8>(c));
+        },
+    };
+    fn(measure_writer, obj);
+    const usize emit_len = measure.clamped_len();
+
+    const usize pad_count =
+        (width > 0 && as<usize>(width) > emit_len) ? (as<usize>(width) - emit_len) : 0u;
+    const char eff_align = (align == '\0') ? '<' : align;
+    const char eff_fill = (fill == '\0') ? ' ' : fill;
+
+    usize left_pad = 0u;
+    usize right_pad = 0u;
+    if (pad_count > 0u) {
+        if (eff_align == '>') {
+            left_pad = pad_count;
+        } else if (eff_align == '^') {
+            left_pad = pad_count / 2u;
+            right_pad = pad_count - left_pad;
+        } else {
+            right_pad = pad_count;
+        }
+    }
+
+    for (usize p = 0u; p < left_pad; ++p) out.put(eff_fill);
+
+    if (precision < 0) {
+        fn(out, obj);
+    } else {
+        struct EmitCtx {
+            const FormatWriter* target = nullptr;
+            usize limit = 0;
+            usize emitted = 0;
+        };
+        EmitCtx emit_ctx{&out, emit_len, 0u};
+        const FormatWriter fwd{
+            .ctx = &emit_ctx,
+            .append_fn = [](void* ctx, const char* data, usize len) {
+                auto* ec = static_cast<EmitCtx*>(ctx);
+                if (ec->emitted >= ec->limit || len == 0u) return;
+                const usize avail = ec->limit - ec->emitted;
+                const usize n = (len < avail) ? len : avail;
+                ec->target->append_fn(ec->target->ctx, data, n);
+                ec->emitted += n;
+            },
+            .push_char_fn = [](void* ctx, char c) {
+                auto* ec = static_cast<EmitCtx*>(ctx);
+                if (ec->emitted >= ec->limit) return;
+                ec->target->push_char_fn(ec->target->ctx, c);
+                ++ec->emitted;
+            },
+        };
+        fn(fwd, obj);
+    }
+
+    for (usize p = 0u; p < right_pad; ++p) out.put(eff_fill);
+}
+
 void format_arg_into(
     const detail::FormatSink& out,
     char spec,
@@ -125,6 +252,10 @@ void format_arg_into(
     switch (spec) {
     case 'S':
     case 's': {
+        if (arg.kind == FormatArg::Kind::Custom) {
+            format_custom_arg_into(out, width, precision, align, fill, arg.custom_fn, arg.ptr_val);
+            break;
+        }
         StringRef sv{};
         if (arg.kind == FormatArg::Kind::StringRef) {
             sv = StringRef(arg.cstr_val, arg.str_len);
@@ -255,6 +386,8 @@ void format_arg_into(
                 sv = sv.substr(0, as<usize>(precision));
             }
             append_aligned_text(out, sv, width, align, fill);
+        } else if (arg.kind == FormatArg::Kind::Custom) {
+            format_custom_arg_into(out, width, precision, align, fill, arg.custom_fn, arg.ptr_val);
         } else if (arg.kind == FormatArg::Kind::Pointer) {
             out.append("0x");
             const usize n =
@@ -440,6 +573,64 @@ struct FixedBufSinkState {
 } // namespace
 
 namespace detail {
+
+usize format_custom_buf(
+    char* buf,
+    usize cap,
+    void (*fn)(const FormatWriter&, const void*),
+    const void* ctx,
+    bool* out_overflowed
+) noexcept {
+    if (out_overflowed) *out_overflowed = false;
+    if (!buf || cap == 0u) {
+        if (out_overflowed) *out_overflowed = true;
+        return 0u;
+    }
+    FixedBufSinkState state{
+        .buf = buf,
+        .max_bytes = cap - 1u,
+        .len = 0u,
+        .first_overflow_byte = 0u,
+        .overflowed = false,
+    };
+    const FormatWriter writer{
+        .ctx = &state,
+        .append_fn = [](void* c, const char* data, usize len) {
+            static_cast<FixedBufSinkState*>(c)->append_bytes(data, len);
+        },
+        .push_char_fn = [](void* c, char ch) {
+            static_cast<FixedBufSinkState*>(c)->push_char(ch);
+        },
+    };
+    if (fn && ctx) {
+        fn(writer, ctx);
+    }
+    if (out_overflowed) *out_overflowed = state.overflowed;
+    return state.finalize();
+}
+
+StringRef format_custom_arena(
+    Arena& arena,
+    void (*fn)(const FormatWriter&, const void*),
+    const void* ctx
+) {
+    Arena* conflict = &arena;
+    ArenaTemp scratch = get_scratch(&conflict, 1);
+    SmallString<128> tmp(scratch.allocator());
+    const FormatWriter writer{
+        .ctx = &tmp,
+        .append_fn = [](void* c, const char* data, usize len) {
+            static_cast<SmallString<128>*>(c)->append(StringRef(data, len));
+        },
+        .push_char_fn = [](void* c, char ch) {
+            static_cast<SmallString<128>*>(c)->push_back(ch);
+        },
+    };
+    if (fn && ctx) {
+        fn(writer, ctx);
+    }
+    return arena.alloc_string(tmp.as_ref());
+}
 
 void vformat_sink(const FormatSink& out, StringRef fmt, ArrayRef<FormatArg> args) {
     usize arg_idx = 0;

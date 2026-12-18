@@ -1,4 +1,6 @@
 #include "keel/time.h"
+#include "keel/calendar.h"
+#include "keel/utf8.h"
 
 #if defined(_WIN32)
 #include "win32_compat.h"
@@ -152,6 +154,189 @@ void sleep_ns(u64 ns) noexcept {
         nanosleep(&ts, nullptr);
     }
 #endif
+}
+
+namespace {
+
+[[nodiscard]] bool parse_cal_2digits(StringRef str, usize pos, i32& out_val) noexcept {
+    if (pos + 2u > str.size()) return false;
+    const char c0 = str[pos];
+    const char c1 = str[pos + 1u];
+    if (!is_ascii_digit(c0) || !is_ascii_digit(c1)) return false;
+    out_val = as<i32>(c0 - '0') * 10 + as<i32>(c1 - '0');
+    return true;
+}
+
+} // namespace
+
+ParseError keel_parse(StringRef str, CalendarTime& out) noexcept {
+    if (str.empty()) return ParseError{ErrorCode::InvalidData, 0u};
+
+    usize pos = 0u;
+    bool neg_year = false;
+    if (str[pos] == '-') {
+        neg_year = true;
+        ++pos;
+    } else if (str[pos] == '+') {
+        ++pos;
+    }
+
+    const usize year_start = pos;
+    const u64 pos_max = as<u64>(Limits<i32>::kMax);
+    const u64 max_abs = neg_year ? (pos_max + 1ULL) : pos_max;
+    const u64 cutoff = max_abs / 10ULL;
+    const u64 cutlim = max_abs % 10ULL;
+
+    u64 year_acc = 0ULL;
+    while (pos < str.size() && is_ascii_digit(str[pos])) {
+        const u64 ud = as<u64>(str[pos] - '0');
+        if (year_acc > cutoff || (year_acc == cutoff && ud > cutlim)) {
+            return ParseError{ErrorCode::Overflow, pos};
+        }
+        year_acc = year_acc * 10ULL + ud;
+        ++pos;
+    }
+    if (pos - year_start < 4u) {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+
+    i64 year = 0;
+    if (neg_year) {
+        year = (year_acc == pos_max + 1ULL) ? as<i64>(Limits<i32>::kMin) : -as<i64>(year_acc);
+    } else {
+        year = as<i64>(year_acc);
+    }
+
+    if (pos >= str.size() || str[pos] != '-') {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+    ++pos;
+
+    const usize month_pos = pos;
+    i32 month = 0;
+    if (!parse_cal_2digits(str, pos, month) || month < 1 || month > 12) {
+        return ParseError{ErrorCode::InvalidData, month_pos};
+    }
+    pos += 2u;
+
+    if (pos >= str.size() || str[pos] != '-') {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+    ++pos;
+
+    const usize day_pos = pos;
+    i32 day = 0;
+    if (!parse_cal_2digits(str, pos, day) || day < 1 || day > days_in_month(year, month)) {
+        return ParseError{ErrorCode::InvalidData, day_pos};
+    }
+    pos += 2u;
+
+    i32 hour = 0;
+    i32 minute = 0;
+    i32 second = 0;
+    i32 millisecond = 0;
+
+    if (pos < str.size()) {
+        const char sep = str[pos];
+        if (sep != 'T' && sep != 't' && sep != ' ') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize hour_pos = pos;
+        if (!parse_cal_2digits(str, pos, hour) || hour < 0 || hour > 23) {
+            return ParseError{ErrorCode::InvalidData, hour_pos};
+        }
+        pos += 2u;
+
+        if (pos >= str.size() || str[pos] != ':') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize min_pos = pos;
+        if (!parse_cal_2digits(str, pos, minute) || minute < 0 || minute > 59) {
+            return ParseError{ErrorCode::InvalidData, min_pos};
+        }
+        pos += 2u;
+
+        if (pos >= str.size() || str[pos] != ':') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize sec_pos = pos;
+        if (!parse_cal_2digits(str, pos, second) || second < 0 || second > 59) {
+            return ParseError{ErrorCode::InvalidData, sec_pos};
+        }
+        pos += 2u;
+
+        if (pos < str.size() && str[pos] == '.') {
+            ++pos;
+            const usize frac_start = pos;
+            if (pos >= str.size() || !is_ascii_digit(str[pos])) {
+                return ParseError{ErrorCode::InvalidData, pos};
+            }
+            i32 ms_digits = 0;
+            i32 ms_val = 0;
+            bool round_up = false;
+            while (pos < str.size() && is_ascii_digit(str[pos])) {
+                const i32 d = as<i32>(str[pos] - '0');
+                if (ms_digits < 3) {
+                    ms_val = ms_val * 10 + d;
+                } else if (ms_digits == 3 && d >= 5) {
+                    round_up = true;
+                }
+                ++ms_digits;
+                ++pos;
+            }
+            if (ms_digits == 1) {
+                ms_val *= 100;
+            } else if (ms_digits == 2) {
+                ms_val *= 10;
+            }
+            if (round_up) {
+                ++ms_val;
+            }
+            if (ms_val >= 1000) {
+                ms_val = 0;
+                const i64 base_days = days_from_civil(year, month, day);
+                const i64 total_sec = as<i64>(hour) * 3600LL + as<i64>(minute) * 60LL + as<i64>(second) + 1LL;
+                constexpr i64 kSecPerDay = 86400LL;
+                const i64 day_carry = total_sec / kSecPerDay;
+                const i64 rem_sec = total_sec % kSecPerDay;
+                civil_from_days(base_days + day_carry, year, month, day);
+                if (year < as<i64>(Limits<i32>::kMin) || year > as<i64>(Limits<i32>::kMax)) {
+                    return ParseError{ErrorCode::Overflow, frac_start};
+                }
+                hour = as<i32>(rem_sec / 3600LL);
+                minute = as<i32>((rem_sec % 3600LL) / 60LL);
+                second = as<i32>(rem_sec % 60LL);
+            }
+            millisecond = ms_val;
+        }
+
+        if (pos < str.size() && (str[pos] == 'Z' || str[pos] == 'z')) {
+            ++pos;
+        }
+        if (pos != str.size()) {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+    }
+
+    const i64 days = days_from_civil(year, month, day);
+    out = CalendarTime{
+        .year = as<i32>(year),
+        .month = month,
+        .day = day,
+        .hour = hour,
+        .minute = minute,
+        .second = second,
+        .millisecond = millisecond,
+        .day_of_week = day_of_week_sun0(days),
+        .day_of_year = day_of_year(year, month, day),
+    };
+    return ParseError::ok();
 }
 
 } // namespace keel

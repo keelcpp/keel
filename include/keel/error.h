@@ -25,6 +25,8 @@ enum class ErrorCode : u16 {
     Unknown
 };
 
+[[nodiscard]] StringRef error_message(ErrorCode code) noexcept;
+
 struct [[nodiscard]] Error {
     ErrorCode code = ErrorCode::Ok;
     i32 os_error = 0;
@@ -48,6 +50,16 @@ struct [[nodiscard]] Error {
     template <typename H>
     friend constexpr void keel_hash(H& h, Error err) noexcept {
         h.add(err.code, err.os_error);
+    }
+
+    template <typename W>
+    friend void keel_format(const W& out, Error err) {
+        out.write(error_message(err.code));
+        if (err.os_error != 0) {
+            out.write(" (os=");
+            out.write_i64(as<i64>(err.os_error));
+            out.put(')');
+        }
     }
 };
 
@@ -77,9 +89,27 @@ struct [[nodiscard]] ParseError {
     friend constexpr void keel_hash(H& h, ParseError err) noexcept {
         h.add(err.code, err.offset);
     }
+
+    template <typename W>
+    friend void keel_format(const W& out, ParseError err) {
+        if (err.is_ok()) {
+            out.write("ok");
+            return;
+        }
+        out.write(error_message(err.code));
+        out.write(" (offset=");
+        out.write_u64(as<u64>(err.offset));
+        out.put(')');
+    }
 };
 
-[[nodiscard]] StringRef error_message(ErrorCode code) noexcept;
 [[nodiscard]] inline StringRef error_message(Error err) noexcept { return error_message(err.code); }
+
+[[nodiscard]] ParseError keel_parse(StringRef str, ErrorCode& out) noexcept;
+
+template <typename W>
+void keel_format(const W& out, ErrorCode code) {
+    out.write(error_message(code));
+}
 
 } // namespace keel

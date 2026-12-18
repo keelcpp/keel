@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/core.h"
+#include "keel/error.h"
 
 namespace keel {
 
@@ -36,7 +37,27 @@ struct CalendarTime {
     friend constexpr void keel_hash(H& h, const CalendarTime& ct) noexcept {
         h.add(ct.year, ct.month, ct.day, ct.hour, ct.minute, ct.second, ct.millisecond, ct.day_of_week, ct.day_of_year);
     }
+
+    template <typename W>
+    friend void keel_format(const W& out, const CalendarTime& ct) {
+        u64 uy = 0ULL;
+        if (ct.year < 0) {
+            out.put('-');
+            uy = 0ULL - as<u64>(as<i64>(ct.year));
+        } else {
+            uy = as<u64>(as<i64>(ct.year));
+        }
+        if (ct.millisecond > 0) {
+            out.format("{:04u}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:03d}",
+                       uy, ct.month, ct.day, ct.hour, ct.minute, ct.second, ct.millisecond);
+        } else {
+            out.format("{:04u}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}",
+                       uy, ct.month, ct.day, ct.hour, ct.minute, ct.second);
+        }
+    }
 };
+
+[[nodiscard]] ParseError keel_parse(StringRef str, CalendarTime& out) noexcept;
 
 // Thread-safe current local and UTC calendar date/time.
 [[nodiscard]] CalendarTime local_time() noexcept;

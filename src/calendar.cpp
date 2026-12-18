@@ -547,4 +547,166 @@ Optional<CivilDateTime> parse_date_string(
     return kNullOpt;
 }
 
+namespace {
+
+[[nodiscard]] bool parse_fixed_2digits(StringRef str, usize pos, i32& out_val) noexcept {
+    if (pos + 2u > str.size()) return false;
+    const char c0 = str[pos];
+    const char c1 = str[pos + 1u];
+    if (!is_ascii_digit(c0) || !is_ascii_digit(c1)) return false;
+    out_val = as<i32>(c0 - '0') * 10 + as<i32>(c1 - '0');
+    return true;
+}
+
+} // namespace
+
+ParseError keel_parse(StringRef str, CivilDateTime& out) noexcept {
+    if (str.empty()) return ParseError{ErrorCode::InvalidData, 0u};
+    if (str.equals_ignore_ascii_case("NaT")) {
+        out = CivilDateTime{};
+        out.is_nat = true;
+        return ParseError::ok();
+    }
+
+    usize pos = 0u;
+    bool neg_year = false;
+    if (str[pos] == '-') {
+        neg_year = true;
+        ++pos;
+    } else if (str[pos] == '+') {
+        ++pos;
+    }
+
+    const usize year_start = pos;
+    const u64 pos_max = as<u64>(Limits<i64>::kMax);
+    const u64 max_abs = neg_year ? (pos_max + 1ULL) : pos_max;
+    const u64 cutoff = max_abs / 10ULL;
+    const u64 cutlim = max_abs % 10ULL;
+
+    u64 year_acc = 0ULL;
+    while (pos < str.size() && is_ascii_digit(str[pos])) {
+        const u64 ud = as<u64>(str[pos] - '0');
+        if (year_acc > cutoff || (year_acc == cutoff && ud > cutlim)) {
+            return ParseError{ErrorCode::Overflow, pos};
+        }
+        year_acc = year_acc * 10ULL + ud;
+        ++pos;
+    }
+    if (pos - year_start < 4u) {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+
+    i64 year = 0;
+    if (neg_year) {
+        if (year_acc == pos_max + 1ULL) {
+            year = Limits<i64>::kMin;
+        } else {
+            year = -as<i64>(year_acc);
+        }
+    } else {
+        year = as<i64>(year_acc);
+    }
+
+    if (pos >= str.size() || str[pos] != '-') {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+    ++pos;
+
+    const usize month_pos = pos;
+    i32 month = 0;
+    if (!parse_fixed_2digits(str, pos, month) || month < 1 || month > 12) {
+        return ParseError{ErrorCode::InvalidData, month_pos};
+    }
+    pos += 2u;
+
+    if (pos >= str.size() || str[pos] != '-') {
+        return ParseError{ErrorCode::InvalidData, pos};
+    }
+    ++pos;
+
+    const usize day_pos = pos;
+    i32 day = 0;
+    if (!parse_fixed_2digits(str, pos, day) || day < 1 || day > days_in_month(year, month)) {
+        return ParseError{ErrorCode::InvalidData, day_pos};
+    }
+    pos += 2u;
+
+    i32 hour = 0;
+    i32 minute = 0;
+    f64 second = 0.0;
+
+    if (pos < str.size()) {
+        const char sep = str[pos];
+        if (sep != 'T' && sep != 't' && sep != ' ') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize hour_pos = pos;
+        if (!parse_fixed_2digits(str, pos, hour) || hour < 0 || hour > 23) {
+            return ParseError{ErrorCode::InvalidData, hour_pos};
+        }
+        pos += 2u;
+
+        if (pos >= str.size() || str[pos] != ':') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize min_pos = pos;
+        if (!parse_fixed_2digits(str, pos, minute) || minute < 0 || minute > 59) {
+            return ParseError{ErrorCode::InvalidData, min_pos};
+        }
+        pos += 2u;
+
+        if (pos >= str.size() || str[pos] != ':') {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+        ++pos;
+
+        const usize sec_pos = pos;
+        i32 sec_whole = 0;
+        if (!parse_fixed_2digits(str, pos, sec_whole) || sec_whole < 0 || sec_whole > 59) {
+            return ParseError{ErrorCode::InvalidData, sec_pos};
+        }
+        pos += 2u;
+        second = as<f64>(sec_whole);
+
+        if (pos < str.size() && str[pos] == '.') {
+            ++pos;
+            if (pos >= str.size() || !is_ascii_digit(str[pos])) {
+                return ParseError{ErrorCode::InvalidData, pos};
+            }
+            u64 frac_num = 0ULL;
+            f64 frac_div = 1.0;
+            usize frac_digits = 0u;
+            while (pos < str.size() && is_ascii_digit(str[pos])) {
+                if (frac_digits < 15u) {
+                    frac_num = frac_num * 10ULL + as<u64>(str[pos] - '0');
+                    frac_div *= 10.0;
+                    ++frac_digits;
+                }
+                ++pos;
+            }
+            second += as<f64>(frac_num) / frac_div;
+        }
+
+        if (pos < str.size() && (str[pos] == 'Z' || str[pos] == 'z')) {
+            ++pos;
+        }
+        if (pos != str.size()) {
+            return ParseError{ErrorCode::InvalidData, pos};
+        }
+    }
+
+    out.year = year;
+    out.month = month;
+    out.day = day;
+    out.hour = hour;
+    out.minute = minute;
+    out.second = second;
+    out.is_nat = false;
+    return ParseError::ok();
+}
+
 } // namespace keel

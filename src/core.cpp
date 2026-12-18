@@ -170,4 +170,39 @@ StringRef error_message(ErrorCode code) noexcept {
     }
 }
 
+ParseError keel_parse(StringRef str, ErrorCode& out) noexcept {
+    struct Entry {
+        StringRef name;
+        ErrorCode code;
+    };
+    static constexpr Entry kNames[] = {
+        {"Ok", ErrorCode::Ok},
+        {"NotFound", ErrorCode::NotFound},
+        {"PermissionDenied", ErrorCode::PermissionDenied},
+        {"AlreadyExists", ErrorCode::AlreadyExists},
+        {"InvalidArgument", ErrorCode::InvalidArgument},
+        {"InvalidData", ErrorCode::InvalidData},
+        {"OutOfRange", ErrorCode::OutOfRange},
+        {"Overflow", ErrorCode::Overflow},
+        {"IoError", ErrorCode::IoError},
+        {"EndOfFile", ErrorCode::EndOfFile},
+        {"WouldBlock", ErrorCode::WouldBlock},
+        {"TimedOut", ErrorCode::TimedOut},
+        {"NotSupported", ErrorCode::NotSupported},
+        {"Singular", ErrorCode::Singular},
+        {"NotConverged", ErrorCode::NotConverged},
+        {"VerificationFailed", ErrorCode::VerificationFailed},
+        {"Cancelled", ErrorCode::Cancelled},
+        {"Unknown", ErrorCode::Unknown},
+    };
+    for (usize i = 0u; i < (sizeof(kNames) / sizeof(kNames[0])); ++i) {
+        if (str.equals_ignore_ascii_case(kNames[i].name) ||
+            str.equals_ignore_ascii_case(error_message(kNames[i].code))) {
+            out = kNames[i].code;
+            return ParseError::ok();
+        }
+    }
+    return ParseError{ErrorCode::InvalidData, 0u};
+}
+
 } // namespace keel

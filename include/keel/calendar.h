@@ -1,6 +1,7 @@
 #pragma once
 
 #include "keel/core.h"
+#include "keel/error.h"
 #include "keel/math.h"
 #include "keel/optional.h"
 #include "keel/string.h"
@@ -15,18 +16,6 @@ inline constexpr f64 kModifiedJulianDateFromSerial = -678942.0;
 inline constexpr f64 kExcelSerialOffset = 693960.0;
 inline constexpr f64 kSecondsPerDay = 86400.0;
 inline constexpr f64 kSecondsPerMeanYear = 365.2425 * 86400.0;
-
-struct CivilDateTime {
-    i64 year = 0;
-    i32 month = 1;
-    i32 day = 1;
-    i32 hour = 0;
-    i32 minute = 0;
-    f64 second = 0.0;
-    bool is_nat = false;
-
-    [[nodiscard]] constexpr bool operator==(const CivilDateTime&) const noexcept = default;
-};
 
 [[nodiscard]] constexpr bool is_leap_year(i64 year) noexcept {
     return (year % 4 == 0) && (year % 100 != 0 || year % 400 == 0);
@@ -75,6 +64,67 @@ constexpr void civil_from_days(i64 days_since_1970, i64& year, i32& month, i32& 
     month = m;
     day = d;
 }
+
+struct CivilDateTime {
+    i64 year = 0;
+    i32 month = 1;
+    i32 day = 1;
+    i32 hour = 0;
+    i32 minute = 0;
+    f64 second = 0.0;
+    bool is_nat = false;
+
+    [[nodiscard]] constexpr bool operator==(const CivilDateTime&) const noexcept = default;
+
+    template <typename W>
+    friend void keel_format(const W& out, const CivilDateTime& dt) {
+        if (dt.is_nat || !is_finite(dt.second)) {
+            out.write("NaT");
+            return;
+        }
+        const i64 sec_ms = round_i64(dt.second * 1000.0);
+        i64 y = dt.year;
+        i32 mo = dt.month;
+        i32 d = dt.day;
+        i32 h = dt.hour;
+        i32 mi = dt.minute;
+        i64 whole_sec = 0;
+        i64 msec = 0;
+        if (sec_ms >= 0 && sec_ms < 60000 && mo >= 1 && mo <= 12 &&
+            d >= 1 && d <= days_in_month(y, mo) &&
+            h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
+            whole_sec = sec_ms / 1000;
+            msec = sec_ms % 1000;
+        } else {
+            const i64 base_days = days_from_civil(y, mo, d);
+            const i64 day_ms = (as<i64>(h) * 3600LL + as<i64>(mi) * 60LL) * 1000LL + sec_ms;
+            constexpr i64 kMsPerDay = 86400000LL;
+            const i64 day_carry =
+                (day_ms >= 0) ? (day_ms / kMsPerDay) : ((day_ms - (kMsPerDay - 1LL)) / kMsPerDay);
+            const i64 rem_ms = day_ms - day_carry * kMsPerDay;
+            civil_from_days(base_days + day_carry, y, mo, d);
+            const i64 rem_sec = rem_ms / 1000LL;
+            msec = rem_ms % 1000LL;
+            h = as<i32>(rem_sec / 3600LL);
+            mi = as<i32>((rem_sec % 3600LL) / 60LL);
+            whole_sec = rem_sec % 60LL;
+        }
+        u64 uy = 0ULL;
+        if (y < 0) {
+            out.put('-');
+            uy = 0ULL - as<u64>(y);
+        } else {
+            uy = as<u64>(y);
+        }
+        if (msec > 0) {
+            out.format("{:04u}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:03d}",
+                       uy, mo, d, h, mi, whole_sec, msec);
+        } else {
+            out.format("{:04u}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}",
+                       uy, mo, d, h, mi, whole_sec);
+        }
+    }
+};
 
 // Returns day of week in [0..6] (0 = Sunday .. 6 = Saturday) for days since 1970-01-01.
 [[nodiscard]] constexpr i32 day_of_week_sun0(i64 days_since_1970) noexcept {
@@ -153,5 +203,7 @@ void calendar_add_months(
     StringRef explicit_fmt = "",
     i32 current_century = 2000
 ) noexcept;
+
+[[nodiscard]] ParseError keel_parse(StringRef str, CivilDateTime& out) noexcept;
 
 } // namespace keel

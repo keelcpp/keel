@@ -60,6 +60,18 @@ struct Complex {
         h.add(z.re, z.im);
     }
 
+    template <typename W>
+    friend void keel_format(const W& out, Complex z) {
+        if constexpr (IsSame<T, f32>) {
+            out.write_f32(z.re);
+            out.write_signed_f32(z.im);
+        } else {
+            out.write_f64(as<f64>(z.re));
+            out.write_signed_f64(as<f64>(z.im));
+        }
+        out.put('i');
+    }
+
     constexpr Complex& operator+=(Complex rhs) noexcept {
         re += rhs.re;
         im += rhs.im;

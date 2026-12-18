@@ -89,6 +89,14 @@ struct SourceLoc {
     [[nodiscard]] constexpr const char* function_cstr() const noexcept { return m_function ? m_function : ""; }
     [[nodiscard]] constexpr u32 line() const noexcept { return m_line; }
     [[nodiscard]] constexpr bool empty() const noexcept { return m_line == 0u; }
+
+    template <typename W>
+    friend void keel_format(const W& out, const SourceLoc& loc) {
+        const char* f = loc.file_cstr();
+        out.write_cstr(f[0] != '\0' ? f : "<unknown>");
+        out.put(':');
+        out.write_u64(static_cast<u64>(loc.line()));
+    }
 };
 
 namespace detail {

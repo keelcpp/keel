@@ -10,6 +10,20 @@
 #include <unistd.h>
 #endif
 
+struct LexTraitOverride {
+    keel::i32 code = 0;
+};
+
+namespace keel {
+template <>
+struct FormatTraits<LexTraitOverride> {
+    static void write(const FormatWriter& out, const LexTraitOverride& v) {
+        out.write("T:");
+        out.write_i64(as<i64>(v.code));
+    }
+};
+} // namespace keel
+
 using namespace keel;
 
 namespace {
@@ -5188,6 +5202,389 @@ void test_fast_pimpl_incomplete() {
     TEST_CHECK(IncompleteFastPimpl::live == 0);
 }
 
+struct LexAdlPoint {
+    i32 x = 0;
+    i32 y = 0;
+
+    [[nodiscard]] constexpr bool operator==(const LexAdlPoint&) const noexcept = default;
+
+    template <typename W>
+    friend void keel_format(const W& out, const LexAdlPoint& p) {
+        out.put('(');
+        out.write_i64(p.x);
+        out.put(',');
+        out.write_i64(p.y);
+        out.put(')');
+    }
+
+    friend constexpr ParseError keel_parse(StringRef s, LexAdlPoint& out) noexcept {
+        if (s.size() < 5u || s.front() != '(' || s.back() != ')') {
+            return ParseError{ErrorCode::InvalidData, 0u};
+        }
+        const StringRef inner = s.substr(1u, s.size() - 2u);
+        const usize comma = inner.find(',');
+        if (comma == kInvalidIndex) return ParseError{ErrorCode::InvalidData, 1u};
+        const auto px = parse<i32>(inner.substr(0u, comma));
+        if (px.is_err()) return ParseError{px.error().code, 1u + px.error().offset};
+        const auto py = parse<i32>(inner.substr(comma + 1u));
+        if (py.is_err()) return ParseError{py.error().code, 2u + comma + py.error().offset};
+        out = LexAdlPoint{*px, *py};
+        return ParseError::ok();
+    }
+};
+
+struct LexInlineNetLike {
+    u32 tag = 0u;
+
+    [[nodiscard]] static Result<LexInlineNetLike, ParseError> parse(StringRef s) noexcept {
+        if (!s.starts_with("id:")) return ParseError{ErrorCode::InvalidData, 0u};
+        const auto v = keel::parse<u32>(s.substr(3u));
+        if (v.is_err()) return ParseError{v.error().code, 3u + v.error().offset};
+        return LexInlineNetLike{*v};
+    }
+
+    [[nodiscard]] FixedString<32> to_string() const noexcept {
+        return format_fixed<32>("id:{}", tag);
+    }
+};
+
+struct LexErrorParseType {
+    i32 val = 0;
+
+    [[nodiscard]] static Result<LexErrorParseType, Error> parse(StringRef s) noexcept {
+        const auto r = keel::parse<i32>(s);
+        if (r.is_err()) return Error{r.error().code, 0};
+        return LexErrorParseType{*r};
+    }
+};
+
+struct LexCustomText {
+    StringRef text{};
+
+    template <typename W>
+    friend void keel_format(const W& out, const LexCustomText& v) {
+        out.write(v.text);
+    }
+};
+
+struct LexRepeatedChar {
+    char ch = 'x';
+    usize count = 0u;
+
+    template <typename W>
+    friend void keel_format(const W& out, const LexRepeatedChar& r) {
+        for (usize i = 0u; i < r.count; ++i) {
+            out.put(r.ch);
+        }
+    }
+};
+
+enum class LexSampleEnum : u16 {
+    Alpha = 3u,
+    Beta = 0x2Au,
+};
+
+struct LexHeapOnlyToString {
+    i32 v = 0;
+    [[nodiscard]] String to_string() const { return keel::to_string(v); }
+};
+
+struct LexConstexprInlineStr {
+    StringRef s{};
+    [[nodiscard]] constexpr StringRef to_string() const noexcept { return s; }
+};
+
+void test_value_text_protocols() {
+    // Compile-time invariants & constexpr parsing / formatting
+    static_assert(sizeof(void*) < 8u || sizeof(FormatArg) == 24u);
+    static_assert(!Formattable<LexHeapOnlyToString>,
+                  "Heap-allocating .to_string() must NOT auto-satisfy Formattable");
+    static_assert(Parsable<LexAdlPoint> && Formattable<LexAdlPoint>);
+    static_assert(Parsable<LexInlineNetLike> && Formattable<LexInlineNetLike>);
+    static_assert(Parsable<LexErrorParseType>);
+    static_assert(Parsable<ErrorCode> && Formattable<ErrorCode>);
+    static_assert(Formattable<Error> && Formattable<ParseError> && Formattable<SourceLoc>);
+    static_assert(Parsable<Complex<f64>> && Formattable<Complex<f64>>);
+    static_assert(Parsable<Complex<f32>> && Formattable<Complex<f32>>);
+    static_assert(Parsable<CivilDateTime> && Formattable<CivilDateTime>);
+    static_assert(Parsable<CalendarTime> && Formattable<CalendarTime>);
+    static_assert(Formattable<LexSampleEnum>);
+    static_assert(Formattable<LexTraitOverride>);
+
+    static_assert(to_fixed_string<16>(true).as_ref() == "true");
+    static_assert(to_fixed_string<16>(false).as_ref() == "false");
+    static_assert(to_fixed_string<16>('Q').as_ref() == "Q");
+    static_assert(to_fixed_string<16>(StringRef("hi")).as_ref() == "hi");
+    static_assert(to_fixed_string<16>("lit").as_ref() == "lit");
+    static_assert(to_fixed_string<16>(nullptr).as_ref() == "0x0");
+    static_assert(to_fixed_string<16>(LexConstexprInlineStr{"ok"}).as_ref() == "ok");
+    static_assert(try_to_fixed_string<8>(StringRef("abcdefg")).has_value());
+    static_assert(!try_to_fixed_string<8>(StringRef("abcdefgh")).has_value());
+    static_assert([]() constexpr {
+        FixedString<4> fs("abc");
+        return fs.full() && try_append_value(fs, StringRef("")) && !try_append_value(fs, 'x');
+    }());
+
+    static_assert(parse<u16>("8080").is_ok() && *parse<u16>("8080") == 8080u);
+    static_assert(parse<i8>("-128").is_ok() && *parse<i8>("-128") == -128);
+    static_assert(parse<i8>("127").is_ok() && *parse<i8>("127") == 127);
+    static_assert(parse<u8>("255").is_ok() && *parse<u8>("255") == 255u);
+    static_assert(parse<u8>("5").is_ok() && *parse<u8>("5") == 5u);
+    static_assert(parse<u8>("256").is_err() && parse<u8>("256").error().code == ErrorCode::Overflow &&
+                  parse<u8>("256").error().offset == 2u);
+    static_assert(parse<i8>("-129").is_err() && parse<i8>("-129").error().code == ErrorCode::Overflow &&
+                  parse<i8>("-129").error().offset == 3u);
+    static_assert(parse<u16>("70000").is_err() && parse<u16>("70000").error().code == ErrorCode::Overflow);
+    static_assert(parse<bool>("true").is_ok() && *parse<bool>("true"));
+    static_assert(parse<bool>("false").is_ok() && !*parse<bool>("false"));
+    static_assert(parse<bool>("1").is_err());
+    static_assert(parse_bool("YES").is_ok() && *parse_bool("YES"));
+    static_assert(parse_bool("1").is_ok() && *parse_bool("1"));
+    static_assert(parse_bool("Off").is_ok() && !*parse_bool("Off"));
+    static_assert(parse_bool("0").is_ok() && !*parse_bool("0"));
+    static_assert(parse_bool("maybe").is_err());
+    static_assert(parse<char>("Z").is_ok() && *parse<char>("Z") == 'Z');
+    static_assert(parse<char>("").is_err() && parse<char>("ZZ").is_err());
+    static_assert(parse_int<u16>("ff", 16).is_ok() && *parse_int<u16>("ff", 16) == 255u);
+    static_assert(parse_int<u8>("100", 16).is_err() && parse_int<u8>("100", 16).error().code == ErrorCode::Overflow);
+    static_assert(*parse<LexAdlPoint>("(-12,34)") == (LexAdlPoint{-12, 34}));
+
+    // Runtime strictness across all integer widths
+    TEST_CHECK(parse<i8>("-128").is_ok() && *parse<i8>("-128") == -128);
+    TEST_CHECK(parse<u8>("7").is_ok() && *parse<u8>("7") == 7u);
+    TEST_CHECK(parse<i16>("-32768").is_ok() && *parse<i16>("-32768") == -32768);
+    TEST_CHECK(parse<u16>("65535").is_ok() && *parse<u16>("65535") == 65535u);
+    TEST_CHECK(parse<i32>("-2147483648").is_ok() && *parse<i32>("-2147483648") == (-2147483647 - 1));
+    TEST_CHECK(parse<u32>("4294967295").is_ok() && *parse<u32>("4294967295") == 4294967295u);
+    TEST_CHECK(parse<i64>("-9223372036854775808").is_ok());
+    TEST_CHECK(parse<u64>("18446744073709551615").is_ok());
+    TEST_CHECK(parse<isize>("-42").is_ok() && *parse<isize>("-42") == -42);
+    TEST_CHECK(parse<usize>("42").is_ok() && *parse<usize>("42") == 42u);
+
+    const auto bad_trail = parse<i32>("42px");
+    TEST_CHECK(bad_trail.is_err() && bad_trail.error().code == ErrorCode::InvalidData &&
+               bad_trail.error().offset == 2u);
+    const auto bad_ws = parse<i32>(" 42");
+    TEST_CHECK(bad_ws.is_err() && bad_ws.error().code == ErrorCode::InvalidData &&
+               bad_ws.error().offset == 0u);
+    const auto bad_neg_u = parse<u32>("-1");
+    TEST_CHECK(bad_neg_u.is_err() && bad_neg_u.error().code == ErrorCode::InvalidData &&
+               bad_neg_u.error().offset == 0u);
+    TEST_CHECK(parse_or<u32>("bad", 77u) == 77u);
+    TEST_CHECK(parse_or<u32>("99", 77u) == 99u);
+    u16 port = 0u;
+    TEST_CHECK(try_parse<u16>("8080", port) && port == 8080u);
+    TEST_CHECK(!try_parse<u16>("99999", port) && port == 8080u);
+
+    // Floating-point round-trip
+    const f64 pi_rt = 3.141592653589793;
+    const FixedString<32> pi_str = to_fixed_string<32>(pi_rt);
+    TEST_CHECK(parse<f64>(pi_str).is_ok() && *parse<f64>(pi_str) == pi_rt);
+    const f32 f32_rt = -12.375f;
+    TEST_CHECK(parse<f32>(to_fixed_string<32>(f32_rt)).is_ok() &&
+               *parse<f32>(to_fixed_string<32>(f32_rt)) == f32_rt);
+
+    // Built-in keel types: ErrorCode, Error, ParseError, SourceLoc, Complex, CivilDateTime
+    TEST_CHECK(parse<ErrorCode>("Overflow").is_ok() && *parse<ErrorCode>("Overflow") == ErrorCode::Overflow);
+    TEST_CHECK(parse<ErrorCode>("invalid data").is_ok() &&
+               *parse<ErrorCode>("invalid data") == ErrorCode::InvalidData);
+    TEST_CHECK(parse<ErrorCode>("no_such_code").is_err());
+    TEST_CHECK(to_fixed_string<64>(ErrorCode::OutOfRange).as_ref() == "out of range");
+    TEST_CHECK(to_fixed_string<64>(Error{ErrorCode::IoError, 5}).as_ref() == "I/O error (os=5)");
+    TEST_CHECK(to_fixed_string<64>(ParseError::ok()).as_ref() == "ok");
+    TEST_CHECK(to_fixed_string<64>(ParseError{ErrorCode::InvalidData, 7u}).as_ref() ==
+               "invalid data (offset=7)");
+    const SourceLoc loc = SourceLoc::current();
+    const FixedString<128> loc_s = to_fixed_string<128>(loc);
+    TEST_CHECK(loc_s.contains("test_keel.cpp:"));
+
+    const auto c1 = parse<Complex<f64>>("1.5+2.5i");
+    TEST_CHECK(c1.is_ok() && c1->re == 1.5 && c1->im == 2.5);
+    const auto c2 = parse<Complex<f64>>("1.5-2.5i");
+    TEST_CHECK(c2.is_ok() && c2->re == 1.5 && c2->im == -2.5);
+    const auto c3 = parse<Complex<f64>>("1e-5-3e+2i");
+    TEST_CHECK(c3.is_ok() && c3->re == 1e-5 && c3->im == -300.0);
+    const auto c4 = parse<Complex<f64>>("-4i");
+    TEST_CHECK(c4.is_ok() && c4->re == 0.0 && c4->im == -4.0);
+    const auto c5 = parse<Complex<f64>>("i");
+    TEST_CHECK(c5.is_ok() && c5->re == 0.0 && c5->im == 1.0);
+    const auto c6 = parse<Complex<f64>>("-i");
+    TEST_CHECK(c6.is_ok() && c6->re == 0.0 && c6->im == -1.0);
+    const auto c7 = parse<Complex<f64>>("7.25");
+    TEST_CHECK(c7.is_ok() && c7->re == 7.25 && c7->im == 0.0);
+    const auto c_f32 = parse<Complex<f32>>("-2+3i");
+    TEST_CHECK(c_f32.is_ok() && c_f32->re == -2.0f && c_f32->im == 3.0f);
+
+    // Complex sign handling for -0.0 and NaN (no double '+-' sign)
+    const Complex<f64> c_neg0{0.0, -0.0};
+    TEST_CHECK(to_fixed_string<64>(c_neg0).as_ref() == "0-0i");
+    const Complex<f64> c_pos{1.5, -2.0};
+    TEST_CHECK(to_fixed_string<64>(c_pos).as_ref() == "1.5-2i");
+    TEST_CHECK(to_fixed_string<64>(Complex<f64>{1.5, 2.0}).as_ref() == "1.5+2i");
+    TEST_CHECK(to_fixed_string<64>(Complex<f64>{0.0, kNaN}).as_ref() == "0+nani");
+    TEST_CHECK(parse<Complex<f64>>(to_fixed_string<64>(c_pos)).is_ok() &&
+               *parse<Complex<f64>>(to_fixed_string<64>(c_pos)) == c_pos);
+
+    const auto dt = parse<CivilDateTime>("2026-12-19T01:38:14");
+    TEST_CHECK(dt.is_ok() && dt->year == 2026 && dt->month == 12 && dt->day == 19 &&
+               dt->hour == 1 && dt->minute == 38 && dt->second == 14.0 && !dt->is_nat);
+    TEST_CHECK(to_fixed_string<64>(*dt).as_ref() == "2026-12-19T01:38:14");
+    const auto nat = parse<CivilDateTime>("NaT");
+    TEST_CHECK(nat.is_ok() && nat->is_nat && to_fixed_string<16>(*nat).as_ref() == "NaT");
+
+    // CivilDateTime carry propagation on rounding & strict ISO-8601 parsing
+    const CivilDateTime carry_dt{2026, 12, 31, 23, 59, 59.9999, false};
+    TEST_CHECK(to_fixed_string<64>(carry_dt).as_ref() == "2027-01-01T00:00:00");
+    const CivilDateTime neg_dt{-44, 3, 15, 12, 30, 0.25, false};
+    const FixedString<64> neg_dt_str = to_fixed_string<64>(neg_dt);
+    TEST_CHECK(neg_dt_str.as_ref() == "-0044-03-15T12:30:00.250");
+    const auto neg_dt_rt = parse<CivilDateTime>(neg_dt_str);
+    TEST_CHECK(neg_dt_rt.is_ok() && *neg_dt_rt == neg_dt);
+    TEST_CHECK(parse<CivilDateTime>("2026-12-19T01:38:14Z").is_ok());
+    TEST_CHECK(parse<CivilDateTime>("2024-02-29T00:00:00").is_ok());
+    const auto dt_bad_trail = parse<CivilDateTime>("2026-12-19T01:38:14   ");
+    TEST_CHECK(dt_bad_trail.is_err() && dt_bad_trail.error().code == ErrorCode::InvalidData &&
+               dt_bad_trail.error().offset == 19u);
+    const auto dt_bad_leap = parse<CivilDateTime>("2026-02-29T00:00:00");
+    TEST_CHECK(dt_bad_leap.is_err() && dt_bad_leap.error().code == ErrorCode::InvalidData &&
+               dt_bad_leap.error().offset == 8u);
+    TEST_CHECK(parse<CivilDateTime>("2026-13-01T00:00:00").is_err());
+    TEST_CHECK(parse<CivilDateTime>("2026-12-19T25:00:00").is_err());
+    TEST_CHECK(parse<CivilDateTime>("2026-12-19T01:38:14.").is_err());
+
+    // CalendarTime formatting & full 9-field strict round-trip
+    const CalendarTime now = utc_time();
+    const FixedString<64> now_str = to_fixed_string<64>(now);
+    const auto now_rt = parse<CalendarTime>(now_str);
+    TEST_CHECK(now_rt.is_ok() && *now_rt == now);
+    const auto cal_neg = parse<CalendarTime>("-0044-03-15T08:09:10.125Z");
+    TEST_CHECK(cal_neg.is_ok() && cal_neg->year == -44 && cal_neg->month == 3 && cal_neg->day == 15 &&
+               cal_neg->hour == 8 && cal_neg->minute == 9 && cal_neg->second == 10 &&
+               cal_neg->millisecond == 125);
+    TEST_CHECK(to_fixed_string<64>(*cal_neg).as_ref() == "-0044-03-15T08:09:10.125");
+    const auto cal_carry = parse<CalendarTime>("2026-12-31T23:59:59.9999");
+    TEST_CHECK(cal_carry.is_ok() && cal_carry->year == 2027 && cal_carry->month == 1 && cal_carry->day == 1 &&
+               cal_carry->hour == 0 && cal_carry->minute == 0 && cal_carry->second == 0 &&
+               cal_carry->millisecond == 0);
+    TEST_CHECK(parse<CalendarTime>("2026-12-19T01:38:14x").is_err());
+    TEST_CHECK(parse<CalendarTime>("2026-02-29T00:00:00").is_err());
+
+    // User-defined custom types (ADL, T::parse + inline to_string, T::parse -> Result<T, Error>)
+    const auto pt = parse<LexAdlPoint>("(10,-20)");
+    TEST_CHECK(pt.is_ok() && pt->x == 10 && pt->y == -20);
+    TEST_CHECK(to_fixed_string<32>(*pt).as_ref() == "(10,-20)");
+    const auto net_id = parse<LexInlineNetLike>("id:4242");
+    TEST_CHECK(net_id.is_ok() && net_id->tag == 4242u);
+    TEST_CHECK(to_fixed_string<32>(*net_id).as_ref() == "id:4242");
+    const auto ep = parse<LexErrorParseType>("-77");
+    TEST_CHECK(ep.is_ok() && ep->val == -77);
+    TEST_CHECK(parse<LexErrorParseType>("nope").is_err());
+
+    // Zero-allocation guarantees (`NoAllocScope`), enums, alignment & UTF-8 boundary clamping
+    {
+        NoAllocScope no_alloc;
+        TEST_CHECK(to_fixed_string<16>(42).as_ref() == "42");
+        TEST_CHECK(to_fixed_string<16>(true).as_ref() == "true");
+        TEST_CHECK(to_fixed_string<16>(false).as_ref() == "false");
+        TEST_CHECK(to_fixed_string<16>('A').as_ref() == "A");
+        TEST_CHECK(format_fixed<32>("{}", LexSampleEnum::Alpha).as_ref() == "3");
+        TEST_CHECK(format_fixed<32>("0x{:02x}", LexSampleEnum::Beta).as_ref() == "0x2a");
+        TEST_CHECK(format_fixed<64>("{:>16}", Complex<f64>{1.5, -2.0}).as_ref() == "          1.5-2i");
+        TEST_CHECK(format_fixed<64>("{:<10}", LexAdlPoint{1, 2}).as_ref() == "(1,2)     ");
+        TEST_CHECK(format_fixed<64>("{:^9}", LexAdlPoint{1, 2}).as_ref() == "  (1,2)  ");
+
+        // UTF-8 safe truncation via precision & FixedString bounds
+        const LexCustomText ru{"\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82"}; // "Привет" (12 B)
+        TEST_CHECK(format_fixed<64>("{:.5}", ru).as_ref() == "\xD0\x9F\xD1\x80");     // "Пр" (4 B)
+        TEST_CHECK(format_fixed<64>("{:>6.5}", ru).as_ref() == "  \xD0\x9F\xD1\x80"); // 2 spaces + "Пр"
+        TEST_CHECK(!try_to_fixed_string<8>(ru).has_value());
+        TEST_CHECK(to_fixed_string<8>(ru).as_ref() == "\xD0\x9F\xD1\x80\xD0\xB8");    // 6 B (3 codepoints)
+
+        char raw_buf[8]{};
+        const StringRef buf_res = to_string_buf(MutStringRef(raw_buf, sizeof(raw_buf)), ru);
+        TEST_CHECK(buf_res == "\xD0\x9F\xD1\x80\xD0\xB8");
+        TEST_CHECK(raw_buf[buf_res.size()] == '\0');
+
+        // StringSink rejection vs safe UTF-8 truncation with 0 heap allocations
+        FixedString<8> small_dst;
+        TEST_CHECK(!try_to_string_sink(StringSink(small_dst), ru));
+        TEST_CHECK(small_dst.empty());
+        to_string_sink(StringSink(small_dst), ru);
+        TEST_CHECK(small_dst.as_ref() == "\xD0\x9F\xD1\x80\xD0\xB8"); // 6 B UTF-8 boundary
+        small_dst.clear();
+        TEST_CHECK(!try_to_string_sink(StringSink(small_dst), LexRepeatedChar{'A', 350u}));
+        TEST_CHECK(small_dst.empty());
+        to_string_sink(StringSink(small_dst), LexRepeatedChar{'A', 350u});
+        TEST_CHECK(small_dst.as_ref() == "AAAAAAA");
+        FixedString<128> fit128_dst;
+        TEST_CHECK(!try_to_string_sink(StringSink(fit128_dst), LexRepeatedChar{'A', 200u}));
+        TEST_CHECK(fit128_dst.empty());
+        FixedString<16> fit_dst;
+        TEST_CHECK(try_to_string_sink(StringSink(fit_dst), LexAdlPoint{3, 4}));
+        TEST_CHECK(fit_dst.as_ref() == "(3,4)");
+
+        // Full-buffer empty-write semantics for try_append_value
+        FixedString<4> full_fs("abc");
+        TEST_CHECK(full_fs.full());
+        TEST_CHECK(try_append_value(full_fs, LexRepeatedChar{'x', 0u}));
+        TEST_CHECK(!try_append_value(full_fs, LexRepeatedChar{'x', 1u}));
+        TEST_CHECK(full_fs.as_ref() == "abc");
+
+        // Explicit FormatTraits<T> specialization respected across fast-path entry points
+        const LexTraitOverride ov{42};
+        TEST_CHECK(to_fixed_string<16>(ov).as_ref() == "T:42");
+        char ov_buf[16]{};
+        TEST_CHECK(to_string_buf(MutStringRef(ov_buf, sizeof(ov_buf)), ov) == "T:42");
+        FixedString<16> ov_sink;
+        to_string_sink(StringSink(ov_sink), ov);
+        TEST_CHECK(ov_sink.as_ref() == "T:42");
+        TEST_CHECK(no_alloc.violations() == 0u);
+    }
+
+    // Dynamic allocation paths (`to_small_string`, `to_string`, `to_string_arena`, long `StringSink`, two-pass align)
+    CountingUpstream conv_stats{};
+    Allocator conv_alloc = conv_stats.make_allocator();
+    {
+        const SmallString<64> ss = to_small_string<64>(LexRepeatedChar{'Z', 300u}, &conv_alloc);
+        TEST_CHECK(ss.size() == 300u && ss[0] == 'Z' && ss[299] == 'Z');
+
+        const String ls = keel::to_string(LexRepeatedChar{'Q', 320u}, &conv_alloc);
+        TEST_CHECK(ls.size() == 320u && ls[0] == 'Q' && ls[319] == 'Q');
+
+        const String ov_str = keel::to_string(LexTraitOverride{-7}, &conv_alloc);
+        TEST_CHECK(ov_str.as_ref() == "T:-7");
+
+        String sink_dst(&conv_alloc);
+        TEST_CHECK(try_to_string_sink(StringSink(sink_dst), LexRepeatedChar{'M', 350u}));
+        TEST_CHECK(sink_dst.size() == 350u);
+
+        const String aligned_long = format_alloc(&conv_alloc, "{:>310}", LexRepeatedChar{'K', 300u});
+        TEST_CHECK(aligned_long.size() == 310u && aligned_long[0] == ' ' && aligned_long[9] == ' ' &&
+                   aligned_long[10] == 'K' && aligned_long[309] == 'K');
+
+        Arena arena(65536u, &conv_alloc);
+        const StringRef a_str = to_string_arena(arena, Complex<f64>{3.0, -4.0});
+        TEST_CHECK(a_str == "3-4i");
+    }
+    TEST_CHECK(conv_stats.live_blocks == 0u && conv_stats.live_bytes == 0u);
+
+    // Environment parsing helpers (`env_parse<T>` / `env_get_or<T>`)
+    const StringRef kTestEnvKey = "KEEL_TEST_LEX_PORT";
+    keel::discard(env_unset(kTestEnvKey));
+    TEST_CHECK(!env_parse<u16>(kTestEnvKey).has_value());
+    TEST_CHECK(env_get_or<i32>(kTestEnvKey, -9) == -9);
+    TEST_CHECK(env_set(kTestEnvKey, "8443").is_ok());
+    const auto env_p = env_parse<u16>(kTestEnvKey);
+    TEST_CHECK(env_p.has_value() && env_p->is_ok() && **env_p == 8443u);
+    TEST_CHECK(env_get_or<u16>(kTestEnvKey, 80u) == 8443u);
+    TEST_CHECK(env_set(kTestEnvKey, "99999").is_ok());
+    const auto env_bad = env_parse<u16>(kTestEnvKey);
+    TEST_CHECK(env_bad.has_value() && env_bad->is_err() &&
+               env_bad->error().code == ErrorCode::Overflow);
+    TEST_CHECK(env_get_or<u16>(kTestEnvKey, 80u) == 80u);
+    keel::discard(env_unset(kTestEnvKey));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -7259,6 +7656,8 @@ int main(int argc, char** argv) {
 
         set_memory_violation_handler(nullptr, nullptr);
     }
+
+    test_value_text_protocols();
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;

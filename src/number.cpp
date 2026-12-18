@@ -1,5 +1,6 @@
 #include "keel/number.h"
 #include "keel/bits.h"
+#include "keel/complex.h"
 #include "keel/math.h"
 #include "keel/memory.h"
 
@@ -1213,6 +1214,73 @@ usize format_f64_scientific(f64 value, i32 precision, bool uppercase, char* buf,
     const usize copy_len = min(pos, cap);
     mem_copy(buf, out, copy_len);
     return copy_len;
+}
+
+namespace {
+
+template <typename T, typename ParseFloatFn>
+[[nodiscard]] ParseError parse_complex_impl(StringRef str, Complex<T>& out, ParseFloatFn parse_fn) noexcept {
+    if (str.empty()) return ParseError{ErrorCode::InvalidData, 0u};
+
+    if (str.back() == 'i' || str.back() == 'I') {
+        const StringRef body = str.substr(0u, str.size() - 1u);
+        usize split = kInvalidIndex;
+        for (usize k = 1u; k < body.size(); ++k) {
+            if (body[k] == '+' || body[k] == '-') {
+                const char prev = body[k - 1u];
+                const bool is_exp = (prev == 'e' || prev == 'E') && (k >= 2u) &&
+                                    ((body[k - 2u] >= '0' && body[k - 2u] <= '9') || body[k - 2u] == '.');
+                if (!is_exp) {
+                    split = k;
+                    break;
+                }
+            }
+        }
+        if (split == kInvalidIndex) {
+            if (body.empty() || body == "+") {
+                out = Complex<T>(T(0), T(1));
+                return ParseError::ok();
+            }
+            if (body == "-") {
+                out = Complex<T>(T(0), T(-1));
+                return ParseError::ok();
+            }
+            const auto im = parse_fn(body);
+            if (im.is_err()) return im.error();
+            out = Complex<T>(T(0), *im);
+            return ParseError::ok();
+        }
+        const auto re = parse_fn(body.substr(0u, split));
+        if (re.is_err()) return re.error();
+        const StringRef im_str = body.substr(split);
+        if (im_str == "+") {
+            out = Complex<T>(*re, T(1));
+            return ParseError::ok();
+        }
+        if (im_str == "-") {
+            out = Complex<T>(*re, T(-1));
+            return ParseError::ok();
+        }
+        const auto im = parse_fn(im_str);
+        if (im.is_err()) return ParseError{im.error().code, split + im.error().offset};
+        out = Complex<T>(*re, *im);
+        return ParseError::ok();
+    }
+
+    const auto re = parse_fn(str);
+    if (re.is_err()) return re.error();
+    out = Complex<T>(*re, T(0));
+    return ParseError::ok();
+}
+
+} // namespace
+
+ParseError keel_parse(StringRef str, Complex<f32>& out) noexcept {
+    return parse_complex_impl<f32>(str, out, [](StringRef s) noexcept { return parse_f32(s); });
+}
+
+ParseError keel_parse(StringRef str, Complex<f64>& out) noexcept {
+    return parse_complex_impl<f64>(str, out, [](StringRef s) noexcept { return parse_f64(s); });
 }
 
 } // namespace keel
