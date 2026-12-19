@@ -1,12 +1,14 @@
 #include "keel/fs.h"
 #include "keel/arena.h"
 #include "keel/env.h"
+#include "keel/format.h"
 #include "keel/io.h"
 #include "keel/atomic.h"
 #include "keel/number.h"
 #include "keel/process.h"
 #include "keel/small_array.h"
 #include "keel/time.h"
+#include "keel/utf8.h"
 
 #if defined(_WIN32)
 #include "win32_compat.h"
@@ -1867,6 +1869,333 @@ Result<String> fs_read_symlink(StringRef link_path, Allocator* alloc) {
         cap *= 2u;
     }
 #endif
+}
+
+namespace {
+
+struct FsTreeManifestEntry {
+    String rel_path{};
+    bool is_dir = false;
+};
+
+[[nodiscard]] String fs_tree_strip_trailing_slash(StringRef norm, Allocator* alloc) {
+    const usize n = detail::strip_trailing_seps(norm);
+    return String::from(norm.substr(0u, n), alloc);
+}
+
+[[nodiscard]] bool fs_tree_is_windows_reserved_name(StringRef name) noexcept {
+    // Strip extension starting at first dot (e.g. "CON.m" -> "CON") and trailing spaces
+    StringRef stem = name;
+    const usize dot = stem.find('.');
+    if (dot != kInvalidIndex) {
+        stem = stem.substr(0u, dot);
+    }
+    while (!stem.empty() && stem.back() == ' ') {
+        stem = stem.substr(0u, stem.size() - 1u);
+    }
+    if (stem.size() == 3u) {
+        return ascii_equals_ignore_case(stem, "CON") ||
+               ascii_equals_ignore_case(stem, "PRN") ||
+               ascii_equals_ignore_case(stem, "AUX") ||
+               ascii_equals_ignore_case(stem, "NUL");
+    }
+    if (stem.size() == 4u) {
+        const char last = stem[3u];
+        if (last >= '1' && last <= '9') {
+            const StringRef pfx = stem.substr(0u, 3u);
+            return ascii_equals_ignore_case(pfx, "COM") ||
+                   ascii_equals_ignore_case(pfx, "LPT");
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool fs_tree_is_strict_subpath(StringRef dir_norm, StringRef target_norm) noexcept {
+    const usize dn = detail::strip_trailing_seps(dir_norm);
+    const usize tn = detail::strip_trailing_seps(target_norm);
+    const StringRef d = dir_norm.substr(0u, dn);
+    const StringRef t = target_norm.substr(0u, tn);
+    if (d.empty() || t.size() <= d.size()) {
+        return false;
+    }
+#if defined(_WIN32)
+    if (!ascii_equals_ignore_case(t.substr(0u, d.size()), d)) {
+        return false;
+    }
+#else
+    if (t.substr(0u, d.size()) != d) {
+        return false;
+    }
+#endif
+    return (d.back() == '/') || (t[d.size()] == '/');
+}
+
+[[nodiscard]] bool fs_tree_is_same_or_subpath(StringRef root_norm, StringRef candidate_norm) noexcept {
+    const usize rn = detail::strip_trailing_seps(root_norm);
+    const usize cn = detail::strip_trailing_seps(candidate_norm);
+    const StringRef r = root_norm.substr(0u, rn);
+    const StringRef c = candidate_norm.substr(0u, cn);
+    if (r.empty() || c.empty()) {
+        return false;
+    }
+#if defined(_WIN32)
+    if (ascii_equals_ignore_case(r, c)) {
+        return true;
+    }
+#else
+    if (r == c) {
+        return true;
+    }
+#endif
+    if (fs_same_file(r, c)) {
+        return true;
+    }
+    return fs_tree_is_strict_subpath(r, c) || fs_is_strict_subpath(r, c);
+}
+
+} // namespace
+
+StringRef path_validate_filename(StringRef name) noexcept {
+    if (name.empty()) {
+        return "Name cannot be empty.";
+    }
+    if (name == "." || name == "..") {
+        return "Name cannot be '.' or '..'.";
+    }
+    const char last = name.back();
+    if (last == ' ' || last == '.') {
+        return "Name cannot end with a space or dot.";
+    }
+    for (usize i = 0u; i < name.size(); ++i) {
+        const u8 ch = as<u8>(name[i]);
+        if (ch < 0x20u) {
+            return "Name contains invalid control characters.";
+        }
+        switch (name[i]) {
+            case '/':
+            case '\\':
+            case ':':
+            case '*':
+            case '?':
+            case '"':
+            case '<':
+            case '>':
+            case '|':
+                return "Name cannot contain / \\ : * ? \" < > |";
+            default:
+                break;
+        }
+    }
+    if (fs_tree_is_windows_reserved_name(name)) {
+        return "Name is a reserved system device name.";
+    }
+    return {};
+}
+
+String path_suggest_default_name(
+    StringRef target_dir,
+    StringRef base_stem,
+    StringRef ext,
+    bool always_number_first,
+    Allocator* alloc
+) {
+    String first = always_number_first
+        ? format_alloc(alloc, "{}1{}", base_stem, ext)
+        : format_alloc(alloc, "{}{}", base_stem, ext);
+    if (target_dir.empty()) {
+        return first;
+    }
+    PathBuf probe = path_join_buf(target_dir, first.as_ref());
+    if (!fs_exists(probe.as_ref())) {
+        return first;
+    }
+    for (u32 idx = 2u; idx <= 9999u; ++idx) {
+        String cand = format_alloc(alloc, "{}{}{}", base_stem, idx, ext);
+        path_join_into(target_dir, cand.as_ref(), probe);
+        if (!fs_exists(probe.as_ref())) {
+            return cand;
+        }
+    }
+    return first;
+}
+
+String path_build_unique_copy(
+    StringRef target_dir,
+    StringRef entry_name,
+    bool is_dir,
+    Allocator* alloc
+) {
+    String cand = path_normalize(path_join_buf(target_dir, entry_name).as_ref(), alloc);
+    if (!fs_exists(cand.as_ref())) {
+        return cand;
+    }
+
+    StringRef stem = entry_name;
+    StringRef ext{};
+    if (!is_dir) {
+        ext = path_extension(entry_name);
+        const StringRef parsed_stem = path_stem(entry_name);
+        if (!parsed_stem.empty()) {
+            stem = parsed_stem;
+        } else {
+            stem = entry_name;
+            ext = {};
+        }
+    }
+
+    ArenaTemp scratch = get_scratch(alloc);
+    String first_name = format_alloc(scratch.allocator(), "{}_copy{}", stem, ext);
+    cand = path_normalize(path_join_buf(target_dir, first_name.as_ref()).as_ref(), alloc);
+    if (!fs_exists(cand.as_ref())) {
+        return cand;
+    }
+
+    for (u32 idx = 2u; idx <= 9999u; ++idx) {
+        String next_name = format_alloc(scratch.allocator(), "{}_copy{}{}", stem, idx, ext);
+        cand = path_normalize(path_join_buf(target_dir, next_name.as_ref()).as_ref(), alloc);
+        if (!fs_exists(cand.as_ref())) {
+            return cand;
+        }
+    }
+    return cand;
+}
+
+Error fs_copy_tree(StringRef src_dir, StringRef dst_dir, CopyTreeOptions opts) {
+    if (src_dir.empty() || dst_dir.empty()) {
+        return Error{ErrorCode::InvalidArgument, 0};
+    }
+    if (!fs_exists(src_dir)) {
+        return Error{ErrorCode::NotFound, 0};
+    }
+    if (!fs_is_dir(src_dir)) {
+        return Error{ErrorCode::InvalidArgument, 0};
+    }
+
+    ArenaTemp scratch = get_scratch();
+    const String src_clean = fs_tree_strip_trailing_slash(
+        path_normalize_buf(src_dir, scratch.allocator()).as_ref(),
+        scratch.allocator()
+    );
+    const String dst_clean = fs_tree_strip_trailing_slash(
+        path_normalize_buf(dst_dir, scratch.allocator()).as_ref(),
+        scratch.allocator()
+    );
+
+    if (fs_tree_is_same_or_subpath(src_clean.as_ref(), dst_clean.as_ref())) {
+        return Error{ErrorCode::InvalidArgument, 0};
+    }
+    if (!opts.overwrite_existing && fs_exists(dst_clean.as_ref())) {
+        return Error{ErrorCode::AlreadyExists, 0};
+    }
+
+    Array<FsTreeManifestEntry> manifest(scratch.allocator());
+    const usize prefix_len = (src_clean.back() == '/') ? src_clean.size() : (src_clean.size() + 1u);
+    const Error walk_err = fs_walk_dir(src_clean.as_ref(), [&](const DirEntry& ent) -> bool {
+        const PathBuf ent_norm = path_normalize_buf(ent.full_path, scratch.allocator());
+        if (ent_norm.size() <= prefix_len) {
+            return true;
+        }
+        manifest.push_back(FsTreeManifestEntry{
+            .rel_path = String::from(ent_norm.as_ref().substr(prefix_len), scratch.allocator()),
+            .is_dir = ent.is_dir
+        });
+        return true;
+    });
+    if (walk_err.is_err()) {
+        return walk_err;
+    }
+
+    const Error root_err = fs_create_dirs(dst_clean.as_ref());
+    if (root_err.is_err()) {
+        return root_err;
+    }
+
+    for (usize i = 0u; i < manifest.size(); ++i) {
+        if (!manifest[i].is_dir) {
+            continue;
+        }
+        const PathBuf child_dst = path_normalize_buf(
+            path_join_buf(dst_clean.as_ref(), manifest[i].rel_path.as_ref()).as_ref(),
+            scratch.allocator()
+        );
+        const Error dir_err = fs_create_dirs(child_dst.as_ref());
+        if (dir_err.is_err()) {
+            return dir_err;
+        }
+    }
+
+    for (usize i = 0u; i < manifest.size(); ++i) {
+        if (manifest[i].is_dir) {
+            continue;
+        }
+        const PathBuf child_src = path_normalize_buf(
+            path_join_buf(src_clean.as_ref(), manifest[i].rel_path.as_ref()).as_ref(),
+            scratch.allocator()
+        );
+        const PathBuf child_dst = path_normalize_buf(
+            path_join_buf(dst_clean.as_ref(), manifest[i].rel_path.as_ref()).as_ref(),
+            scratch.allocator()
+        );
+        if (!opts.overwrite_existing && fs_exists(child_dst.as_ref())) {
+            return Error{ErrorCode::AlreadyExists, 0};
+        }
+        const StringRef parent = path_dirname(child_dst.as_ref());
+        if (!parent.empty() && !fs_is_dir(parent)) {
+            const Error p_err = fs_create_dirs(parent);
+            if (p_err.is_err()) {
+                return p_err;
+            }
+        }
+        const Error cp_err = fs_copy_file(child_src.as_ref(), child_dst.as_ref());
+        if (cp_err.is_err()) {
+            return cp_err;
+        }
+    }
+    return Error::ok();
+}
+
+Error fs_move(StringRef from, StringRef to) {
+    if (from.empty() || to.empty()) {
+        return Error{ErrorCode::InvalidArgument, 0};
+    }
+    if (!fs_exists(from)) {
+        return Error{ErrorCode::NotFound, 0};
+    }
+
+    ArenaTemp scratch = get_scratch();
+    const String src = fs_tree_strip_trailing_slash(
+        path_normalize_buf(from, scratch.allocator()).as_ref(),
+        scratch.allocator()
+    );
+    const String dst = fs_tree_strip_trailing_slash(
+        path_normalize_buf(to, scratch.allocator()).as_ref(),
+        scratch.allocator()
+    );
+
+    const bool src_is_dir = fs_is_dir(src.as_ref());
+    if (fs_exists(dst.as_ref()) && !fs_same_file(src.as_ref(), dst.as_ref())) {
+        return Error{ErrorCode::AlreadyExists, 0};
+    }
+    if (src_is_dir && fs_tree_is_strict_subpath(src.as_ref(), dst.as_ref())) {
+        return Error{ErrorCode::InvalidArgument, 0};
+    }
+
+    const Error rn_err = fs_rename(src.as_ref(), dst.as_ref());
+    if (rn_err.is_ok()) {
+        return Error::ok();
+    }
+
+    const Error cp_err = src_is_dir
+        ? fs_copy_tree(src.as_ref(), dst.as_ref(), CopyTreeOptions{.overwrite_existing = false})
+        : fs_copy_file(src.as_ref(), dst.as_ref());
+    if (cp_err.is_err()) {
+        if (cp_err.code != ErrorCode::AlreadyExists && fs_exists(dst.as_ref())) {
+            keel::discard(src_is_dir ? fs_remove_all(dst.as_ref()) : fs_remove(dst.as_ref()));
+        }
+        return cp_err;
+    }
+
+    return src_is_dir ? fs_remove_all(src.as_ref()) : fs_remove(src.as_ref());
 }
 
 } // namespace keel

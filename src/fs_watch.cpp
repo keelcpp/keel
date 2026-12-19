@@ -3,6 +3,7 @@
 #include "keel/array.h"
 #include "keel/fs.h"
 #include "keel/small_array.h"
+#include "keel/time.h"
 
 #if defined(__EMSCRIPTEN__)
 #define KEEL_FSWATCH_BACKEND_NONE 1
@@ -808,5 +809,196 @@ Error FileWatcher::poll(u64 timeout_ms, FunctionRef<bool(const WatchEvent&)> cal
 }
 
 #endif
+
+namespace {
+
+[[nodiscard]] String fswatch_coal_strip_trailing_slash(StringRef norm) {
+    while (norm.size() > 1u && norm.back() == '/') {
+        if (norm.size() == 3u && norm[1u] == ':') {
+            break;
+        }
+        norm = norm.substr(0u, norm.size() - 1u);
+    }
+    return String::from(norm);
+}
+
+} // namespace
+
+CoalescedFileWatcher::CoalescedFileWatcher(CoalescedWatchConfig cfg) noexcept
+    : m_cfg(cfg)
+{}
+
+CoalescedFileWatcher::~CoalescedFileWatcher() noexcept {
+    stop();
+}
+
+void CoalescedFileWatcher::set_wake_callback(WakeFn wake) {
+    LockGuard<Mutex> lg(m_wake_mutex);
+    m_wake = keel::move(wake);
+}
+
+void CoalescedFileWatcher::trigger_wake() noexcept {
+    LockGuard<Mutex> lg(m_wake_mutex);
+    if (m_wake) {
+        m_wake();
+    }
+}
+
+void CoalescedFileWatcher::set_watched_dir(StringRef dir) {
+#if defined(KEEL_FSWATCH_BACKEND_NONE)
+    if (dir.empty()) {
+        m_cached_dir.clear();
+    } else {
+        m_cached_dir = fswatch_coal_strip_trailing_slash(path_normalize_buf(dir).as_ref());
+    }
+    m_dirty.store(false, MemoryOrder::Release);
+#else
+    String next_norm;
+    if (!dir.empty() && fs_is_dir(dir)) {
+        next_norm = fswatch_coal_strip_trailing_slash(path_normalize_buf(dir).as_ref());
+    }
+    if (next_norm == m_cached_dir) {
+        return;
+    }
+
+    m_cached_dir = next_norm.clone();
+    m_dirty.store(false, MemoryOrder::Release);
+    {
+        LockGuard<Mutex> lg(m_dir_mutex);
+        m_target_dir = next_norm.clone();
+        ++m_target_seq;
+        m_cv.notify_all();
+    }
+
+    if (!next_norm.empty() && !m_running.load(MemoryOrder::Acquire)) {
+        m_stop.store(false, MemoryOrder::Release);
+        m_running.store(true, MemoryOrder::Release);
+        auto res = Thread::spawn([this]() {
+            worker_loop();
+        }, "keel-fswatch");
+        if (res.is_ok()) {
+            m_thread = keel::move(res.value());
+        } else {
+            m_running.store(false, MemoryOrder::Release);
+        }
+    }
+#endif
+}
+
+void CoalescedFileWatcher::stop() noexcept {
+    m_stop.store(true, MemoryOrder::Release);
+    {
+        LockGuard<Mutex> lg(m_dir_mutex);
+        m_target_dir.clear();
+        ++m_target_seq;
+        m_cv.notify_all();
+    }
+    if (m_thread.joinable()) {
+        m_thread.join();
+    }
+    m_running.store(false, MemoryOrder::Release);
+    m_cached_dir.clear();
+    m_dirty.store(false, MemoryOrder::Release);
+}
+
+void CoalescedFileWatcher::worker_loop() {
+#if !defined(KEEL_FSWATCH_BACKEND_NONE)
+    FileWatcher watcher{};
+    String active_dir{};
+    u64 applied_seq = 0u;
+    const u64 quiet_ms = (m_cfg.quiet_gap_ms > 0u) ? m_cfg.quiet_gap_ms : 10u;
+    const u64 burst_ms = (m_cfg.max_burst_ms >= quiet_ms) ? m_cfg.max_burst_ms : quiet_ms;
+
+    while (!m_stop.load(MemoryOrder::Acquire)) {
+        bool need_rebind = false;
+        String next_dir{};
+        {
+            UniqueLock<Mutex> lk(m_dir_mutex);
+            while (!m_stop.load(MemoryOrder::Acquire) &&
+                   m_target_seq == applied_seq &&
+                   active_dir.empty()) {
+                m_cv.wait(m_dir_mutex);
+            }
+            if (m_stop.load(MemoryOrder::Acquire)) {
+                break;
+            }
+            if (m_target_seq != applied_seq) {
+                next_dir = m_target_dir.clone();
+                applied_seq = m_target_seq;
+                need_rebind = true;
+            }
+        }
+
+        if (need_rebind) {
+            watcher.close();
+            active_dir.clear();
+            if (!next_dir.empty() && fs_is_dir(next_dir.as_ref())) {
+                auto fw_res = FileWatcher::create();
+                if (fw_res.is_ok()) {
+                    const Error werr = fw_res.value().watch_dir(next_dir.as_ref(), m_cfg.recursive);
+                    if (werr.is_ok()) {
+                        watcher = keel::move(fw_res.value());
+                        active_dir = keel::move(next_dir);
+                        if (!m_stop.load(MemoryOrder::Acquire)) {
+                            m_dirty.store(true, MemoryOrder::Release);
+                            trigger_wake();
+                        }
+                    }
+                }
+            }
+            if (!watcher.is_open() && !m_stop.load(MemoryOrder::Acquire)) {
+                sleep_ms(quiet_ms);
+            }
+            continue;
+        }
+
+        if (watcher.is_open()) {
+            bool saw_event = false;
+            keel::discard(watcher.poll(quiet_ms, [&](const WatchEvent&) -> bool {
+                saw_event = true;
+                return true;
+            }));
+
+            if (!m_stop.load(MemoryOrder::Acquire) &&
+                !active_dir.empty() &&
+                !fs_is_dir(active_dir.as_ref())) {
+                watcher.close();
+                active_dir.clear();
+                saw_event = true;
+            }
+
+            if (saw_event && !m_stop.load(MemoryOrder::Acquire)) {
+                const u64 burst_start_ms = monotonic_ms();
+                while (!m_stop.load(MemoryOrder::Acquire) &&
+                       (monotonic_ms() - burst_start_ms) < burst_ms &&
+                       watcher.is_open()) {
+                    bool seq_changed = false;
+                    {
+                        LockGuard<Mutex> lg(m_dir_mutex);
+                        seq_changed = (m_target_seq != applied_seq);
+                    }
+                    if (seq_changed) {
+                        break;
+                    }
+                    bool more = false;
+                    keel::discard(watcher.poll(quiet_ms, [&](const WatchEvent&) -> bool {
+                        more = true;
+                        return true;
+                    }));
+                    if (!more) {
+                        break;
+                    }
+                }
+                if (!m_stop.load(MemoryOrder::Acquire)) {
+                    m_dirty.store(true, MemoryOrder::Release);
+                    trigger_wake();
+                }
+            }
+        }
+    }
+
+    watcher.close();
+#endif
+}
 
 } // namespace keel

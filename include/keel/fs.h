@@ -253,4 +253,40 @@ struct DiskSpace {
 // Recursively walks `dir_path` (without following directory symlinks/reparse points). Return false to stop early.
 [[nodiscard]] Error fs_walk_dir(StringRef dir_path, FunctionRef<bool(const DirEntry&)> callback);
 
+// Validates a single entry basename (not a path). Returns empty StringRef when valid, or an error description.
+[[nodiscard]] StringRef path_validate_filename(StringRef name) noexcept;
+
+// Suggests the first collision-free default basename inside `target_dir`
+// (e.g. "script1.m", "script2.m" when `always_number_first == true`, or
+// "new_folder", "new_folder2" when `always_number_first == false`).
+[[nodiscard]] String path_suggest_default_name(
+    StringRef target_dir,
+    StringRef base_stem,
+    StringRef ext = {},
+    bool always_number_first = true,
+    Allocator* alloc = nullptr
+);
+
+// Resolves a collision-free normalized destination path inside `target_dir` (`foo.m` -> `foo_copy.m` -> `foo_copy2.m`).
+[[nodiscard]] String path_build_unique_copy(
+    StringRef target_dir,
+    StringRef entry_name,
+    bool is_dir,
+    Allocator* alloc = nullptr
+);
+
+struct CopyTreeOptions {
+    bool overwrite_existing = false;
+};
+
+// Recursively copies directory `src_dir` to `dst_dir` using a snapshot-first manifest with cycle prevention.
+[[nodiscard]] Error fs_copy_tree(
+    StringRef src_dir,
+    StringRef dst_dir,
+    CopyTreeOptions opts = {}
+);
+
+// Non-destructive move: atomic rename with transparent cross-volume copy+remove fallback and cycle prevention.
+[[nodiscard]] Error fs_move(StringRef from, StringRef to);
+
 } // namespace keel

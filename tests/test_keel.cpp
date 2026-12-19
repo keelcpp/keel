@@ -5585,6 +5585,155 @@ void test_value_text_protocols() {
     keel::discard(env_unset(kTestEnvKey));
 }
 
+void test_fs_helpers_and_coalesced_watcher() {
+    // 1. path_validate_filename
+    TEST_CHECK(path_validate_filename("script.m").empty());
+    TEST_CHECK(path_validate_filename("console.m").empty());
+    TEST_CHECK(path_validate_filename("com10.txt").empty());
+    TEST_CHECK(path_validate_filename(".gitignore").empty());
+    TEST_CHECK(!path_validate_filename("").empty());
+    TEST_CHECK(!path_validate_filename(".").empty());
+    TEST_CHECK(!path_validate_filename("..").empty());
+    TEST_CHECK(!path_validate_filename("bad.").empty());
+    TEST_CHECK(!path_validate_filename("bad ").empty());
+    TEST_CHECK(!path_validate_filename("bad|name.m").empty());
+    TEST_CHECK(!path_validate_filename("a/b").empty());
+    TEST_CHECK(!path_validate_filename("a\nb").empty());
+    TEST_CHECK(!path_validate_filename("CON").empty());
+    TEST_CHECK(!path_validate_filename("con.m").empty());
+    TEST_CHECK(!path_validate_filename("LPT1.txt").empty());
+    TEST_CHECK(!path_validate_filename("aux ").empty());
+    TEST_CHECK(!path_validate_filename("nul").empty());
+
+    // 2. path_suggest_default_name & path_build_unique_copy
+    auto tmp_res = fs_create_temp_dir("keel_fs_helpers_");
+    TEST_CHECK(tmp_res.is_ok());
+    if (tmp_res.is_err()) {
+        return;
+    }
+    const String root = path_normalize(tmp_res->as_ref());
+
+    const String s1 = path_suggest_default_name(root.as_ref(), "script", ".m", true);
+    TEST_CHECK(s1 == "script1.m");
+    TEST_CHECK(fs_write_text(path_join_buf(root.as_ref(), s1.as_ref()).as_ref(), "a=1;").is_ok());
+    const String s2 = path_suggest_default_name(root.as_ref(), "script", ".m", true);
+    TEST_CHECK(s2 == "script2.m");
+
+    const String d1 = path_suggest_default_name(root.as_ref(), "new_folder", {}, false);
+    TEST_CHECK(d1 == "new_folder");
+    TEST_CHECK(fs_create_dir(path_join_buf(root.as_ref(), d1.as_ref()).as_ref()).is_ok());
+    const String d2 = path_suggest_default_name(root.as_ref(), "new_folder", {}, false);
+    TEST_CHECK(d2 == "new_folder2");
+
+    const String orig_f = path_join(root.as_ref(), "a.m");
+    TEST_CHECK(fs_write_text(orig_f.as_ref(), "x=1;").is_ok());
+    const String c1 = path_build_unique_copy(root.as_ref(), "a.m", false);
+    TEST_CHECK(path_basename(c1.as_ref()) == "a_copy.m");
+    TEST_CHECK(fs_write_text(c1.as_ref(), "x=2;").is_ok());
+    const String c2 = path_build_unique_copy(root.as_ref(), "a.m", false);
+    TEST_CHECK(path_basename(c2.as_ref()) == "a_copy2.m");
+
+    // 3. fs_copy_tree (nested, cycle guard, overwrite guard)
+    const String tree_src = path_join(root.as_ref(), "src_tree");
+    const String tree_sub = path_join(tree_src.as_ref(), "sub");
+    const String tree_file = path_join(tree_sub.as_ref(), "deep.txt");
+    TEST_CHECK(fs_create_dirs(tree_sub.as_ref()).is_ok());
+    TEST_CHECK(fs_write_text(tree_file.as_ref(), "hello-tree").is_ok());
+
+    const String tree_dst = path_join(root.as_ref(), "dst_tree");
+    TEST_CHECK(fs_copy_tree(tree_src.as_ref(), tree_dst.as_ref()).is_ok());
+    auto copied_txt = fs_read_text(path_join_buf(tree_dst.as_ref(), "sub/deep.txt").as_ref());
+    TEST_CHECK(copied_txt.is_ok() && copied_txt.value() == "hello-tree");
+
+    const Error exists_err = fs_copy_tree(tree_src.as_ref(), tree_dst.as_ref());
+    TEST_CHECK(exists_err.is_err() && exists_err.code == ErrorCode::AlreadyExists);
+
+    const Error self_err = fs_copy_tree(tree_src.as_ref(), tree_src.as_ref());
+    TEST_CHECK(self_err.is_err() && self_err.code == ErrorCode::InvalidArgument);
+
+    const String nested_dst = path_join(tree_src.as_ref(), "sub/into_self");
+    const Error cycle_err = fs_copy_tree(tree_src.as_ref(), nested_dst.as_ref());
+    TEST_CHECK(cycle_err.is_err() && cycle_err.code == ErrorCode::InvalidArgument);
+
+    // 4. fs_move (file, dir, non-destructive guard, cycle guard)
+    const String move_src_f = path_join(root.as_ref(), "mv_a.txt");
+    const String move_dst_f = path_join(root.as_ref(), "mv_b.txt");
+    TEST_CHECK(fs_write_text(move_src_f.as_ref(), "mv-data").is_ok());
+    TEST_CHECK(fs_write_text(move_dst_f.as_ref(), "keep-me").is_ok());
+    const Error mv_coll = fs_move(move_src_f.as_ref(), move_dst_f.as_ref());
+    TEST_CHECK(mv_coll.is_err() && mv_coll.code == ErrorCode::AlreadyExists);
+    auto kept = fs_read_text(move_dst_f.as_ref());
+    TEST_CHECK(kept.is_ok() && kept.value() == "keep-me");
+    TEST_CHECK(fs_remove(move_dst_f.as_ref()).is_ok());
+    TEST_CHECK(fs_move(move_src_f.as_ref(), move_dst_f.as_ref()).is_ok());
+    TEST_CHECK(!fs_exists(move_src_f.as_ref()) && fs_exists(move_dst_f.as_ref()));
+
+    const Error mv_cycle = fs_move(tree_dst.as_ref(), path_join_buf(tree_dst.as_ref(), "sub/cycle").as_ref());
+    TEST_CHECK(mv_cycle.is_err() && mv_cycle.code == ErrorCode::InvalidArgument);
+
+    const String tree_moved = path_join(root.as_ref(), "moved_tree");
+    TEST_CHECK(fs_move(tree_dst.as_ref(), tree_moved.as_ref()).is_ok());
+    TEST_CHECK(!fs_exists(tree_dst.as_ref()) && fs_exists(path_join_buf(tree_moved.as_ref(), "sub/deep.txt").as_ref()));
+
+    // 5. CoalescedFileWatcher
+#if !defined(__EMSCRIPTEN__)
+    {
+        Atomic<u32> wake_count{0u};
+        CoalescedFileWatcher cw(CoalescedWatchConfig{
+            .quiet_gap_ms = 25u,
+            .max_burst_ms = 80u,
+            .recursive = true
+        });
+        cw.set_wake_callback([&]() {
+            wake_count.fetch_add(1u, MemoryOrder::Release);
+        });
+        cw.set_watched_dir(tree_moved.as_ref());
+
+        bool saw_initial = false;
+        const u64 t0 = monotonic_ms();
+        while ((monotonic_ms() - t0) < 2000ULL) {
+            if (cw.consume_dirty()) {
+                saw_initial = true;
+                break;
+            }
+            sleep_ms(10ULL);
+        }
+        TEST_CHECK(saw_initial);
+
+        const String hot = path_join(tree_moved.as_ref(), "sub/burst.txt");
+        for (u32 b = 0u; b < 5u; ++b) {
+            TEST_CHECK(fs_write_text(hot.as_ref(), format("burst-{}", b).as_ref()).is_ok());
+        }
+        bool saw_burst = false;
+        const u64 t1 = monotonic_ms();
+        while ((monotonic_ms() - t1) < 2000ULL) {
+            if (cw.consume_dirty()) {
+                saw_burst = true;
+                break;
+            }
+            sleep_ms(10ULL);
+        }
+        TEST_CHECK(saw_burst);
+        TEST_CHECK(wake_count.load(MemoryOrder::Acquire) >= 2u);
+
+        cw.set_watched_dir(root.as_ref());
+        bool saw_rebind = false;
+        const u64 t2 = monotonic_ms();
+        while ((monotonic_ms() - t2) < 2000ULL) {
+            if (cw.consume_dirty()) {
+                saw_rebind = true;
+                break;
+            }
+            sleep_ms(10ULL);
+        }
+        TEST_CHECK(saw_rebind);
+        cw.stop();
+    }
+#endif
+
+    keel::discard(fs_remove_all(root.as_ref()));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -7658,6 +7807,7 @@ int main(int argc, char** argv) {
     }
 
     test_value_text_protocols();
+    test_fs_helpers_and_coalesced_watcher();
 
     println("keel tests finished: %d passed, %d failed", g_tests_passed, g_tests_failed);
     return (g_tests_failed == 0) ? 0 : 1;
